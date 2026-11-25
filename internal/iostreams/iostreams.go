@@ -28,6 +28,11 @@ import (
 // ErrUserCancelled is returned when the user cancels a prompt (e.g., by pressing Ctrl+C)
 var ErrUserCancelled = errors.New("user cancelled")
 
+type pagerSession struct {
+	writer *io.PipeWriter
+	done   chan struct{}
+}
+
 type IOStreams struct {
 	In     io.ReadCloser
 	StdOut io.Writer
@@ -39,7 +44,7 @@ type IOStreams struct {
 	promptDisabled bool // disable prompting for input
 
 	pagerCommand string
-	pagerProcess *os.Process
+	pager        *pagerSession
 	systemStdOut io.Writer
 
 	spinner *spinner.Spinner
@@ -256,7 +261,7 @@ func (s *IOStreams) SetPager(cmd string) {
 }
 
 func (s *IOStreams) StartPager() error {
-	if strings.TrimSpace(s.pagerCommand) == "" || s.pagerCommand == "cat" || !s.IsaTTY {
+	if s.pager != nil || strings.TrimSpace(s.pagerCommand) == "" || s.pagerCommand == "cat" || !s.IsaTTY {
 		return nil
 	}
 
@@ -294,45 +299,49 @@ func (s *IOStreams) StartPager() error {
 	if err != nil {
 		return err
 	}
+	if err := pagerCmd.Start(); err != nil {
+		_ = pagedOut.Close()
+		return err
+	}
 
 	pipeReader, pipeWriter := io.Pipe()
+	pager := &pagerSession{writer: pipeWriter, done: make(chan struct{})}
+	s.pager = pager
 	s.StdOut = pipeWriter
 
-	// TODO: Unfortunately, trying to add an error channel introduces a wait that locks up the code.
-	// We should eventually add some error reporting for the go function
-
+	copyDone := make(chan struct{})
 	go func() {
-		defer pagedOut.Close()
+		defer func() {
+			_ = pagedOut.Close()
+			_ = pipeReader.Close()
+			close(copyDone)
+		}()
 		if err := writePagerOutput(pagedOut, pipeReader); err != nil {
 			dbg.Debugf("pager output error: %v", err)
 		}
 	}()
 
-	err = pagerCmd.Start()
-	if err != nil {
-		return err
-	}
-	s.pagerProcess = pagerCmd.Process
-
 	go func() {
-		_, _ = s.pagerProcess.Wait()
-		_ = pipeWriter.Close()
+		if err := pagerCmd.Wait(); err != nil {
+			dbg.Debugf("pager process error: %v", err)
+		}
+		_ = pipeReader.Close()
+		<-copyDone
+		close(pager.done)
 	}()
 
 	return nil
 }
 
 func (s *IOStreams) StopPager() {
-	if s.pagerProcess == nil {
+	if s.pager == nil {
 		return
 	}
 
-	if closer, ok := s.StdOut.(io.WriteCloser); ok {
-		_ = closer.Close()
-	}
-	_, _ = s.pagerProcess.Wait()
+	_ = s.pager.writer.Close()
+	<-s.pager.done
 	s.StdOut = s.systemStdOut
-	s.pagerProcess = nil
+	s.pager = nil
 }
 
 func (s *IOStreams) StartSpinner(format string, a ...any) {
@@ -410,7 +419,7 @@ func (s *IOStreams) ResolveBackgroundColor(style string) string {
 		return resolvedStyle
 	}
 
-	if !s.ColorEnabled() || s.pagerProcess != nil {
+	if !s.ColorEnabled() || s.pager != nil {
 		s.backgroundColor = "none"
 		return "none"
 	}
@@ -446,7 +455,7 @@ func (s *IOStreams) shouldDisplayHyperlinks() bool {
 	case "always":
 		return true
 	case "auto":
-		return s.IsaTTY && s.pagerProcess == nil
+		return s.IsaTTY && s.pager == nil
 	default:
 		return false
 	}
