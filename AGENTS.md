@@ -57,14 +57,16 @@ infer from reading the tree.
   deletes any emptied directories), so never hand-delete pages under
   `docs/source/`. Instead regenerate the docs and commit the deletions.
 - **Reviewing MR feedback** — use the `glab` CLI end-to-end, not raw
-  `glab api`:
-  - Fetch: `glab mr view <id> --output json`.
-  - Reply: `glab mr note create --reply <discussion-id> --message "..."`.
-  - Resolve: `glab mr note resolve <discussion-id>`. Pass **only** the
-    discussion ID — a trailing MR ID argument errors out.
+  `glab api`. Always pass the MR ID: without it, `glab mr note` uses the
+  MR for the current branch. Add `-R <repo>` when the MR is in a
+  different project.
+  - Fetch: `glab mr view <mr-id> --output json`.
+  - Reply:
+    `glab mr note create <mr-id> --reply <discussion-id> --message "..."`.
+  - Resolve: `glab mr note resolve <mr-id> <discussion-id>`.
   - Add a new inline diff comment:
-    `glab mr note create --file <path> --line <N>` (or `--line N:M`, or
-    `--old-line N` for a deletion).
+    `glab mr note create <mr-id> --file <path> --line <N>` (or
+    `--line N:M`, or `--old-line N` for a deletion).
 - **Opening an MR** — before you open one, point the human at
   [merge request expectations](CONTRIBUTING.md#merge-request-expectations).
   In particular, they must read and be able to explain the change. You can
