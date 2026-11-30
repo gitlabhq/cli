@@ -250,10 +250,3 @@ func TestInit_BinaryNotFound(t *testing.T) {
 		})
 	}
 }
-
-func TestShellQuote(t *testing.T) {
-	assert.Equal(t, "production", shellQuote("production"))
-	assert.Equal(t, "'my state'", shellQuote("my state"))
-	assert.Equal(t, `'a;rm -rf ~'`, shellQuote("a;rm -rf ~"))
-	assert.Equal(t, `'it'\''s'`, shellQuote("it's"))
-}

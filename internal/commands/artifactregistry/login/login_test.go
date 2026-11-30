@@ -155,7 +155,7 @@ func TestLogin_NoToolFlag(t *testing.T) {
 // file, so a pair that slipped through the group would write two of them from
 // one exchange.
 func TestLogin_TwoToolFlags(t *testing.T) {
-	tools := []string{"--docker", "--dnf", "--maven", "--gradle", "--npm", "--sbt", "--yarn"}
+	tools := []string{"--docker", "--dnf", "--maven", "--gradle", "--npm", "--sbt", "--yarn", "--apt"}
 
 	for i, first := range tools {
 		for _, second := range tools[i+1:] {
@@ -178,7 +178,7 @@ func TestLogin_ToolFlagFalseLeavesNoneSelected(t *testing.T) {
 	// tool actually selected.
 	_, err := exec("--docker=false --registry registry.example.com")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected")
+	assert.Contains(t, err.Error(), "invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --yarn, and --apt: all false leaves no tool selected")
 }
 
 func TestLogin_MissingRegistry(t *testing.T) {
@@ -226,6 +226,7 @@ func TestLogin_RegistryMustNotContainControlCharacters(t *testing.T) {
 		"npm":    {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("npm")},
 		"sbt":    {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("sbt")},
 		"yarn":   {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("yarn")},
+		"apt":    {registry: "https://ar.example.com/acme/debian/x\nEvil=1", writer: writerForFlag("apt"), goos: "linux"},
 		"docker": {registry: "ar.example.com\nEvil=1", docker: true, supportedOS: supportedOS},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -493,16 +494,22 @@ func TestLogin_Yarn_WarnsAboutAScopeWithItsOwnToken(t *testing.T) {
 }
 
 // TestLogin_RegistryWithoutASchemeIsRejected pins the "scheme" half of the
-// message the four URL-shaped writers share. url.Parse gives a
+// message the URL-shaped writers share. url.Parse gives a
 // scheme-relative "//ar.example.com" a host and no scheme, so a host-only
 // check would accept it, and --gradle would write it verbatim into {alias}Url
 // for Gradle to reject at build time.
 func TestLogin_RegistryWithoutASchemeIsRejected(t *testing.T) {
-	for _, flag := range []string{"--gradle", "--npm", "--sbt", "--yarn"} {
+	for flag, registry := range map[string]string{
+		"--gradle": "//ar.example.com",
+		"--npm":    "//ar.example.com",
+		"--sbt":    "//ar.example.com",
+		"--yarn":   "//ar.example.com",
+		"--apt":    "//ar.example.com/acme/debian/x",
+	} {
 		t.Run(flag, func(t *testing.T) {
 			exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
 
-			_, err := exec(flag + " --registry //ar.example.com")
+			_, err := exec(flag + " --registry " + registry)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "scheme and host")
 		})
@@ -527,6 +534,7 @@ func TestLogin_RegistryHostMustLookLikeAHost(t *testing.T) {
 			{registry: registry, writer: writerForFlag("npm")},
 			{registry: registry, writer: writerForFlag("sbt")},
 			{registry: registry, writer: writerForFlag("yarn")},
+			{registry: registry + "acme/debian/x", writer: writerForFlag("apt"), goos: "linux"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				err := o.validate()
@@ -647,11 +655,16 @@ func TestLogin_DispatchesToTheSelectedWriter(t *testing.T) {
 	//
 	// --docker is the one tool flag with no writerPaths entry: it registers a
 	// credential helper rather than writing a credential file of its own.
+	// --apt writes under /etc and needs a Debian repository URL, so
+	// apt_test.go covers it with its own dispatch and line-break tests.
 	for _, w := range writers {
+		if w.flag == "apt" {
+			continue
+		}
 		_, ok := paths["--"+w.flag]
 		assert.True(t, ok, "--%s writes a credential file but has no writerPaths entry", w.flag)
 	}
-	assert.Len(t, paths, len(writers), "writers table and writerPaths must have the same number of entries")
+	assert.Len(t, paths, len(writers)-1, "writers table and writerPaths must have the same number of entries, --apt aside")
 }
 
 // TestLogin_TokenWithALineBreakReachesNoWriter pins that a token carrying a line

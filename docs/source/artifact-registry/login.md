@@ -70,6 +70,19 @@ Use the flag for your package manager:
   To write a different file, pass it with `--config-file`. It
   must be a `.sbt` file that sbt loads, not a properties file
   such as `~/.sbt/.credentials`.
+- `--apt`: on Linux, writes
+  `/etc/apt/auth.conf.d/{repository}.conf` with mode `0600`,
+  so run it as root. Root needs its own GitLab credential, because
+  `sudo` resets `HOME` and drops `GITLAB_TOKEN`. Run
+  `sudo glab auth login` first, or pass
+  `sudo --preserve-env=GITLAB_TOKEN`. `--registry` is the
+  https URL of the Debian repository,
+  which ends in `/{namespace}/debian/{repository}`. The command
+  prints the `.sources` entry to add. You choose its suite and
+  component. The files are named after the repository only, so one
+  machine can use one repository of each name: logging in to a second
+  repository with the same name, in another namespace or on another
+  host, replaces the first one's files.
 
 Token lifetime:
 
@@ -142,6 +155,9 @@ glab artifact-registry login --yarn --registry https://ar.example.com --duration
 # Configure sbt to authenticate against a registry for two hours
 glab artifact-registry login --sbt --registry https://ar.example.com --duration 2h
 
+# Configure apt to authenticate against a Debian repository for two hours
+sudo --preserve-env=GITLAB_TOKEN glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
+
 # Configure Maven through a settings.xml passed to mvn with -s
 glab artifact-registry login --maven --registry https://ar.example.com --config-file ~/.m2/ci-settings.xml
 
@@ -161,6 +177,7 @@ LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the
 ## Options
 
 ```plaintext
+      --apt                     Configure apt to authenticate against a Debian repository. Linux only. Writes /etc/apt/auth.conf.d/{repository}.conf, so run it as root.
       --config-file string      File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.
       --dnf                     Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, and /etc/pki/rpm-gpg, so it needs root.
       --docker                  Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.
