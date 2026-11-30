@@ -39,4 +39,8 @@
 /internal/api/autoflow/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/maintainers/gitlab-relay
 /internal/commands/autoflow/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/maintainers/gitlab-relay
 /internal/testing/autoflowtest/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/maintainers/gitlab-relay
+/internal/commands/artifactregistry/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot @dmeshcharakou @jdrpereira @10io @hswimelar
+/internal/api/artifactregistry/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot @dmeshcharakou @jdrpereira @10io @hswimelar
+/internal/testing/rpmregistrytest/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot @dmeshcharakou @jdrpereira @10io @hswimelar
+/docs/source/artifact-registry/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam @gitlab-bot @dmeshcharakou @jdrpereira @10io @hswimelar
 /docs-locale/ @gitlab-com/localization/maintainers/tech-docs @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers
