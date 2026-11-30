@@ -906,6 +906,16 @@ func mrBodyAndTitle(opts *options) error {
 	// TODO: detect forks
 	commits, err := git.Commits(opts.TargetTrackingBranch, opts.SourceBranch)
 	if err != nil {
+		var missingRefs []string
+		for _, ref := range []string{opts.TargetTrackingBranch, opts.SourceBranch} {
+			if git.CommitRefMissing(ref) {
+				missingRefs = append(missingRefs, strconv.Quote(ref))
+			}
+		}
+		if len(missingRefs) > 0 {
+			return fmt.Errorf("cannot use --fill because Git cannot resolve %s. To continue, fetch or create these refs locally, or pass --title and --description without --fill\n%w",
+				strings.Join(missingRefs, ", "), err)
+		}
 		return err
 	}
 	if len(commits) == 1 {
