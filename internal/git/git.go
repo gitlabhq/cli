@@ -149,6 +149,18 @@ type Commit struct {
 	Title string
 }
 
+// CommitRefMissing reports whether Git could not resolve ref to a commit.
+func CommitRefMissing(ref string) bool {
+	cmd := GitCommand("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	_, err := run.PrepareCmd(cmd).Output()
+	cmdErr, ok := errors.AsType[*run.CmdError](err)
+	if !ok {
+		return false
+	}
+	exitErr, ok := errors.AsType[*exec.ExitError](cmdErr.Err)
+	return ok && exitErr.ExitCode() == 1
+}
+
 func Commits(baseRef, headRef string) ([]*Commit, error) {
 	logCmd := GitCommand(
 		"-c", "log.ShowSignature=false",
