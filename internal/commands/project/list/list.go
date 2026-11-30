@@ -1,6 +1,7 @@
 package list
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -23,6 +24,7 @@ type options struct {
 	includeSubgroups bool
 	perPage          int
 	page             int
+	paginate         bool
 	outputFormat     string
 	filterAll        bool
 	filterOwner      bool
@@ -48,9 +50,15 @@ func NewCmdList(f cmdutils.Factory) *cobra.Command {
 			By default, lists the projects you own. Use %[1]s--all%[1]s to list every
 			project on the instance, %[1]s--group%[1]s to scope to one group, or
 			%[1]s--user%[1]s to list another user's projects.
+
+			Use %[1]s--paginate%[1]s to fetch every page starting at %[1]s--page%[1]s. Without it, this command fetches one page.
 		`, "`"),
 		Example: heredoc.Doc(`
-			glab repo list`),
+			# List the first page of projects you own
+			glab repo list
+
+			# List every page of repositories in a group
+			glab repo list --group my-group --paginate`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Aliases:           []string{"ls"},
@@ -60,7 +68,7 @@ func NewCmdList(f cmdutils.Factory) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.complete(cmd)
 
-			return opts.run()
+			return opts.run(cmd.Context())
 		},
 	}
 
@@ -70,8 +78,9 @@ func NewCmdList(f cmdutils.Factory) *cobra.Command {
 	repoListCmd.Flags().BoolVarP(&opts.includeSubgroups, "include-subgroups", "G", false, "Include projects in subgroups of this group. Default is false. Used with the '--group' flag.")
 	repoListCmd.Flags().IntVarP(&opts.page, "page", "p", 1, "Page number.")
 	repoListCmd.Flags().IntVarP(&opts.perPage, "per-page", "P", 30, "Number of items to list per page.")
+	repoListCmd.Flags().BoolVar(&opts.paginate, "paginate", false, "Make additional HTTP requests to fetch all pages of projects.")
 	cmdutils.EnableJSONOutput(repoListCmd, opts.io, &opts.outputFormat)
-	repoListCmd.Flags().BoolVarP(&opts.filterAll, "all", "a", false, "List all projects on the instance. Removes the ownership filter. Results are still paginated. Use --page to navigate.")
+	repoListCmd.Flags().BoolVarP(&opts.filterAll, "all", "a", false, "List projects on the instance without the ownership filter. Use --paginate to fetch every page.")
 	repoListCmd.Flags().BoolVarP(&opts.filterOwner, "mine", "m", false, "List only projects you own. Default if no filters are provided.")
 	repoListCmd.Flags().StringVarP(&opts.user, "user", "u", "", "List user projects.")
 	repoListCmd.Flags().BoolVar(&opts.filterMember, "member", false, "List only projects of which you are a member.")
@@ -86,7 +95,7 @@ func (o *options) complete(cmd *cobra.Command) {
 	o.archivedSet = cmd.Flags().Changed("archived")
 }
 
-func (o *options) run() error {
+func (o *options) run(ctx context.Context) error {
 	var err error
 	c := o.io.Color()
 
@@ -100,11 +109,11 @@ func (o *options) run() error {
 	var resp *gitlab.Response
 	switch {
 	case o.group != "":
-		projects, resp, err = listAllProjectsForGroup(gitlabClient, *o)
+		projects, resp, err = listAllProjectsForGroup(ctx, gitlabClient, *o)
 	case o.user != "":
-		projects, resp, err = listAllProjectsForUser(gitlabClient, *o)
+		projects, resp, err = listAllProjectsForUser(ctx, gitlabClient, *o)
 	default:
-		projects, resp, err = listAllProjects(gitlabClient, *o)
+		projects, resp, err = listAllProjects(ctx, gitlabClient, *o)
 	}
 
 	if err != nil {
@@ -117,7 +126,10 @@ func (o *options) run() error {
 		}
 	} else {
 		// Title
-		title := fmt.Sprintf("Showing %d of %d projects (Page %d of %d).\n", len(projects), resp.TotalItems, resp.CurrentPage, resp.TotalPages)
+		title := fmt.Sprintf("Showing %d projects.\n", len(projects))
+		if !o.paginate {
+			title = fmt.Sprintf("Showing %d of %d projects (Page %d of %d).\n", len(projects), resp.TotalItems, resp.CurrentPage, resp.TotalPages)
+		}
 
 		// List
 		table := tableprinter.NewTablePrinter()
@@ -138,7 +150,19 @@ func (o *options) run() error {
 	return err
 }
 
-func listAllProjects(apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
+func listProjects(ctx context.Context, paginate bool, request func(...gitlab.RequestOptionFunc) ([]*gitlab.Project, *gitlab.Response, error)) ([]*gitlab.Project, *gitlab.Response, error) {
+	withContext := gitlab.WithContext(ctx)
+	if !paginate {
+		return request(withContext)
+	}
+
+	projects, err := gitlab.ScanAndCollect(func(page gitlab.PaginationOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
+		return request(page, withContext)
+	})
+	return projects, nil, err
+}
+
+func listAllProjects(ctx context.Context, apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
 	l := &gitlab.ListProjectsOptions{
 		ListOptions: gitlab.ListOptions{
 			PerPage: int64(opts.perPage),
@@ -175,11 +199,13 @@ func listAllProjects(apiClient *gitlab.Client, opts options) ([]*gitlab.Project,
 		l.Sort = new(opts.sort)
 	}
 
-	return apiClient.Projects.ListProjects(l)
+	return listProjects(ctx, opts.paginate, func(options ...gitlab.RequestOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
+		return apiClient.Projects.ListProjects(l, options...)
+	})
 }
 
-func listAllProjectsForGroup(apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
-	group, resp, err := apiClient.Groups.GetGroup(opts.group, &gitlab.GetGroupOptions{})
+func listAllProjectsForGroup(ctx context.Context, apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
+	group, resp, err := apiClient.Groups.GetGroup(opts.group, &gitlab.GetGroupOptions{}, gitlab.WithContext(ctx))
 	if err != nil {
 		if errors.Is(err, gitlab.ErrNotFound) {
 			return nil, nil, fmt.Errorf("no group matching path %s", opts.group)
@@ -223,10 +249,12 @@ func listAllProjectsForGroup(apiClient *gitlab.Client, opts options) ([]*gitlab.
 		l.Sort = new(opts.sort)
 	}
 
-	return apiClient.Groups.ListGroupProjects(group.ID, l)
+	return listProjects(ctx, opts.paginate, func(options ...gitlab.RequestOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
+		return apiClient.Groups.ListGroupProjects(group.ID, l, options...)
+	})
 }
 
-func listAllProjectsForUser(apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
+func listAllProjectsForUser(ctx context.Context, apiClient *gitlab.Client, opts options) ([]*gitlab.Project, *gitlab.Response, error) {
 	l := &gitlab.ListProjectsOptions{
 		OrderBy: new(opts.orderBy),
 		ListOptions: gitlab.ListOptions{
@@ -247,5 +275,7 @@ func listAllProjectsForUser(apiClient *gitlab.Client, opts options) ([]*gitlab.P
 		l.Sort = new(opts.sort)
 	}
 
-	return apiClient.Projects.ListUserProjects(opts.user, l)
+	return listProjects(ctx, opts.paginate, func(options ...gitlab.RequestOptionFunc) ([]*gitlab.Project, *gitlab.Response, error) {
+		return apiClient.Projects.ListUserProjects(opts.user, l, options...)
+	})
 }
