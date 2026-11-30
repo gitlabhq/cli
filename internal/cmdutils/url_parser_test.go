@@ -91,6 +91,20 @@ func TestParseGitLabURL(t *testing.T) {
 			wantType:    GitLabResourceMergeRequest,
 			wantRepoURL: "https://gitlab.com/gitlab-org/cli/",
 		},
+		{
+			name:        "MR URL with one-character project",
+			url:         "https://gitlab.com/mrorgil3333/a/-/merge_requests/2",
+			wantID:      2,
+			wantType:    GitLabResourceMergeRequest,
+			wantRepoURL: "https://gitlab.com/mrorgil3333/a/",
+		},
+		{
+			name:        "MR URL with one-character group",
+			url:         "https://gitlab.com/a/project/-/merge_requests/2",
+			wantID:      2,
+			wantType:    GitLabResourceMergeRequest,
+			wantRepoURL: "https://gitlab.com/a/project/",
+		},
 		// Issue URLs
 		{
 			name:        "valid issue URL",
@@ -175,6 +189,20 @@ func TestParseGitLabURL(t *testing.T) {
 			wantID:      3,
 			wantType:    GitLabResourceMergeRequest,
 			wantRepoURL: "https://gitlab.com/namespace/repo/issues/12/",
+		},
+		{
+			name:        "issue URL with one-character project",
+			url:         "https://gitlab.com/mrorgil3333/a/-/issues/5",
+			wantID:      5,
+			wantType:    GitLabResourceIssue,
+			wantRepoURL: "https://gitlab.com/mrorgil3333/a/",
+		},
+		{
+			name:        "work item URL with one-character group",
+			url:         "https://gitlab.com/a/project/-/work_items/7",
+			wantID:      7,
+			wantType:    GitLabResourceIssue,
+			wantRepoURL: "https://gitlab.com/a/project/",
 		},
 		// Invalid URLs
 		{
@@ -275,6 +303,12 @@ func TestParseMergeRequestFromURL(t *testing.T) {
 			wantRepoURL: "https://gitlab.com/gitlab-org/cli/",
 		},
 		{
+			name:        "valid MR URL with one-character project",
+			url:         "https://gitlab.com/mrorgil3333/a/-/merge_requests/2",
+			wantID:      2,
+			wantRepoURL: "https://gitlab.com/mrorgil3333/a/",
+		},
+		{
 			name:   "invalid URL should return 0",
 			url:    "not-a-url",
 			wantID: 0,
@@ -315,6 +349,12 @@ func TestParseIssueFromURL(t *testing.T) {
 			url:         "https://gitlab.com/gitlab-org/cli/-/work_items/8398",
 			wantID:      8398,
 			wantRepoURL: "https://gitlab.com/gitlab-org/cli/",
+		},
+		{
+			name:        "valid issue URL with one-character project",
+			url:         "https://gitlab.com/mrorgil3333/a/-/issues/5",
+			wantID:      5,
+			wantRepoURL: "https://gitlab.com/mrorgil3333/a/",
 		},
 		{
 			name:        "issue URL with trailing merge_requests segment",

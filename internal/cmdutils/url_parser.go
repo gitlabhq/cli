@@ -47,7 +47,7 @@ type GitLabResourceMetadata struct {
 //
 // This pattern avoids backtracking issues by using a more specific pattern
 // instead of .* which can cause catastrophic backtracking in edge cases.
-var mergeRequestURLPathRE = regexp.MustCompile(`^(/(?:[^-][^/]+/){2,})+(?:-/)?merge_requests/(\d+)(?:/.*)?$`)
+var mergeRequestURLPathRE = regexp.MustCompile(`^(/(?:[^-/][^/]*/){2,})+(?:-/)?merge_requests/(\d+)(?:/.*)?$`)
 
 // issueURLPathRE is a regex which matches the following patterns:
 //
@@ -67,7 +67,7 @@ var mergeRequestURLPathRE = regexp.MustCompile(`^(/(?:[^-][^/]+/){2,})+(?:-/)?me
 // The pattern tolerates trailing path segments (e.g., /issues/1/foo) to align
 // with mergeRequestURLPathRE behavior. Note that url.Parse strips query strings
 // and fragments into separate fields before regex matching.
-var issueURLPathRE = regexp.MustCompile(`^(/(?:[^-][^/]+/){2,})+(?:-/)?(?:issues/(?:incident/)?|work_items/)(\d+)(?:/.*)?$`)
+var issueURLPathRE = regexp.MustCompile(`^(/(?:[^-/][^/]*/){2,})+(?:-/)?(?:issues/(?:incident/)?|work_items/)(\d+)(?:/.*)?$`)
 
 // groupWorkItemURLPathRE is a regex which matches the following patterns:
 //
