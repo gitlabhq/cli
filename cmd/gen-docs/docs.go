@@ -563,6 +563,10 @@ func (f *factory) GitRunner() git.GitRunner {
 	return git.StandardGitCommand{}
 }
 
+func (f *factory) Wait() cmdutils.WaitFunc {
+	return cmdutils.Wait
+}
+
 // adapted from: github.com/spf13/cobra/blob/main/doc/md_docs.go
 // GenMarkdownTreeCustom is the same as GenMarkdownTree, but
 // with custom filePrepender and linkHandler.

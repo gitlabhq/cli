@@ -40,6 +40,9 @@ type Factory interface {
 	BuildInfo() api.BuildInfo
 	Executor() Executor
 	GitRunner() git.GitRunner
+	// Wait returns the function commands wait out a duration with, so tests
+	// can replace it and never sleep.
+	Wait() WaitFunc
 }
 
 type DefaultFactory struct {
@@ -287,4 +290,8 @@ func (f *DefaultFactory) Executor() Executor {
 
 func (f *DefaultFactory) GitRunner() git.GitRunner {
 	return git.NewGitCommand(f.Executor())
+}
+
+func (f *DefaultFactory) Wait() WaitFunc {
+	return Wait
 }

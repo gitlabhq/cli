@@ -46,9 +46,7 @@ type options struct {
 	config          func() config.Config
 	apiClient       func(repoHost string) (*api.Client, error)
 	defaultHostname string
-
-	// waitFor, when set, replaces waiting for a duration, for tests.
-	waitFor func(ctx context.Context, d time.Duration) error
+	wait            cmdutils.WaitFunc
 }
 
 const (
@@ -56,18 +54,6 @@ const (
 	forkImportMaxPollInterval = 5 * time.Second
 	forkImportTimeout         = 10 * time.Minute
 )
-
-func (o *options) wait(ctx context.Context, d time.Duration) error {
-	if o.waitFor != nil {
-		return o.waitFor(ctx, d)
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
 
 func NewCmdFork(f cmdutils.Factory) *cobra.Command {
 	opts := &options{
@@ -78,6 +64,7 @@ func NewCmdFork(f cmdutils.Factory) *cobra.Command {
 		apiClient:          f.ApiClient,
 		defaultHostname:    f.DefaultHostname(),
 		currentDirIsParent: true,
+		wait:               f.Wait(),
 	}
 	forkCmd := &cobra.Command{
 		Use:   "fork [<repo>]",

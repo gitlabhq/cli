@@ -75,6 +75,8 @@ func (f *dummyFactory) Executor() Executor { return nil }
 
 func (f *dummyFactory) GitRunner() git.GitRunner { return git.StandardGitCommand{} }
 
+func (f *dummyFactory) Wait() WaitFunc { return Wait }
+
 func NewDummyCmd(f Factory, runE func(opts *options) error) *cobra.Command {
 	opts := &options{
 		baseRepo: f.BaseRepo,

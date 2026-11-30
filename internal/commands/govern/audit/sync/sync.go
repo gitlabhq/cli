@@ -51,23 +51,9 @@ type options struct {
 	buildInfo api.BuildInfo
 	// rateLimitWaited is how long this run has waited out GitLab's rate limit.
 	rateLimitWaited time.Duration
-	// waitFor, when set, replaces waiting for a duration, for tests.
-	waitFor func(ctx context.Context, d time.Duration) error
+	wait            cmdutils.WaitFunc
 	// startDetached, when set, replaces starting glab in the background, for tests.
 	startDetached func(dir string, env []string, args ...string) error
-}
-
-// wait waits for d, or until ctx is done.
-func (o *options) wait(ctx context.Context, d time.Duration) error {
-	if o.waitFor != nil {
-		return o.waitFor(ctx, d)
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
 }
 
 const (
@@ -89,6 +75,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		executor:  f.Executor(),
 		config:    f.Config,
 		buildInfo: f.BuildInfo(),
+		wait:      f.Wait(),
 	}
 
 	cmd := &cobra.Command{
