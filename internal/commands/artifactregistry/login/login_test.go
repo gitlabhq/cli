@@ -155,7 +155,7 @@ func TestLogin_NoToolFlag(t *testing.T) {
 // file, so a pair that slipped through the group would write two of them from
 // one exchange.
 func TestLogin_TwoToolFlags(t *testing.T) {
-	tools := []string{"--docker", "--maven", "--gradle", "--npm", "--sbt", "--yarn"}
+	tools := []string{"--docker", "--dnf", "--maven", "--gradle", "--npm", "--sbt", "--yarn"}
 
 	for i, first := range tools {
 		for _, second := range tools[i+1:] {
@@ -178,7 +178,7 @@ func TestLogin_ToolFlagFalseLeavesNoneSelected(t *testing.T) {
 	// tool actually selected.
 	_, err := exec("--docker=false --registry registry.example.com")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid --docker, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected")
+	assert.Contains(t, err.Error(), "invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected")
 }
 
 func TestLogin_MissingRegistry(t *testing.T) {
