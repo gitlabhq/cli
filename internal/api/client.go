@@ -430,8 +430,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	if isEnvironmentPAT && !isEnvironmentOAuth2 {
 		isOAuth2 = false
 	}
-	tlsVerify, _ := cfg.Get(repoHost, "skip_tls_verify")
-	skipTlsVerify := tlsVerify == "true" || tlsVerify == "1"
+	skipTlsVerify := SkipsTLSVerify(cfg, repoHost)
 	caCert, _ := cfg.Get(repoHost, "ca_cert")
 	clientCert, _ := cfg.Get(repoHost, "client_cert")
 	keyFile, _ := cfg.Get(repoHost, "client_key")
@@ -580,6 +579,13 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	}
 
 	return NewClient(newAuthSource, options...)
+}
+
+// SkipsTLSVerify reports whether repoHost's skip_tls_verify is set, from the
+// configuration file or the environment.
+func SkipsTLSVerify(cfg config.Config, repoHost string) bool {
+	v, _ := cfg.Get(repoHost, "skip_tls_verify")
+	return v == "true" || v == "1"
 }
 
 func NewHTTPRequest(ctx context.Context, c *Client, method string, baseURL *url.URL, body io.Reader, headers []string, bodyIsJSON bool) (*http.Request, error) {

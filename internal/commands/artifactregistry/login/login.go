@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -177,8 +178,9 @@ type options struct {
 	// included, works here.
 	apiClient func(repoHost string) (*api.Client, error)
 	// credHelperApiClient builds the client for the --docker verification
-	// exchange, resolving the same identity the Docker credential helper will.
-	// Deliberately not f.ApiClient: see its wiring in NewCmd. A field rather
+	// exchange and the --dnf exchange, resolving the identity the Docker
+	// credential helper and a dnf refresh timer will. Deliberately not
+	// f.ApiClient: see its wiring in newCmd. A field rather
 	// than an inline call so a test can assert which host it is built for.
 	credHelperApiClient func(repoHost string) (*api.Client, error)
 	cfg                 config.Config
@@ -206,16 +208,25 @@ type options struct {
 	configFile    string
 
 	docker bool
+	dnf    bool
 	writer *writer
+
+	// dnfTarget holds where --dnf writes from the start, and the repository
+	// once validate has parsed --registry.
+	dnfTarget dnfRepo
 }
 
 // NewCmd returns the `glab artifact-registry login` command.
 func NewCmd(f cmdutils.Factory) *cobra.Command {
+	return newCmd(f, defaultDNFHost(runtime.GOOS))
+}
+
+func newCmd(f cmdutils.Factory, host dnfHost) *cobra.Command {
 	opts := &options{
 		io:        f.IO(),
 		apiClient: f.ApiClient,
 		// WithoutTokenFromEnvironment, so this client resolves the same identity
-		// the Docker credential helper will
+		// the Docker credential helper, and a dnf refresh timer, will
 		// (internal/commands/auth/docker.Helper.getArtifactRegistryToken builds
 		// its client the same way). f.ApiClient reads GITLAB_TOKEN, which the
 		// helper ignores, so verifying with it would check an identity Docker
@@ -228,6 +239,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		cfg:             f.Config(),
 		defaultHostname: f.DefaultHostname(),
 		supportedOS:     dockercredhelper.Supported,
+		dnfTarget:       dnfRepo{host: host},
 	}
 
 	toolFlags := make([]bool, len(writers))
@@ -243,6 +255,18 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			- %[1]s--docker%[1]s: registers %[1]sglab%[1]s as a Docker credential
 			  helper for the registry.
+			- %[1]s--dnf%[1]s: configures dnf for an RPM repository. Pass the
+			  repository URL, %[1]shttps://{host}/{handle}/rpm/{repository}%[1]s, as
+			  %[1]s--registry%[1]s. It writes %[1]s/etc/yum.repos.d/{repository}.repo%[1]s,
+			  the token in %[1]s/etc/dnf/vars/artoken_{host}_{handle}%[1]s, readable by
+			  root only, and the repository's public keys in
+			  %[1]s/etc/pki/rpm-gpg/RPM-GPG-KEY-glab-{repository}%[1]s, so it must run
+			  as root. It trusts only keys whose fingerprints match the ones the
+			  repository selects in the Artifact Registry API, and writes nothing
+			  if they differ. It refuses to replace a %[1]s.repo%[1]s file that it did
+			  not write. A %[1]sdnf%[1]s run without root cannot read the token and
+			  skips the repository. %[1]smicrodnf%[1]s on RHEL 8 does not read the
+			  token file.
 			- %[1]s--maven%[1]s: writes a %[1]s<server>%[1]s block in
 			  %[1]s~/.m2/settings.xml%[1]s, or %[1]s--config-file%[1]s, keyed by
 			  %[1]s--registry-alias%[1]s.
@@ -284,6 +308,9 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			- %[1]s--docker%[1]s exchanges a fresh token on every pull or push,
 			  so %[1]s--duration%[1]s does not apply.
+			- %[1]s--dnf%[1]s always requests a 12-hour token, so
+			  %[1]s--duration%[1]s does not apply. Nothing refreshes it: run the
+			  command again before it expires.
 			- Every other flag writes one token, and nothing refreshes it. Run
 			  the command again before %[1]s--duration%[1]s elapses. The default
 			  is 15 minutes and the maximum is 12 hours.
@@ -295,6 +322,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			  %[1]sGITLAB_TOKEN%[1]s. This command verifies the login the same
 			  way, so run %[1]sglab auth login%[1]s first if no token is stored
 			  for the host.
+			- %[1]s--dnf%[1]s also reads only the configuration file, and runs as
+			  root, so it reads root's: run %[1]ssudo glab auth login%[1]s first.
 			- Every other flag does read %[1]sGITLAB_TOKEN%[1]s. %[1]sglab%[1]s
 			  writes the token into each file itself, so the tool can read it
 			  without fetching credentials itself.
@@ -316,6 +345,9 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Example: heredoc.Doc(`
 			# Configure Docker to authenticate against a registry
 			glab artifact-registry login --docker --registry registry.example.com
+
+			# Configure dnf for an RPM repository
+			sudo glab artifact-registry login --dnf --registry https://ar.example.com/my-handle/rpm/my-repository
 
 			# Configure Maven to authenticate against a registry for two hours
 			glab artifact-registry login --maven --registry https://ar.example.com --duration 2h
@@ -358,20 +390,22 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		},
 	}
 
-	flagNames := make([]string, 0, len(writers)+1)
-	flagNames = append(flagNames, "docker")
-	cmd.Flags().BoolVar(&opts.docker, "docker", false, "Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.")
+	fl := cmd.Flags()
+	flagNames := make([]string, 0, len(writers)+2)
+	flagNames = append(flagNames, "docker", "dnf")
+	fl.BoolVar(&opts.docker, "docker", false, "Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.")
+	fl.BoolVar(&opts.dnf, "dnf", false, "Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, and /etc/pki/rpm-gpg, so it needs root.")
 	for i := range writers {
 		flagNames = append(flagNames, writers[i].flag)
-		cmd.Flags().BoolVar(&toolFlags[i], writers[i].flag, false, writers[i].usage)
+		fl.BoolVar(&toolFlags[i], writers[i].flag, false, writers[i].usage)
 	}
 	cmd.MarkFlagsMutuallyExclusive(flagNames...)
 	cmd.MarkFlagsOneRequired(flagNames...)
 
-	cmd.Flags().StringVar(&opts.registry, "registry", "", "Registry to authenticate against. For --docker, a bare hostname; for others, typically a URL.")
+	fl.StringVar(&opts.registry, "registry", "", "Registry to authenticate against. For --docker, a bare hostname; for --dnf, the repository URL; for others, typically a URL.")
 	cobra.CheckErr(cmd.MarkFlagRequired("registry"))
-	cmd.Flags().StringVar(&opts.registryAlias, "registry-alias", "", "Alias/ID to register the registry under (Maven/Gradle only). Defaults to a name derived from --registry.")
-	cmd.Flags().StringVar(&opts.configFile, "config-file", "", "File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.")
+	fl.StringVar(&opts.registryAlias, "registry-alias", "", "Alias/ID to register the registry under (Maven/Gradle only). Defaults to a name derived from --registry.")
+	fl.StringVar(&opts.configFile, "config-file", "", "File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.")
 	// --duration is accepted and ignored on the --docker path, deliberately:
 	// that credential helper exchanges its own token for every request, with its
 	// own lifetime (artifactregistry.DockerHelperDuration), so there is no token
@@ -379,8 +413,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	// break the uniform flag set the other tools use, and silently accepting it
 	// would let a user believe they had shortened a token's life. So it is
 	// accepted, and run() says it did nothing.
-	cmd.Flags().DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker.")
-	cmd.Flags().StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance.")
+	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker and --dnf.")
+	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance.")
 
 	return cmd
 }
@@ -399,15 +433,17 @@ func (o *options) complete(cmd *cobra.Command, toolFlags []bool) {
 
 // validate rejects everything that makes the login impossible, before any
 // network call or write. The --registry rules split by tool: --docker needs a
-// bare hostname because that is what a credential helper is handed, while
-// --gradle, --npm, --sbt and --yarn need a URL with a host because they write
-// it, or a key derived from it, into their own files.
+// bare hostname because that is what a credential helper is handed, --dnf a
+// repository URL because dnf's baseurl is one, while --gradle, --npm, --sbt
+// and --yarn need a URL with a host because they write it, or a key derived
+// from it, into their own files.
 //
 // Two kinds of error come out of it. A bad flag value is a
 // *cmdutils.FlagError, naming the flag whose value the user has to change. The
-// --docker environment checks below (platform, glab on PATH) return whatever
-// dockercredhelper hands back, deliberately not a FlagError: no flag the user
-// could retype fixes either one, so pointing at a flag would misdirect.
+// environment checks, --docker's (platform, glab on PATH) and --dnf's
+// (platform, root, dnf installed, the .repo file), are deliberately not
+// FlagErrors: no flag the user could retype fixes them, so pointing at a flag
+// would misdirect.
 //
 // No FlagError starts with the flag name, also deliberately. fang's error
 // handler title-cases the first word of whatever it renders, which turns a
@@ -417,8 +453,8 @@ func (o *options) validate() error {
 	// MarkFlagsOneRequired only checks that one of the tool flags was passed, so
 	// --docker=false alone (all others left at their false default) reaches here
 	// with no tool actually selected.
-	if !o.docker && o.writer == nil {
-		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected; pass one of them as true")}
+	if !o.docker && !o.dnf && o.writer == nil {
+		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected; pass one of them as true")}
 	}
 
 	if o.registryAlias != "" && o.writer != nil && o.writer.needsAlias && !registryAliasRe.MatchString(o.registryAlias) {
@@ -460,6 +496,17 @@ func (o *options) validate() error {
 	// looks up, and every login would append another entry to the domain list.
 	if hasWhitespaceOrControl(o.registry) {
 		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: must not contain whitespace or control characters (got %q)", o.registry)}
+	}
+
+	if o.dnf {
+		repo, err := artifactregistry.ParseRPMRepository(o.registry)
+		if err != nil {
+			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: %w; --dnf takes a repository URL, for example https://registry.example.com/my-handle/rpm/my-repository (got %q)", err, o.registry)}
+		}
+		o.dnfTarget.repo = repo
+		// After the flag rules and before any exchange, for the reason the
+		// --docker checks below give.
+		return o.dnfTarget.preflight()
 	}
 
 	if o.docker {
@@ -586,10 +633,14 @@ func (o *options) run(ctx context.Context) error {
 		// the shortest lifetime the server will issue verifies just as much while
 		// leaving a live credential valid for a second instead of five minutes.
 		if _, err := artifactregistry.NewClient(apiClient.Lab()).ExchangeToken(ctx, artifactregistry.MinDuration); err != nil {
-			return o.exchangeError(hostname, err)
+			return o.exchangeError(hostname, dockerExchange, err)
 		}
 
 		return loginDocker(o.io, o.cfg, hostname, o.registry)
+	}
+
+	if o.dnf {
+		return o.runDNF(ctx, hostname)
 	}
 
 	alias := o.registryAlias
@@ -636,20 +687,46 @@ func defaultRegistryAlias(registry string) string {
 	return "artifact-registry-" + host
 }
 
-// exchangeError reports a failed verification exchange, naming an absent stored
-// credential as the cause when that is what it is.
+// exchangeConsumer names, for exchangeError, what else fails the way the
+// exchange did, and how to store the credential it needs.
+type exchangeConsumer struct {
+	// failure follows the hostname in the error, after a semicolon.
+	failure string
+	// readers is the subject of "... the environment" in the hint.
+	readers string
+	// loginCommand stores a token for %s, the hostname.
+	loginCommand string
+}
+
+var (
+	dockerExchange = exchangeConsumer{
+		failure:      "docker pull would hit the same failure",
+		readers:      "neither this command nor the Docker credential helper reads",
+		loginCommand: "glab auth login --hostname %s",
+	}
+	// dnfExchange runs as root, so the stored credential it reads is root's.
+	dnfExchange = exchangeConsumer{
+		failure:      "--dnf reads only the token stored in glab's configuration",
+		readers:      "--dnf does not read",
+		loginCommand: "sudo glab auth login --hostname %s",
+	}
+)
+
+// exchangeError reports a failed exchange whose client reads credentials from
+// the configuration file only, naming an absent stored credential as the
+// cause when that is what it is.
 //
 // Worth two config reads on a path that is already failing: the exchange
 // resolves credentials from the configuration file only (see
-// credHelperApiClient's wiring in NewCmd), so a bare "401 Unauthorized" is
+// credHelperApiClient's wiring in newCmd), so a bare "401 Unauthorized" is
 // baffling to a user holding a GITLAB_TOKEN every other glab command accepts.
 // The remedy is also not guessable from the status code, since
 // `glab auth login` is what writes the file the Docker credential helper reads.
 //
 // Read failures add no hint: api.NewClientFromConfig would have failed on the
 // same unreadable token before the exchange ran, so it cannot be the cause here.
-func (o *options) exchangeError(hostname string, err error) error {
-	wrapped := fmt.Errorf("failed to exchange an artifact registry token from %s; docker pull would hit the same failure: %w", hostname, err)
+func (o *options) exchangeError(hostname string, consumer exchangeConsumer, err error) error {
+	wrapped := fmt.Errorf("failed to exchange an artifact registry token from %s; %s: %w", hostname, consumer.failure, err)
 
 	// The environment is excluded, matching how the exchange's own client
 	// resolved its credential: a token only the environment holds is not one
@@ -667,9 +744,10 @@ func (o *options) exchangeError(hostname string, err error) error {
 		return wrapped
 	}
 
+	loginCommand := fmt.Sprintf(consumer.loginCommand, hostname)
 	// No trailing period on either message: the CLI's error renderer appends one.
 	if environment, source := config.GetFromEnvWithSource("token"); environment != "" {
-		return fmt.Errorf("%w. %s is set, but nothing is stored for %s and neither this command nor the Docker credential helper reads the environment; run `glab auth login --hostname %s` to store a token", wrapped, source, hostname, hostname)
+		return fmt.Errorf("%w. %s is set, but nothing is stored for %s and %s the environment; run `%s` to store a token", wrapped, source, hostname, consumer.readers, loginCommand)
 	}
-	return fmt.Errorf("%w. No token is stored for %s; run `glab auth login --hostname %s` to store one", wrapped, hostname, hostname)
+	return fmt.Errorf("%w. No token is stored for %s; run `%s` to store one", wrapped, hostname, loginCommand)
 }

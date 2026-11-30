@@ -22,6 +22,18 @@ Use the flag for your package manager:
 
 - `--docker`: registers `glab` as a Docker credential
   helper for the registry.
+- `--dnf`: configures dnf for an RPM repository. Pass the
+  repository URL, `https://{host}/{handle}/rpm/{repository}`, as
+  `--registry`. It writes `/etc/yum.repos.d/{repository}.repo`,
+  the token in `/etc/dnf/vars/artoken_{host}_{handle}`, readable by
+  root only, and the repository's public keys in
+  `/etc/pki/rpm-gpg/RPM-GPG-KEY-glab-{repository}`, so it must run
+  as root. It trusts only keys whose fingerprints match the ones the
+  repository selects in the Artifact Registry API, and writes nothing
+  if they differ. It refuses to replace a `.repo` file that it did
+  not write. A `dnf` run without root cannot read the token and
+  skips the repository. `microdnf` on RHEL 8 does not read the
+  token file.
 - `--maven`: writes a `<server>` block in
   `~/.m2/settings.xml`, or `--config-file`, keyed by
   `--registry-alias`.
@@ -63,6 +75,9 @@ Token lifetime:
 
 - `--docker` exchanges a fresh token on every pull or push,
   so `--duration` does not apply.
+- `--dnf` always requests a 12-hour token, so
+  `--duration` does not apply. Nothing refreshes it: run the
+  command again before it expires.
 - Every other flag writes one token, and nothing refreshes it. Run
   the command again before `--duration` elapses. The default
   is 15 minutes and the maximum is 12 hours.
@@ -74,6 +89,8 @@ Credential resolution:
   `GITLAB_TOKEN`. This command verifies the login the same
   way, so run `glab auth login` first if no token is stored
   for the host.
+- `--dnf` also reads only the configuration file, and runs as
+  root, so it reads root's: run `sudo glab auth login` first.
 - Every other flag does read `GITLAB_TOKEN`. `glab`
   writes the token into each file itself, so the tool can read it
   without fetching credentials itself.
@@ -106,6 +123,9 @@ glab artifact-registry login [flags]
 ```console
 # Configure Docker to authenticate against a registry
 glab artifact-registry login --docker --registry registry.example.com
+
+# Configure dnf for an RPM repository
+sudo glab artifact-registry login --dnf --registry https://ar.example.com/my-handle/rpm/my-repository
 
 # Configure Maven to authenticate against a registry for two hours
 glab artifact-registry login --maven --registry https://ar.example.com --duration 2h
@@ -142,13 +162,14 @@ LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the
 
 ```plaintext
       --config-file string      File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.
+      --dnf                     Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, and /etc/pki/rpm-gpg, so it needs root.
       --docker                  Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.
-      --duration duration       How long the exchanged token should remain valid. Ignored for --docker. (default 15m0s)
+      --duration duration       How long the exchanged token should remain valid. Ignored for --docker and --dnf. (default 15m0s)
       --gradle                  Configure Gradle to authenticate against the registry. Writes to ~/.gradle/gradle.properties.
       --hostname string         GitLab hostname to request the token from. Defaults to the configured GitLab instance.
       --maven                   Configure Maven to authenticate against the registry. Writes to ~/.m2/settings.xml.
       --npm                     Configure npm to authenticate against the registry. Writes to ~/.npmrc.
-      --registry string         Registry to authenticate against. For --docker, a bare hostname; for others, typically a URL.
+      --registry string         Registry to authenticate against. For --docker, a bare hostname; for --dnf, the repository URL; for others, typically a URL.
       --registry-alias string   Alias/ID to register the registry under (Maven/Gradle only). Defaults to a name derived from --registry.
       --sbt                     Configure sbt to authenticate against the registry. Writes credentials.sbt to the sbt 1.x and 2.x global bases.
       --yarn                    Configure Yarn 2 or later to authenticate against the registry. Writes to ~/.yarnrc.yml. For Yarn 1, use --npm.
