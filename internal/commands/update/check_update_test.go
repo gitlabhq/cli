@@ -27,22 +27,14 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
-// stubInstallMethod swaps the package-level install-method detector so tests
-// don't depend on the filesystem path of the running test binary.
-func stubInstallMethod(t *testing.T, method InstallMethod) {
-	t.Helper()
-	old := installMethodDetector
-	installMethodDetector = func() InstallMethod { return method }
-	t.Cleanup(func() { installMethodDetector = old })
-}
-
-// stubNoInstalledSkills swaps the package-level skill discoverer so tests
-// don't depend on whatever the developer has under ~/.agents/skills/.
-func stubNoInstalledSkills(t *testing.T) {
-	t.Helper()
-	old := discoverInstalled
-	discoverInstalled = func() ([]installed.Skill, error) { return nil, nil }
-	t.Cleanup(func() { discoverInstalled = old })
+func newTestCheckUpdateCmd(opts ...CheckUpdateOption) cmdtest.CmdFunc {
+	return func(f cmdutils.Factory) *cobra.Command {
+		defaults := []CheckUpdateOption{
+			WithInstallMethodDetector(func() InstallMethod { return InstallMethod{Name: installMethodUnknown} }),
+			WithSkillDiscoverer(stubDiscovered(nil)),
+		}
+		return NewCheckUpdateCmd(f, append(defaults, opts...)...)
+	}
 }
 
 func TestNewCheckUpdateCmd(t *testing.T) {
@@ -113,10 +105,9 @@ func TestNewCheckUpdateCmd(t *testing.T) {
 					}, nil, nil
 				})
 
-			stubInstallMethod(t, tc.installMethod)
-			stubNoInstalledSkills(t)
-
-			exec := cmdtest.SetupCmdForTest(t, NewCheckUpdateCmd, true,
+			exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(
+				WithInstallMethodDetector(func() InstallMethod { return tc.installMethod }),
+			), true,
 				cmdtest.WithBuildInfo(api.BuildInfo{Version: tc.version, CodingAgent: tc.codingAgent}),
 				cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
 			)
@@ -130,6 +121,7 @@ func TestNewCheckUpdateCmd(t *testing.T) {
 }
 
 func TestNewCheckUpdateCmd_error(t *testing.T) {
+	t.Parallel()
 	testClient := gitlabtesting.NewTestClient(t)
 
 	// Mock ListReleases - returns 404
@@ -140,7 +132,7 @@ func TestNewCheckUpdateCmd_error(t *testing.T) {
 		ListReleases("gitlab-org/cli", gomock.Any()).
 		Return(nil, notFoundResp, errors.New("404 Not Found"))
 
-	exec := cmdtest.SetupCmdForTest(t, NewCheckUpdateCmd, true,
+	exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(), true,
 		cmdtest.WithBuildInfo(api.BuildInfo{Version: "1.11.0"}),
 		cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
 	)
@@ -153,6 +145,7 @@ func TestNewCheckUpdateCmd_error(t *testing.T) {
 }
 
 func TestCheckUpdate_GitLabDown(t *testing.T) {
+	t.Parallel()
 	testClient := gitlabtesting.NewTestClient(t)
 
 	// gitlab.com answers with its HTML maintenance page during an incident, which the
@@ -167,7 +160,7 @@ func TestCheckUpdate_GitLabDown(t *testing.T) {
 		ListReleases("gitlab-org/cli", gomock.Any()).
 		Return(nil, &gitlab.Response{Response: errResp.Response}, errResp)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCheckUpdateCmd, true,
+	exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(), true,
 		cmdtest.WithBuildInfo(api.BuildInfo{Version: "1.11.0"}),
 		cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
 	)
@@ -181,6 +174,7 @@ func TestCheckUpdate_GitLabDown(t *testing.T) {
 }
 
 func TestNewCheckUpdateCmd_no_release(t *testing.T) {
+	t.Parallel()
 	testClient := gitlabtesting.NewTestClient(t)
 
 	// Mock ListReleases - returns empty list
@@ -188,7 +182,7 @@ func TestNewCheckUpdateCmd_no_release(t *testing.T) {
 		ListReleases("gitlab-org/cli", gomock.Any()).
 		Return([]*gitlab.Release{}, nil, nil)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCheckUpdateCmd, true,
+	exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(), true,
 		cmdtest.WithBuildInfo(api.BuildInfo{Version: "1.11.0"}),
 		cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
 	)
@@ -200,7 +194,33 @@ func TestNewCheckUpdateCmd_no_release(t *testing.T) {
 	assert.Empty(t, output.Stderr())
 }
 
+func TestCheckUpdate_usesInjectedSkillDiscoverer(t *testing.T) {
+	t.Parallel()
+	testClient := gitlabtesting.NewTestClient(t)
+
+	testClient.MockReleases.EXPECT().
+		ListReleases("gitlab-org/cli", gomock.Any()).
+		Return([]*gitlab.Release{{TagName: "v1.11.1", Name: "v1.11.1"}}, nil, nil)
+
+	discoverCalled := false
+	exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(
+		WithSkillDiscoverer(func() ([]installed.Skill, error) {
+			discoverCalled = true
+			return nil, nil
+		}),
+	), true,
+		cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1"}),
+		cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+	)
+	_, err := exec("")
+
+	require.NoError(t, err)
+	assert.True(t, discoverCalled)
+}
+
 func Test_isOlderVersion(t *testing.T) {
+	t.Parallel()
+
 	type args struct {
 		latestVersion  string
 		currentVersion string
@@ -238,6 +258,7 @@ func Test_isOlderVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if got := isOlderVersion(tt.args.latestVersion, tt.args.currentVersion); got != tt.want {
 				t.Errorf("isOlderVersion(%s, %s) = %v, want %v",
 					tt.args.latestVersion, tt.args.currentVersion, got, tt.want)
@@ -247,6 +268,8 @@ func Test_isOlderVersion(t *testing.T) {
 }
 
 func TestShouldSkipUpdate_NoRun(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name            string
 		previousCommand string
@@ -282,6 +305,7 @@ func TestShouldSkipUpdate_NoRun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.True(t, ShouldSkipUpdate(tt.previousCommand))
 		})
 	}
@@ -453,6 +477,8 @@ func Test_checkLastUpdate(t *testing.T) {
 }
 
 func TestPrintUpdateError(t *testing.T) {
+	t.Parallel()
+
 	cmd := &cobra.Command{}
 
 	type args struct {
@@ -518,6 +544,7 @@ func TestPrintUpdateError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			streams, _, _, out := cmdtest.TestIOStreams()
 			PrintUpdateError(streams, tt.args.err, tt.args.cmd, tt.args.debug)
 			if gotOut := out.String(); gotOut != tt.wantOut {

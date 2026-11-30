@@ -200,7 +200,7 @@ func main() {
 		argCommand = expandedArgs[0]
 	}
 	if !update.ShouldSkipUpdate(argCommand) && !ranFromAgentHook(rootCmd, expandedArgs) {
-		update.MaybeShowPostUpgradeBanner(cmdFactory.IO(), cmdFactory.Config(), cmdFactory.BuildInfo())
+		update.MaybeShowPostUpgradeBanner(cmdFactory.IO(), cmdFactory.Config(), cmdFactory.BuildInfo(), nil)
 		checkForUpdate(cmdFactory, rootCmd, debug)
 	}
 }

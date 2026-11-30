@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -30,7 +31,6 @@ func newBannerTest(t *testing.T, currentVersion, lastSeen, showWhatsNew, codingA
 
 func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 	t.Parallel()
-	stubNoInstalledSkills(t)
 
 	tests := []struct {
 		name           string
@@ -122,7 +122,7 @@ func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 			t.Parallel()
 			ios, cfg, buildInfo, stderr := newBannerTest(t, tc.currentVersion, tc.lastSeen, tc.showWhatsNew, tc.codingAgent)
 			ios.IsErrTTY = !tc.stderrNotTTY
-			maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false)
+			maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false, stubDiscovered(nil))
 
 			if tc.wantBanner {
 				assert.Contains(t, stderr.String(), "What's new in glab")
@@ -141,11 +141,10 @@ func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 // envOverride covers GLAB_SHOW_WHATS_NEW separately because t.Setenv is
 // incompatible with t.Parallel.
 func TestMaybeShowPostUpgradeBanner_envOverride(t *testing.T) {
-	stubNoInstalledSkills(t)
 	t.Setenv("GLAB_SHOW_WHATS_NEW", "false")
 
 	ios, cfg, buildInfo, stderr := newBannerTest(t, "1.85.0", "1.84.0", "", "")
-	maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false)
+	maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false, stubDiscovered(nil))
 
 	assert.Empty(t, stderr.String())
 	got, _ := cfg.Get("", LastSeenVersionKey)
@@ -153,8 +152,6 @@ func TestMaybeShowPostUpgradeBanner_envOverride(t *testing.T) {
 }
 
 func TestMaybeShowPostUpgradeBanner_ci(t *testing.T) {
-	stubNoInstalledSkills(t)
-
 	tests := []struct {
 		name         string
 		ci           string
@@ -173,7 +170,7 @@ func TestMaybeShowPostUpgradeBanner_ci(t *testing.T) {
 			t.Setenv("GITLAB_CI", tc.gitlabCI)
 
 			ios, cfg, buildInfo, stderr := newBannerTest(t, "1.85.0", "1.84.0", "", "")
-			MaybeShowPostUpgradeBanner(ios, cfg, buildInfo)
+			MaybeShowPostUpgradeBanner(ios, cfg, buildInfo, stubDiscovered(nil))
 
 			if tc.wantBanner {
 				assert.Contains(t, stderr.String(), "What's new in glab 1.85.0")
@@ -184,4 +181,16 @@ func TestMaybeShowPostUpgradeBanner_ci(t *testing.T) {
 			assert.Equal(t, tc.wantLastSeen, got)
 		})
 	}
+}
+
+func TestMaybeShowPostUpgradeBanner_usesInjectedSkillDiscoverer(t *testing.T) {
+	t.Setenv("CI", "")
+	t.Setenv("GITLAB_CI", "")
+
+	name := firstBundledName(t)
+	ios, cfg, buildInfo, stderr := newBannerTest(t, "1.85.0", "1.84.0", "", "")
+	MaybeShowPostUpgradeBanner(ios, cfg, buildInfo, stubDiscovered([]installed.Skill{bundledStale(name)}))
+
+	assert.Contains(t, stderr.String(), "What's new in glab 1.85.0")
+	assert.Contains(t, stderr.String(), "Agent skill updates available")
 }

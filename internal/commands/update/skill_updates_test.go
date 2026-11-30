@@ -3,6 +3,7 @@
 package update
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -25,13 +26,18 @@ func newSkillCheckConfig(t *testing.T, notifySetting string) config.Config {
 	return cfg
 }
 
-// stubDiscovered makes the check functions see a deterministic set of
-// installed skills rather than whatever is on the developer's filesystem.
-func stubDiscovered(t *testing.T, skills []installed.Skill) {
+// stubDiscovered returns a SkillDiscoverer providing a deterministic set
+// of installed skills.
+func stubDiscovered(skills []installed.Skill) SkillDiscoverer {
+	return func() ([]installed.Skill, error) { return skills, nil }
+}
+
+func firstBundledName(t *testing.T) string {
 	t.Helper()
-	old := discoverInstalled
-	discoverInstalled = func() ([]installed.Skill, error) { return skills, nil }
-	t.Cleanup(func() { discoverInstalled = old })
+	bs, err := bundled.All()
+	require.NoError(t, err)
+	require.NotEmpty(t, bs)
+	return bs[0].Name
 }
 
 func bundledStale(name string) installed.Skill {
@@ -45,89 +51,81 @@ func bundledStale(name string) installed.Skill {
 }
 
 func TestBundledSkillUpdates_flagsDiverged(t *testing.T) {
-	bs, err := bundled.All()
-	require.NoError(t, err)
-	require.NotEmpty(t, bs)
+	t.Parallel()
 
-	stubDiscovered(t, []installed.Skill{bundledStale(bs[0].Name)})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, ""))
-	assert.Equal(t, []string{bs[0].Name}, got)
+	name := firstBundledName(t)
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), stubDiscovered([]installed.Skill{bundledStale(name)}))
+	assert.Equal(t, []string{name}, got)
 }
 
 func TestBundledSkillUpdates_ignoresUpToDate(t *testing.T) {
-	bs, err := bundled.All()
-	require.NoError(t, err)
-	require.NotEmpty(t, bs)
+	t.Parallel()
 
-	stubDiscovered(t, []installed.Skill{{
-		Name:   bs[0].Name,
+	name := firstBundledName(t)
+	bSkill, err := bundled.Get(name)
+	require.NoError(t, err)
+
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), stubDiscovered([]installed.Skill{{
+		Name:   name,
 		Source: skill.SourceBundled,
-		Files:  bs[0].Files,
-		Hash:   skill.ContentHash(bs[0].Files),
-	}})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, ""))
+		Files:  bSkill.Files,
+		Hash:   skill.ContentHash(bSkill.Files),
+	}}))
 	assert.Empty(t, got)
 }
 
 func TestBundledSkillUpdates_ignoresRemoteSourceEntries(t *testing.T) {
-	stubDiscovered(t, []installed.Skill{{
+	t.Parallel()
+
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), stubDiscovered([]installed.Skill{{
 		Name:   "orbit",
 		Source: skill.SourceRemote,
 		Files:  map[string][]byte{"SKILL.md": []byte("x")},
 		Hash:   skill.ContentHash(map[string][]byte{"SKILL.md": []byte("x")}),
-	}})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, ""))
+	}}))
 	assert.Empty(t, got, "remote-sourced skills should not appear in the bundled check")
 }
 
 func TestBundledSkillUpdates_configOptOut(t *testing.T) {
-	bs, err := bundled.All()
-	require.NoError(t, err)
-	require.NotEmpty(t, bs)
+	t.Parallel()
 
-	stubDiscovered(t, []installed.Skill{bundledStale(bs[0].Name)})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, "false"))
+	name := firstBundledName(t)
+	got := bundledSkillUpdates(newSkillCheckConfig(t, "false"), stubDiscovered([]installed.Skill{bundledStale(name)}))
 	assert.Empty(t, got)
 }
 
 func TestBundledSkillUpdates_envOptOut(t *testing.T) {
 	t.Setenv("GLAB_NOTIFY_SKILL_UPDATES", "false")
-	bs, err := bundled.All()
-	require.NoError(t, err)
-	require.NotEmpty(t, bs)
+	name := firstBundledName(t)
 
-	stubDiscovered(t, []installed.Skill{bundledStale(bs[0].Name)})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, ""))
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), stubDiscovered([]installed.Skill{bundledStale(name)}))
 	assert.Empty(t, got)
 }
 
 func TestBundledSkillUpdates_deduplicatesAcrossScopes(t *testing.T) {
-	bs, err := bundled.All()
-	require.NoError(t, err)
-	require.NotEmpty(t, bs)
-	stale := map[string][]byte{"SKILL.md": []byte("stale")}
+	t.Parallel()
 
-	stubDiscovered(t, []installed.Skill{
-		{
-			Name:   bs[0].Name,
-			Source: skill.SourceBundled,
-			Scope:  installed.ScopeProject,
-			Files:  stale,
-			Hash:   skill.ContentHash(stale),
-		},
-		{
-			Name:   bs[0].Name,
-			Source: skill.SourceBundled,
-			Scope:  installed.ScopeGlobal,
-			Files:  stale,
-			Hash:   skill.ContentHash(stale),
-		},
-	})
-	got := bundledSkillUpdates(newSkillCheckConfig(t, ""))
-	assert.Equal(t, []string{bs[0].Name}, got, "same name in two scopes should only appear once")
+	name := firstBundledName(t)
+	proj := bundledStale(name)
+	proj.Scope = installed.ScopeProject
+	global := bundledStale(name)
+	global.Scope = installed.ScopeGlobal
+
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), stubDiscovered([]installed.Skill{proj, global}))
+	assert.Equal(t, []string{name}, got, "same name in two scopes should only appear once")
+}
+
+func TestSkillUpdates_discoverErrorReturnsNil(t *testing.T) {
+	t.Parallel()
+
+	discoverErr := func() ([]installed.Skill, error) { return nil, errors.New("read error") }
+	got := bundledSkillUpdates(newSkillCheckConfig(t, ""), discoverErr)
+	assert.Nil(t, got)
 }
 
 func TestWriteSkillUpdateBlock_singularAndPlural(t *testing.T) {
+	t.Parallel()
+
 	ios, _, _, stderr := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(false))
 
 	writeSkillUpdateBlock(ios, nil)
@@ -149,6 +147,8 @@ func TestWriteSkillUpdateBlock_singularAndPlural(t *testing.T) {
 }
 
 func TestWriteSkillUpdateBlock_leadingBlankLineSeparatesFromPriorOutput(t *testing.T) {
+	t.Parallel()
+
 	ios, _, _, stderr := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(false))
 	writeSkillUpdateBlock(ios, []string{"glab"})
 	assert.True(t, strings.HasPrefix(stderr.String(), "\n"),
