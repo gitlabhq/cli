@@ -7,8 +7,6 @@ import (
 	"io/fs"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -21,6 +19,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
+	"gitlab.com/gitlab-org/cli/internal/text"
 )
 
 var errUnsupportedAuth = errors.New("init command does not support this authentication method")
@@ -127,7 +126,7 @@ func (o *options) run(ctx context.Context) error {
 	err = o.exec.Exec(ctx, o.binary, args, nil)
 	// exec only searches $PATH for bare names; a missing path fails with fs.ErrNotExist instead.
 	if (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)) && config.SnapConfined() {
-		return fmt.Errorf("%w\n\nglab is running under snap confinement and cannot see binaries installed on the host or by other snaps.\nPlace the binary in your home directory and pass its path, for example: glab opentofu init %s --binary ~/%s", err, shellQuote(o.stateName), shellQuote(filepath.Base(o.binary)))
+		return fmt.Errorf("%w\n\nglab is running under snap confinement and cannot see binaries installed on the host or by other snaps.\nPlace the binary in your home directory and pass its path, for example: glab opentofu init %s --binary ~/%s", err, text.ShellQuote(o.stateName), text.ShellQuote(filepath.Base(o.binary)))
 	}
 	return err
 }
@@ -169,14 +168,4 @@ func authBackendConfig(ctx context.Context, apiClient *api.Client) ([]string, er
 	default:
 		return nil, fmt.Errorf("%w: %s", errUnsupportedAuth, cred.Kind)
 	}
-}
-
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
-
-// shellQuote single-quotes s unless it only has characters the shell treats literally.
-func shellQuote(s string) string {
-	if shellSafe.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -123,7 +123,7 @@ func (d *dnfTest) rebuild(t *testing.T, opts ...cmdtest.FactoryOption) cmdtest.C
 
 func newDNFExec(t *testing.T, host dnfHost, opts ...cmdtest.FactoryOption) cmdtest.CmdExecFunc {
 	t.Helper()
-	return cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command { return newCmd(f, host) }, false, opts...)
+	return cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command { return newCmd(f, host, "/", host.goos) }, false, opts...)
 }
 
 func (d *dnfTest) repo(t *testing.T) dnfRepo {

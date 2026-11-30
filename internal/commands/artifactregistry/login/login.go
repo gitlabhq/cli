@@ -61,7 +61,9 @@ type writer struct {
 	// acceptsConfigFile is set for writers whose target file --config-file
 	// can replace.
 	acceptsConfigFile bool
-	login             func(o *options, alias string, result *artifactregistry.ExchangeResult) error
+	// validate, when set, runs the writer's own checks after the shared ones.
+	validate func(o *options) error
+	login    func(o *options, alias string, result *artifactregistry.ExchangeResult) error
 }
 
 var writers = []writer{
@@ -158,6 +160,16 @@ var writers = []writer{
 			return nil
 		},
 	},
+	{
+		flag:       "apt",
+		usage:      "Configure apt to authenticate against a Debian repository. Linux only. Writes /etc/apt/auth.conf.d/{repository}.conf, so run it as root.",
+		needsAlias: false,
+		needsURL:   true,
+		validate:   (*options).validateApt,
+		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+			return o.loginApt(result)
+		},
+	},
 }
 
 func writerForFlag(flag string) *writer {
@@ -199,7 +211,7 @@ type options struct {
 
 	registry string
 	// registryURL is registry parsed, set by validate on the --gradle/--npm/
-	// --sbt/--yarn paths and nil elsewhere. It travels from the check that
+	// --sbt/--yarn/--apt paths and nil elsewhere. It travels from the check that
 	// rejects a bad URL to the writers that key their entries on one, so no
 	// writer has to parse the same string again and handle a failure that
 	// cannot happen.
@@ -214,17 +226,31 @@ type options struct {
 	// dnfTarget holds where --dnf writes from the start, and the repository
 	// once validate has parsed --registry.
 	dnfTarget dnfRepo
+
+	// aptRoot is the directory --apt writes etc/apt under: / outside tests.
+	aptRoot string
+	// goos is runtime.GOOS outside tests, so a test can reach the Linux-only
+	// --apt path on any platform.
+	goos string
+	// aptWritable is dirWritable outside tests, so a test running as root can
+	// still reach the --apt permission check.
+	aptWritable func(dir string) error
+	// apt is the parsed --registry, set by validate on the --apt path.
+	apt *aptRepository
 }
 
 // NewCmd returns the `glab artifact-registry login` command.
 func NewCmd(f cmdutils.Factory) *cobra.Command {
-	return newCmd(f, defaultDNFHost(runtime.GOOS))
+	return newCmd(f, defaultDNFHost(runtime.GOOS), "/", runtime.GOOS)
 }
 
-func newCmd(f cmdutils.Factory, host dnfHost) *cobra.Command {
+func newCmd(f cmdutils.Factory, host dnfHost, aptRoot, goos string) *cobra.Command {
 	opts := &options{
-		io:        f.IO(),
-		apiClient: f.ApiClient,
+		aptRoot:     aptRoot,
+		goos:        goos,
+		aptWritable: dirWritable,
+		io:          f.IO(),
+		apiClient:   f.ApiClient,
 		// WithoutTokenFromEnvironment, so this client resolves the same identity
 		// the Docker credential helper, and a dnf refresh timer, will
 		// (internal/commands/auth/docker.Helper.getArtifactRegistryToken builds
@@ -303,6 +329,19 @@ func newCmd(f cmdutils.Factory, host dnfHost) *cobra.Command {
 			  To write a different file, pass it with %[1]s--config-file%[1]s. It
 			  must be a %[1]s.sbt%[1]s file that sbt loads, not a properties file
 			  such as %[1]s~/.sbt/.credentials%[1]s.
+			- %[1]s--apt%[1]s: on Linux, writes
+			  %[1]s/etc/apt/auth.conf.d/{repository}.conf%[1]s with mode %[1]s0600%[1]s,
+			  so run it as root. Root needs its own GitLab credential, because
+			  %[1]ssudo%[1]s resets %[1]sHOME%[1]s and drops %[1]sGITLAB_TOKEN%[1]s. Run
+			  %[1]ssudo glab auth login%[1]s first, or pass
+			  %[1]ssudo --preserve-env=GITLAB_TOKEN%[1]s. %[1]s--registry%[1]s is the
+			  https URL of the Debian repository,
+			  which ends in %[1]s/{namespace}/debian/{repository}%[1]s. The command
+			  prints the %[1]s.sources%[1]s entry to add. You choose its suite and
+			  component. The files are named after the repository only, so one
+			  machine can use one repository of each name: logging in to a second
+			  repository with the same name, in another namespace or on another
+			  host, replaces the first one's files.
 
 			Token lifetime:
 
@@ -363,6 +402,9 @@ func newCmd(f cmdutils.Factory, host dnfHost) *cobra.Command {
 
 			# Configure sbt to authenticate against a registry for two hours
 			glab artifact-registry login --sbt --registry https://ar.example.com --duration 2h
+
+			# Configure apt to authenticate against a Debian repository for two hours
+			sudo --preserve-env=GITLAB_TOKEN glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
 
 			# Configure Maven through a settings.xml passed to mvn with -s
 			glab artifact-registry login --maven --registry https://ar.example.com --config-file ~/.m2/ci-settings.xml
@@ -434,9 +476,9 @@ func (o *options) complete(cmd *cobra.Command, toolFlags []bool) {
 // validate rejects everything that makes the login impossible, before any
 // network call or write. The --registry rules split by tool: --docker needs a
 // bare hostname because that is what a credential helper is handed, --dnf a
-// repository URL because dnf's baseurl is one, while --gradle, --npm, --sbt
-// and --yarn need a URL with a host because they write it, or a key derived
-// from it, into their own files.
+// repository URL because dnf's baseurl is one, while --gradle, --npm, --sbt,
+// --yarn and --apt need a URL with a host because they write it, or a key
+// derived from it, into their own files.
 //
 // Two kinds of error come out of it. A bad flag value is a
 // *cmdutils.FlagError, naming the flag whose value the user has to change. The
@@ -454,7 +496,7 @@ func (o *options) validate() error {
 	// --docker=false alone (all others left at their false default) reaches here
 	// with no tool actually selected.
 	if !o.docker && !o.dnf && o.writer == nil {
-		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, and --yarn: all false leaves no tool selected; pass one of them as true")}
+		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --yarn, and --apt: all false leaves no tool selected; pass one of them as true")}
 	}
 
 	if o.registryAlias != "" && o.writer != nil && o.writer.needsAlias && !registryAliasRe.MatchString(o.registryAlias) {
@@ -550,7 +592,7 @@ func (o *options) validate() error {
 		return nil
 	}
 
-	// --gradle joins --npm, --sbt and --yarn: all four put the registry URL, or
+	// --gradle joins --npm, --sbt, --yarn and --apt: all five put the registry URL, or
 	// a key derived from it, into the file they write, so a value that is not a
 	// URL only fails later at build time. --maven is the exception, and
 	// deliberately so: its <server> block carries just the alias and the
@@ -574,13 +616,19 @@ func (o *options) validate() error {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: its host must be an IP address, or contain only letters, digits, '.', '_' and '-' (got %q); an internationalized host must be given in punycode", host)}
 		}
 
-		// Kept, not thrown away: loginNpm, loginSbt and loginYarn need the
+		// Kept, not thrown away: loginNpm, loginSbt, loginYarn and --apt need the
 		// parsed URL, and parsing it a second time there would give them an
 		// error branch that this check has already ruled out.
 		o.registryURL = u
 	}
 
-	return artifactregistry.ValidateDuration(o.duration)
+	if err := artifactregistry.ValidateDuration(o.duration); err != nil {
+		return err
+	}
+	if o.writer != nil && o.writer.validate != nil {
+		return o.writer.validate(o)
+	}
+	return nil
 }
 
 // hasWhitespaceOrControl reports whether s holds whitespace or a control
