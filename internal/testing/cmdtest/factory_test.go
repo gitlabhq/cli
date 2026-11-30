@@ -4,10 +4,23 @@ package cmdtest
 
 import (
 	"bytes"
+	"context"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFactoryWait_StructLiteralReturnsAtOnce(t *testing.T) {
+	f := &Factory{}
+
+	require.NoError(t, f.Wait()(t.Context(), time.Hour))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, f.Wait()(ctx, time.Hour), context.Canceled)
+}
 
 func TestNewTestFactoryWithoutExecutorFailsWithHint(t *testing.T) {
 	t.Parallel()

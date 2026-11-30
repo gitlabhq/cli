@@ -20,6 +20,7 @@ import (
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -1352,7 +1353,7 @@ func Test_RebaseMR_StopsWaitingWhenContextIsCancelled(t *testing.T) {
 	before := &gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{IID: 123, SHA: "old"}}
 	ios, _, _, _ := cmdtest.TestIOStreams()
 	// An hour-long interval: the test only finishes because the wait honours ctx.
-	poll := rebasePolling{interval: time.Hour, attempts: 300, wait: waitOrDone}
+	poll := rebasePolling{interval: time.Hour, attempts: 300, wait: cmdutils.Wait}
 
 	err := rebaseMR(ctx, ios, testClient.Client, glrepo.New("OWNER", "REPO", "gitlab.com"), before, nil, poll)
 

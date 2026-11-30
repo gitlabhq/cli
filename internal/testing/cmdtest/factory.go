@@ -6,7 +6,9 @@ import (
 	"errors"
 	io "io"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"git.sr.ht/~timofurrer/ugh"
@@ -44,6 +46,7 @@ type Factory struct {
 	BuildInfoStub       api.BuildInfo
 	ExecutorStub        cmdutils.Executor
 	GitRunnerStub       git.GitRunner
+	WaitStub            cmdutils.WaitFunc
 
 	// DefaultHostnameStub is what the real factory resolves from GITLAB_HOST
 	// and the config before any command runs.
@@ -207,6 +210,17 @@ func (f *Factory) GitRunner() git.GitRunner {
 	return f.GitRunnerStub
 }
 
+func (f *Factory) Wait() cmdutils.WaitFunc {
+	if f.WaitStub == nil {
+		return instantWait
+	}
+	return f.WaitStub
+}
+
+func instantWait(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
+}
+
 // WithApiClient configures the Factory with a specific API client
 func WithApiClient(client *api.Client) FactoryOption {
 	return func(f *Factory) {
@@ -356,6 +370,23 @@ func WithExecutor(exec cmdutils.Executor) FactoryOption {
 func WithGitRunner(gr git.GitRunner) FactoryOption {
 	return func(f *Factory) {
 		f.GitRunnerStub = gr
+	}
+}
+
+// WithWaitRecorder configures the Factory's wait to return at once while
+// recording the durations asked for.
+func WithWaitRecorder(waits *[]time.Duration) FactoryOption {
+	var mu sync.Mutex
+	return func(f *Factory) {
+		f.WaitStub = func(ctx context.Context, d time.Duration) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			*waits = append(*waits, d)
+			return nil
+		}
 	}
 }
 

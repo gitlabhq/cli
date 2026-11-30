@@ -396,19 +396,7 @@ type rebasePolling struct {
 }
 
 func RebaseMR(ctx context.Context, ios *iostreams.IOStreams, apiClient *gitlab.Client, repo glrepo.Interface, mr *gitlab.MergeRequest, rebaseOpts *gitlab.RebaseMergeRequestOptions) error {
-	return rebaseMR(ctx, ios, apiClient, repo, mr, rebaseOpts, rebasePolling{interval: time.Second, attempts: 300, trustMergeErrorAfter: 10, wait: waitOrDone})
-}
-
-// waitOrDone waits for d, or returns ctx.Err() as soon as ctx is done.
-func waitOrDone(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return rebaseMR(ctx, ios, apiClient, repo, mr, rebaseOpts, rebasePolling{interval: time.Second, attempts: 300, trustMergeErrorAfter: 10, wait: cmdutils.Wait})
 }
 
 func rebaseMR(ctx context.Context, ios *iostreams.IOStreams, apiClient *gitlab.Client, repo glrepo.Interface, mr *gitlab.MergeRequest, rebaseOpts *gitlab.RebaseMergeRequestOptions, poll rebasePolling) error {

@@ -319,7 +319,7 @@ func assertCursorAt(t *testing.T, sessionID string, want int64) {
 // recordWaits makes opts' waits return at once, and returns the waits asked for.
 func recordWaits(opts *options) *[]time.Duration {
 	var waits []time.Duration
-	opts.waitFor = func(_ context.Context, d time.Duration) error {
+	opts.wait = func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
 		return nil
 	}
@@ -1756,13 +1756,6 @@ func TestWriteCursor_DoesNotMoveBack(t *testing.T) {
 
 	require.NoError(t, syncstate.WritePosition("sess-1", 300))
 	assertCursorAt(t, "sess-1", 300)
-}
-
-func TestOptionsWait_StopsWhenCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	assert.ErrorIs(t, (&options{}).wait(ctx, time.Hour), context.Canceled)
 }
 
 // writeSessionWithoutProject records a Claude Code session the way a hook does

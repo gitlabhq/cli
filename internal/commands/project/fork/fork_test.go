@@ -4,7 +4,6 @@ package fork
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -21,7 +20,6 @@ import (
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
-	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
@@ -433,25 +431,25 @@ func runForkImport(t *testing.T, statuses ...string) (*[]time.Duration, *bytes.B
 			Return(p, nil, nil)
 	}
 
-	ios, _, _, stderr := cmdtest.TestIOStreams()
 	var waits []time.Duration
-	opts := &options{
-		io:              ios,
-		repo:            "OWNER/REPO",
-		cloneSet:        true,
-		config:          config.NewBlankConfig,
-		defaultHostname: glinstance.DefaultHostname,
-		apiClient: func(string) (*api.Client, error) {
-			return cmdtest.NewTestApiClient(t, nil, "", glinstance.DefaultHostname, api.WithGitLabClient(tc.Client)), nil
-		},
-		waitFor: func(_ context.Context, d time.Duration) error {
-			waits = append(waits, d)
-			return nil
-		},
-	}
+	exec := cmdtest.SetupCmdForTest(
+		t,
+		NewCmdFork,
+		false,
+		cmdtest.WithApiClient(
+			cmdtest.NewTestApiClient(
+				t,
+				nil,
+				"",
+				glinstance.DefaultHostname,
+				api.WithGitLabClient(tc.Client),
+			),
+		),
+		cmdtest.WithWaitRecorder(&waits),
+	)
 
-	err := opts.run(t.Context())
-	return &waits, stderr, err
+	out, err := exec("OWNER/REPO --clone=false")
+	return &waits, out.ErrBuf, err
 }
 
 func TestProjectForkWaitsBetweenImportPolls(t *testing.T) {
