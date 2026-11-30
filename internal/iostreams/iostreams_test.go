@@ -5,9 +5,13 @@ package iostreams
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/stretchr/testify/assert"
@@ -263,6 +267,54 @@ func TestWritePagerOutput_LongLine(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, longLine+"\n", output.String())
+}
+
+func TestStartPager_PreservesStdoutOnStartFailure(t *testing.T) {
+	var output bytes.Buffer
+	missingPager := filepath.Join(t.TempDir(), "missing-pager")
+	ios := New(WithStdout(&output, true), WithPagerCommand("'"+missingPager+"'"))
+
+	require.Error(t, ios.StartPager())
+	assert.Same(t, &output, ios.StdOut)
+}
+
+func TestStopPager_FlushesOutputAndRestoresStdout(t *testing.T) {
+	if _, err := exec.LookPath("cat"); err != nil {
+		t.Skip("cat is required to test the pager")
+	}
+	var output bytes.Buffer
+	ios := New(WithStdout(&output, true), WithPagerCommand("cat -"))
+
+	for range 2 {
+		require.NoError(t, ios.StartPager())
+		pagedStdout := ios.StdOut
+		require.NoError(t, ios.StartPager())
+		assert.Same(t, pagedStdout, ios.StdOut)
+		_, err := io.WriteString(ios.StdOut, "paged output")
+		ios.StopPager()
+
+		require.NoError(t, err)
+		assert.Same(t, &output, ios.StdOut)
+	}
+	assert.Equal(t, "paged output\npaged output\n", output.String())
+}
+
+func TestStartPager_PagerExitsBeforeOutput(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is required to test an early pager exit")
+	}
+	var output bytes.Buffer
+	ios := New(WithStdout(&output, true), WithPagerCommand("sh -c 'exit 7'"))
+	require.NoError(t, ios.StartPager())
+	defer ios.StopPager()
+
+	select {
+	case <-ios.pager.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pager did not finish after exiting")
+	}
+	_, err := io.WriteString(ios.StdOut, "remaining output")
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func TestNew_ColorMode(t *testing.T) {
