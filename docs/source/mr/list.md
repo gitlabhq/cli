@@ -18,6 +18,14 @@ Defaults to open merge requests. Use `--all` to include closed
 and merged requests. Use `--group` to list for a group instead
 of the current project.
 
+Date filters accept:
+
+- An absolute date (YYYY-MM-DD). It means the start of that day in the local time zone, so a before filter does not include that day.
+- An RFC 3339 timestamp, such as 2026-10-01T08:00:00Z.
+- A relative date: a number followed by d (days), w (weeks), m (months), or y (years). Negative numbers are in the past, positive numbers are in the future, and 0d is today. It means the start of that day in the local time zone.
+
+For the same result on every machine, such as in scripts and CI, use an RFC 3339 timestamp. On Linux and macOS, you can also set TZ=UTC.
+
 ```plaintext
 glab mr list [flags]
 ```
@@ -43,6 +51,10 @@ glab mr list --not-label waiting-maintainer-feedback,subsystem-x
 glab mr list -M --per-page 10
 glab mr list --draft
 glab mr list --not-draft
+
+# List merge requests created in the last month, but not in the last week. Both forms work with a leading minus sign.
+glab mr list --created-after=-1m --created-before=-1w
+glab mr list --created-after -1m --created-before -1w
 ```
 
 ## Options
@@ -52,10 +64,10 @@ glab mr list --not-draft
   -a, --assignee strings       Get only merge requests assigned to users. Multiple users can be comma-separated or specified by repeating the flag.
       --author string          Filter merge request by author <username>.
   -c, --closed                 Get only closed merge requests.
-      --created-after time     Filter merge requests created after a certain date (ISO 8601 format).
-      --created-before time    Filter merge requests created before a certain date (ISO 8601 format).
-      --deployed-after time    Filter merge requests deployed after a certain date (ISO 8601 format).
-      --deployed-before time   Filter merge requests deployed before a certain date (ISO 8601 format).
+      --created-after date     Filter merge requests created after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+      --created-before date    Filter merge requests created before a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+      --deployed-after date    Filter merge requests deployed after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+      --deployed-before date   Filter merge requests deployed before a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
   -d, --draft                  Filter by draft merge requests.
       --environment string     Filter merge requests deployed to the given environment <name>.
   -g, --group string           Select a group/subgroup. This option is ignored if a repo argument is set.

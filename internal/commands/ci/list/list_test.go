@@ -5,6 +5,7 @@ package list
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -138,6 +139,142 @@ func TestCiListHeaderTotal(t *testing.T) {
 
 			assert.True(t, strings.HasPrefix(output.String(), tt.wantHeader), "got %q", output.String())
 			assert.Empty(t, output.Stderr())
+		})
+	}
+}
+
+func TestCiListUpdatedDates(t *testing.T) {
+	t.Parallel()
+
+	daysFromNow := func(days int) func(time.Time) time.Time {
+		return func(now time.Time) time.Time {
+			return time.Date(now.Year(), now.Month(), now.Day()+days, 0, 0, 0, 0, time.Local)
+		}
+	}
+	fixed := func(want time.Time) func(time.Time) time.Time {
+		return func(time.Time) time.Time { return want }
+	}
+
+	tests := []struct {
+		name       string
+		cli        string
+		wantAfter  func(time.Time) time.Time
+		wantBefore func(time.Time) time.Time
+	}{
+		{
+			name: "no date flags",
+			cli:  "",
+		},
+		{
+			name: "empty values mean no filter",
+			cli:  `--updated-after "" --updated-before ""`,
+		},
+		{
+			name:       "RFC 3339",
+			cli:        "--updated-after 2019-03-15T08:00:00Z --updated-before 2019-03-16T08:00:00Z",
+			wantAfter:  fixed(time.Date(2019, 3, 15, 8, 0, 0, 0, time.UTC)),
+			wantBefore: fixed(time.Date(2019, 3, 16, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:       "date without a time",
+			cli:        "--updated-after 2026-10-01 --updated-before 2026-10-02",
+			wantAfter:  fixed(time.Date(2026, 10, 1, 0, 0, 0, 0, time.Local)),
+			wantBefore: fixed(time.Date(2026, 10, 2, 0, 0, 0, 0, time.Local)),
+		},
+		{
+			name:       "relative date with an equals sign",
+			cli:        "--updated-after=-7d --updated-before=2w",
+			wantAfter:  daysFromNow(-7),
+			wantBefore: daysFromNow(14),
+		},
+		{
+			name:       "relative date with a space",
+			cli:        "--updated-after -7d --updated-before 2w",
+			wantAfter:  daysFromNow(-7),
+			wantBefore: daysFromNow(14),
+		},
+		{
+			name:       "relative date with the shorthand flags",
+			cli:        "-a -7d -b 2w",
+			wantAfter:  daysFromNow(-7),
+			wantBefore: daysFromNow(14),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+
+				testClient := gitlabtesting.NewTestClient(t)
+				testClient.MockPipelines.EXPECT().
+					ListProjectPipelines("OWNER/REPO", gomock.Any()).
+					DoAndReturn(func(pid any, opts *gitlab.ListProjectPipelinesOptions, options ...gitlab.RequestOptionFunc) ([]*gitlab.PipelineInfo, *gitlab.Response, error) {
+						if tt.wantAfter == nil {
+							assert.Nil(t, opts.UpdatedAfter)
+						} else {
+							require.NotNil(t, opts.UpdatedAfter)
+							assert.Equal(t, tt.wantAfter(now), *opts.UpdatedAfter)
+						}
+						if tt.wantBefore == nil {
+							assert.Nil(t, opts.UpdatedBefore)
+						} else {
+							require.NotNil(t, opts.UpdatedBefore)
+							assert.Equal(t, tt.wantBefore(now), *opts.UpdatedBefore)
+						}
+						return []*gitlab.PipelineInfo{}, &gitlab.Response{}, nil
+					})
+
+				exec := cmdtest.SetupCmdForTest(
+					t,
+					NewCmdList,
+					false,
+					cmdtest.WithGitLabClient(testClient.Client),
+				)
+
+				_, err := exec(tt.cli)
+				require.NoError(t, err)
+			})
+		})
+	}
+}
+
+func TestCiListUpdatedDates_invalidValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		cli     string
+		wantErr string
+	}{
+		{
+			name:    "word",
+			cli:     "--updated-after yesterday",
+			wantErr: `invalid argument "yesterday" for "-a, --updated-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`,
+		},
+		{
+			name:    "only spaces",
+			cli:     `--updated-after "  "`,
+			wantErr: `invalid argument "  " for "-a, --updated-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			exec := cmdtest.SetupCmdForTest(
+				t,
+				NewCmdList,
+				false,
+				cmdtest.WithGitLabClient(gitlabtesting.NewTestClient(t).Client),
+			)
+
+			_, err := exec(tt.cli)
+
+			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }

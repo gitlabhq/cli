@@ -17,6 +17,14 @@ List project issues.
 Defaults to open items. Use `--group` to list for a group
 instead of the current project.
 
+Date filters accept:
+
+- An absolute date (YYYY-MM-DD). It means the start of that day in the local time zone, so a before filter does not include that day.
+- An RFC 3339 timestamp, such as 2026-10-01T08:00:00Z.
+- A relative date: a number followed by d (days), w (weeks), m (months), or y (years). Negative numbers are in the past, positive numbers are in the future, and 0d is today. It means the start of that day in the local time zone.
+
+For the same result on every machine, such as in scripts and CI, use an RFC 3339 timestamp. On Linux and macOS, you can also set TZ=UTC.
+
 ```plaintext
 glab issue list [flags]
 ```
@@ -34,7 +42,11 @@ glab issue list --all
 glab issue ls --all
 glab issue list --assignee=@me
 glab issue list --milestone release-2.0.0
-glab issue list --updated-after 2026-10-01T00:00:00Z
+glab issue list --updated-after 2026-10-01
+
+# List issues updated in the last 7 days. Both forms work with a leading minus sign.
+glab issue list --updated-after=-7d
+glab issue list --updated-after -7d
 ```
 
 ## Options
@@ -45,8 +57,8 @@ glab issue list --updated-after 2026-10-01T00:00:00Z
       --author string          Filter issue by author <username>.
   -c, --closed                 Get only closed issues.
   -C, --confidential           Filter by confidential issues.
-      --created-after time     Filter issues created after a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).
-      --created-before time    Filter issues created before a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).
+      --created-after date     Filter issues created after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+      --created-before date    Filter issues created before a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
   -e, --epic int               List issues belonging to a given epic (requires --group, no pagination support).
   -g, --group string           Select a group or subgroup. Ignored if a repo argument is set.
       --in string              Search in: title, description. (default "title,description")
@@ -66,8 +78,8 @@ glab issue list --updated-after 2026-10-01T00:00:00Z
   -R, --repo string            Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
       --search string          Search <string> in the fields defined by '--in'.
   -s, --sort string            Sort direction for --order field: asc or desc. (default "desc")
-      --updated-after time     Filter issues updated after a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).
-      --updated-before time    Filter issues updated before a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).
+      --updated-after date     Filter issues updated after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+      --updated-before date    Filter issues updated before a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
 ```
 
 ## Options inherited from parent commands

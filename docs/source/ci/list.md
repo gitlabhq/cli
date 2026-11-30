@@ -16,6 +16,14 @@ List CI/CD pipelines.
 
 Defaults to the current project. Use `--status` to filter pipelines by status.
 
+Date filters accept:
+
+- An absolute date (YYYY-MM-DD). It means the start of that day in the local time zone, so a before filter does not include that day.
+- An RFC 3339 timestamp, such as 2026-10-01T08:00:00Z.
+- A relative date: a number followed by d (days), w (weeks), m (months), or y (years). Negative numbers are in the past, positive numbers are in the future, and 0d is today. It means the start of that day in the local time zone.
+
+For the same result on every machine, such as in scripts and CI, use an RFC 3339 timestamp. On Linux and macOS, you can also set TZ=UTC.
+
 ```plaintext
 glab ci list [flags]
 ```
@@ -25,27 +33,31 @@ glab ci list [flags]
 ```console
 glab ci list
 glab ci list --status=failed
+
+# List pipelines updated in the last 7 days. Both forms work with a leading minus sign.
+glab ci list --updated-after=-7d
+glab ci list --updated-after -7d
 ```
 
 ## Options
 
 ```plaintext
-      --jq string               Filter JSON output with a jq expression.
-  -n, --name string             Return only pipelines with the given name.
-  -o, --order string            Order pipelines by this field. Options: id, status, ref, updated_at, user_id. (default "id")
-  -F, --output string           Format output. Options: text, json. (default "text")
-  -p, --page int                Page number. (default 1)
-  -P, --per-page int            Number of items to list per page. Defaults to the GitLab API default (20).
-  -r, --ref string              Return only pipelines for the given ref.
-      --scope string            Return only pipelines with the given scope. Options: running, pending, finished, branches, tags.
-      --sha string              Return only pipelines with the given SHA.
-      --sort string             Sort direction for '--order': asc or desc. (default "desc")
-      --source string           Return only pipelines triggered by the given source. For the full list, see https://docs.gitlab.com/ci/jobs/job_rules/#ci_pipeline_source-predefined-variable. Commonly used options: merge_request_event, parent_pipeline, pipeline, push, trigger.
-  -s, --status string           Filter pipelines by status. Options: running, pending, success, failed, canceled, skipped, created, manual, waiting_for_resource, preparing, scheduled.
-  -a, --updated-after string    Return only pipelines updated after the specified date. Expected in ISO 8601 format (2019-03-15T08:00:00Z).
-  -b, --updated-before string   Return only pipelines updated before the specified date. Expected in ISO 8601 format (2019-03-15T08:00:00Z).
-  -u, --username string         Return only pipelines triggered by the given username.
-  -y, --yaml-errors             Return only pipelines with invalid configurations.
+      --jq string             Filter JSON output with a jq expression.
+  -n, --name string           Return only pipelines with the given name.
+  -o, --order string          Order pipelines by this field. Options: id, status, ref, updated_at, user_id. (default "id")
+  -F, --output string         Format output. Options: text, json. (default "text")
+  -p, --page int              Page number. (default 1)
+  -P, --per-page int          Number of items to list per page. Defaults to the GitLab API default (20).
+  -r, --ref string            Return only pipelines for the given ref.
+      --scope string          Return only pipelines with the given scope. Options: running, pending, finished, branches, tags.
+      --sha string            Return only pipelines with the given SHA.
+      --sort string           Sort direction for '--order': asc or desc. (default "desc")
+      --source string         Return only pipelines triggered by the given source. For the full list, see https://docs.gitlab.com/ci/jobs/job_rules/#ci_pipeline_source-predefined-variable. Commonly used options: merge_request_event, parent_pipeline, pipeline, push, trigger.
+  -s, --status string         Filter pipelines by status. Options: running, pending, success, failed, canceled, skipped, created, manual, waiting_for_resource, preparing, scheduled.
+  -a, --updated-after date    Return only pipelines updated after the specified date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+  -b, --updated-before date   Return only pipelines updated before the specified date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
+  -u, --username string       Return only pipelines triggered by the given username.
+  -y, --yaml-errors           Return only pipelines with invalid configurations.
 ```
 
 ## Options inherited from parent commands
