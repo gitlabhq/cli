@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -118,15 +119,51 @@ func (s *IOStreams) ColorForCILogs() *ColorPalette {
 	return s.colorPalette(s.ColorEnabledForCILogs())
 }
 
+// backgroundProbe memoises the terminal background query. IOStreams
+// holds it by pointer so copies of an IOStreams share one probe.
+type backgroundProbe struct {
+	detect func() bool
+	once   sync.Once
+	result bool
+}
+
+// HasDarkBackground reports whether the terminal has a dark background. The
+// terminal is queried at most once per IOStreams: the query can block until
+// termenv.OSCTimeout on a terminal that never answers, and one IOStreams is
+// built per process.
+func (s *IOStreams) HasDarkBackground() bool {
+	p := s.background
+	if p == nil {
+		return termenv.HasDarkBackground()
+	}
+	p.once.Do(func() {
+		p.result = p.detect()
+	})
+	return p.result
+}
+
+// explicitStyle returns "dark" or "light" when the glamour style was set to
+// one of them, so the background needs no terminal query.
+func (s *IOStreams) explicitStyle() string {
+	if s.glamourStyle == "dark" || s.glamourStyle == "light" {
+		return s.glamourStyle
+	}
+	return ""
+}
+
 func (s *IOStreams) colorPalette(isColorfulOutput bool) *ColorPalette {
 	var isDark bool
-	switch s.BackgroundColor() { // could be simplified if commands like `ci list` called `ResolveBackgroundColor()`
+	style := s.BackgroundColor()
+	if style != "dark" && style != "light" {
+		style = s.explicitStyle()
+	}
+	switch style {
 	case "dark":
 		isDark = true
 	case "light":
 		isDark = false
-	default: // "none" — not yet resolved, detect now if color is enabled
-		isDark = isColorfulOutput && termenv.HasDarkBackground()
+	default:
+		isDark = isColorfulOutput && s.HasDarkBackground()
 	}
 	lightDark := lipgloss.LightDark(isDark)
 	glc := theme.NewGitLabColors(lightDark) // reuse existing palette

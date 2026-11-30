@@ -216,3 +216,102 @@ func Test_makeColorFunc_emptyText(t *testing.T) {
 
 	require.Empty(t, makeColorFunc(colorprofile.ANSI, nil, "green")(""))
 }
+
+func TestColorProbesBackgroundAtMostOnce(t *testing.T) {
+	probe := func() (*int, IOStreamsOption) {
+		calls := new(int)
+		return calls, WithBackgroundDetector(func() bool { *calls++; return true })
+	}
+	clearStyleEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("GLAB_GLAMOUR_STYLE", "")
+		t.Setenv("GLAMOUR_STYLE", "")
+	}
+
+	t.Run("repeated Color calls probe once", func(t *testing.T) {
+		clearStyleEnv(t)
+		calls, detector := probe()
+		s := New(detector, WithColorEnabled(true), WithStdout(nil, true))
+
+		s.Color()
+		s.Color()
+		s.ColorForCILogs()
+
+		assert.Equal(t, 1, *calls)
+	})
+
+	t.Run("Color and ResolveBackgroundColor share one probe", func(t *testing.T) {
+		clearStyleEnv(t)
+		calls, detector := probe()
+		s := New(detector, WithColorEnabled(true), WithStdout(nil, true))
+
+		s.Color()
+		s.ResolveBackgroundColor("auto")
+
+		assert.Equal(t, 1, *calls)
+	})
+
+	t.Run("explicit style does not probe", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			setup func(t *testing.T, s *IOStreams)
+		}{
+			{"glamour_style config dark", func(_ *testing.T, s *IOStreams) { s.SetGlamourStyle("dark") }},
+			{"glamour_style config light", func(_ *testing.T, s *IOStreams) { s.SetGlamourStyle("light") }},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				clearStyleEnv(t)
+				calls, detector := probe()
+				s := New(detector, WithColorEnabled(true), WithStdout(nil, true))
+				tt.setup(t, s)
+
+				s.Color()
+
+				assert.Zero(t, *calls)
+			})
+		}
+	})
+
+	t.Run("explicit style picks the matching palette", func(t *testing.T) {
+		clearStyleEnv(t)
+		t.Setenv("COLORTERM", "truecolor")
+		calls, detector := probe()
+		light := New(detector, WithColorEnabled(true), WithStdout(nil, true))
+		light.SetGlamourStyle("light")
+		dark := New(detector, WithColorEnabled(true), WithStdout(nil, true))
+		dark.SetGlamourStyle("dark")
+
+		assert.NotEqual(t, dark.Color().Blue("x"), light.Color().Blue("x"))
+		assert.Zero(t, *calls)
+	})
+
+	t.Run("color off does not probe", func(t *testing.T) {
+		clearStyleEnv(t)
+		calls, detector := probe()
+
+		New(detector, WithColorMode(ColorModeNever), WithStdout(nil, true)).Color()
+		New(detector, WithColorEnabled(false), WithStdout(nil, true)).Color()
+
+		assert.Zero(t, *calls)
+	})
+
+	t.Run("NO_COLOR does not probe", func(t *testing.T) {
+		clearStyleEnv(t)
+		t.Setenv("NO_COLOR", "1")
+		calls, detector := probe()
+
+		New(detector, WithStdout(nil, true), WithStderr(nil, true)).Color()
+
+		assert.Zero(t, *calls)
+	})
+
+	t.Run("non-TTY does not probe", func(t *testing.T) {
+		clearStyleEnv(t)
+		calls, detector := probe()
+
+		New(detector, WithColorEnabled(true), WithStdout(nil, false)).Color()
+
+		assert.Zero(t, *calls)
+	})
+}

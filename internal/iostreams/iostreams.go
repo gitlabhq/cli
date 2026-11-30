@@ -51,6 +51,10 @@ type IOStreams struct {
 
 	backgroundColor string
 
+	glamourStyle string
+
+	background *backgroundProbe
+
 	displayHyperlinks string
 
 	// colorMode is the requested color behavior (the `color` config key).
@@ -137,6 +141,13 @@ func WithProgramOptions(opts ...tea.ProgramOption) IOStreamsOption {
 	}
 }
 
+// WithBackgroundDetector replaces the terminal background query.
+func WithBackgroundDetector(detect func() bool) IOStreamsOption {
+	return func(i *IOStreams) {
+		i.background = &backgroundProbe{detect: detect}
+	}
+}
+
 func WithPagerCommand(command string) IOStreamsOption {
 	return func(i *IOStreams) {
 		i.pagerCommand = command
@@ -156,6 +167,7 @@ func New(options ...IOStreamsOption) *IOStreams {
 		// static configuration that we don't need to change in tests.
 		displayHyperlinks: "auto",
 		JQ:                &JQFilter{},
+		background:        &backgroundProbe{detect: termenv.HasDarkBackground},
 	}
 
 	// Apply options
@@ -424,7 +436,7 @@ func (s *IOStreams) ResolveBackgroundColor(style string) string {
 		return "none"
 	}
 
-	if termenv.HasDarkBackground() {
+	if s.HasDarkBackground() {
 		s.backgroundColor = "dark"
 		return "dark"
 	}
@@ -735,3 +747,9 @@ type nopCloseReader struct {
 }
 
 func (nopCloseReader) Close() error { return nil }
+
+// SetGlamourStyle records the global `glamour_style` config value, so an
+// explicit "dark" or "light" skips the terminal background query.
+func (s *IOStreams) SetGlamourStyle(style string) {
+	s.glamourStyle = style
+}

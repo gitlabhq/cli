@@ -17,6 +17,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/help"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -190,6 +191,21 @@ func TestAnnotatedCommandHelpShowsAnnotationSections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewCmdRootDoesNotProbeTerminalBackground(t *testing.T) {
+	calls := 0
+	t.Setenv("GLAB_GLAMOUR_STYLE", "")
+	t.Setenv("GLAMOUR_STYLE", "")
+
+	ios, _, _, _ := cmdtest.TestIOStreams(
+		cmdtest.WithTestIOStreamsAsTTY(true),
+		iostreams.WithColorEnabled(true),
+		iostreams.WithBackgroundDetector(func() bool { calls++; return true }),
+	)
+	NewCmdRoot(cmdtest.NewTestFactory(ios))
+
+	assert.Zero(t, calls)
 }
 
 // fang's help renderer moves bracketed args after required ones unless a

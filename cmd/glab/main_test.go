@@ -506,3 +506,41 @@ func colorEnvSnapshot() []string {
 	}
 	return out
 }
+
+func TestMain_configureGlamourStyle(t *testing.T) {
+	tests := []struct {
+		name          string
+		config        config.Config
+		env           map[string]string
+		expectedCalls int
+	}{
+		{name: "config unset probes the terminal", config: config.NewFromString(""), expectedCalls: 1},
+		{name: "config=auto probes the terminal", config: config.NewFromString("glamour_style: auto"), expectedCalls: 1},
+		{name: "config=dark skips the probe", config: config.NewFromString("glamour_style: dark"), expectedCalls: 0},
+		{name: "config=light skips the probe", config: config.NewFromString("glamour_style: light"), expectedCalls: 0},
+		{name: "GLAB_GLAMOUR_STYLE=dark skips the probe", config: config.NewFromString(""), env: map[string]string{"GLAB_GLAMOUR_STYLE": "dark"}, expectedCalls: 0},
+		{name: "GLAMOUR_STYLE=light skips the probe", config: config.NewFromString(""), env: map[string]string{"GLAMOUR_STYLE": "light"}, expectedCalls: 0},
+		{name: "GLAB_GLAMOUR_STYLE=auto overrides config=dark", config: config.NewFromString("glamour_style: dark"), env: map[string]string{"GLAB_GLAMOUR_STYLE": "auto"}, expectedCalls: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GLAB_GLAMOUR_STYLE", "")
+			t.Setenv("GLAMOUR_STYLE", "")
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			calls := 0
+
+			ios, _, _, _ := cmdtest.TestIOStreams(
+				cmdtest.WithTestIOStreamsAsTTY(true),
+				iostreams.WithColorEnabled(true),
+				iostreams.WithBackgroundDetector(func() bool { calls++; return true }),
+			)
+			configureGlamourStyle(ios, tt.config)
+			ios.Color()
+
+			assert.Equal(t, tt.expectedCalls, calls)
+		})
+	}
+}
