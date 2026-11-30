@@ -3,6 +3,7 @@
 package tokenexchange
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -337,10 +338,202 @@ func TestResult_RedactsToken(t *testing.T) {
 	})
 
 	t.Run("MarshalJSON", func(t *testing.T) {
+		result.BuildAttribution = true
 		b, err := json.Marshal(result)
 		require.NoError(t, err)
 		assert.NotContains(t, string(b), result.Token)
+
+		var got struct {
+			Token            string `json:"token"`
+			BuildAttribution bool   `json:"build_attribution"`
+		}
+		require.NoError(t, json.Unmarshal(b, &got))
+		assert.Equal(t, "REDACTED", got.Token)
+		assert.True(t, got.BuildAttribution)
 	})
+}
+
+func TestExchange_BuildAttribution(t *testing.T) {
+	claims := jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+	}
+
+	tests := []struct {
+		name  string
+		token string
+		want  bool
+	}{
+		{name: "gitlab.job present", token: tokenexchangetest.MakeJWTWithJob(t, claims), want: true},
+		{name: "no gitlab claim", token: makeJWT(t, claims), want: false},
+		{name: "gitlab claim without job", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"origin": "organization"}), want: false},
+		{name: "gitlab.job null", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"job": nil}), want: false},
+		{name: "gitlab claim null", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, nil), want: false},
+		{name: "gitlab claim a string", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, "job"), want: false},
+		{name: "gitlab claim an array", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, []string{"job"}), want: false},
+		{name: "gitlab.job false is accepted as present", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"job": false}), want: true},
+		{name: "gitlab.job 0 is accepted as present", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"job": 0}), want: true},
+		{name: "gitlab.job empty string is accepted as present", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"job": ""}), want: true},
+		{name: "gitlab.job empty object is accepted as present", token: tokenexchangetest.MakeJWTWithGitLabClaim(t, claims, map[string]any{"job": map[string]any{}}), want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(mustJSON(t, tc.token))
+			})
+
+			result, err := Exchange(t.Context(), newTestClient(t, srv.URL), testAudience, time.Minute)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.BuildAttribution)
+			assert.Equal(t, "https://gitlab.example.com", result.Issuer)
+		})
+	}
+}
+
+func TestParse(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	claims := jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		Audience:  jwt.ClaimStrings{testAudience},
+		ExpiresAt: jwt.NewNumericDate(exp),
+	}
+
+	t.Run("with a job claim", func(t *testing.T) {
+		token := tokenexchangetest.MakeJWTWithJob(t, claims)
+
+		got, err := Parse(token)
+		require.NoError(t, err)
+
+		assert.Equal(t, token, got.Token)
+		assert.WithinDuration(t, exp, got.ExpiresAt, 0)
+		assert.Equal(t, "https://gitlab.example.com", got.Issuer)
+		assert.Equal(t, "gid://gitlab/User/1", got.Subject)
+		assert.Equal(t, testAudience, got.Audience)
+		assert.True(t, got.BuildAttribution)
+	})
+
+	t.Run("without a job claim", func(t *testing.T) {
+		got, err := Parse(makeJWT(t, claims))
+		require.NoError(t, err)
+		assert.False(t, got.BuildAttribution)
+	})
+
+	t.Run("without registered claims", func(t *testing.T) {
+		got, err := Parse(makeJWT(t, jwt.RegisteredClaims{}))
+		require.NoError(t, err)
+		assert.True(t, got.ExpiresAt.IsZero())
+		assert.Empty(t, got.Issuer)
+	})
+
+	for name, token := range map[string]string{
+		"not a JWT":        "not-a-jwt",
+		"trailing newline": makeJWT(t, claims) + "\n",
+		"empty":            "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Parse(token)
+			require.Error(t, err)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestExchange_RequestOptionsReachTheServer(t *testing.T) {
+	wantToken := makeJWT(t, jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+	})
+
+	tests := []struct {
+		name       string
+		storedPAT  bool
+		opt        gitlab.RequestOptionFunc
+		wantHeader string
+		wantValue  string
+		wantAbsent []string
+		wantAlso   map[string]string
+	}{
+		{
+			name:       "OAuth token is sent alone by an unauthenticated client",
+			opt:        gitlab.WithToken(gitlab.OAuthToken, "per-request"),
+			wantHeader: "Authorization",
+			wantValue:  "Bearer per-request",
+			wantAbsent: []string{"Private-Token", "Job-Token"},
+		},
+		{
+			name:       "job token is sent alone by an unauthenticated client",
+			opt:        gitlab.WithToken(gitlab.JobToken, "per-request"),
+			wantHeader: "Job-Token",
+			wantValue:  "per-request",
+			wantAbsent: []string{"Private-Token", "Authorization"},
+		},
+		{
+			name:       "OAuth token does not replace a different stored credential",
+			storedPAT:  true,
+			opt:        gitlab.WithToken(gitlab.OAuthToken, "per-request"),
+			wantHeader: "Authorization",
+			wantValue:  "Bearer per-request",
+			wantAlso:   map[string]string{"Private-Token": "stored"},
+		},
+		{
+			name:       "private token replaces a stored credential of the same header",
+			storedPAT:  true,
+			opt:        gitlab.WithToken(gitlab.PrivateToken, "per-request"),
+			wantHeader: "Private-Token",
+			wantValue:  "per-request",
+			wantAbsent: []string{"Authorization", "Job-Token"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got http.Header
+			srv, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(mustJSON(t, wantToken))
+			})
+
+			base := gitlab.WithBaseURL(srv.URL + "/api/v4")
+			gl, err := gitlab.NewAuthSourceClient(gitlab.Unauthenticated{}, base)
+			if tc.storedPAT {
+				gl, err = gitlab.NewClient("stored", base)
+			}
+			require.NoError(t, err)
+
+			_, err = Exchange(t.Context(), gl, testAudience, time.Minute, tc.opt)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantValue, got.Get(tc.wantHeader))
+			for header, value := range tc.wantAlso {
+				assert.Equal(t, value, got.Get(header), header)
+			}
+			for _, absent := range tc.wantAbsent {
+				assert.Empty(t, got.Get(absent), absent)
+			}
+		})
+	}
+}
+
+func TestExchange_OptionsApplyAfterTheDefaults(t *testing.T) {
+	srv, count := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := Exchange(t.Context(), newTestClient(t, srv.URL), testAudience, time.Minute, gitlab.WithContext(cancelled))
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, count.Load())
 }
 
 func TestDecodeUnverifiedClaims(t *testing.T) {

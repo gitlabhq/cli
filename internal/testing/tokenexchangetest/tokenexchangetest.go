@@ -99,3 +99,29 @@ func MakeJWT(t *testing.T, claims jwt.RegisteredClaims) string {
 
 	return signed
 }
+
+// MakeJWTWithGitLabClaim mints a JWT carrying claims and a gitlab claim set to
+// gitlabClaim as is: a map for an object, nil for null, a scalar for a
+// malformed claim.
+func MakeJWTWithGitLabClaim(t *testing.T, claims jwt.RegisteredClaims, gitlabClaim any) string {
+	t.Helper()
+
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, struct {
+		jwt.RegisteredClaims
+		GitLab any `json:"gitlab"`
+	}{RegisteredClaims: claims, GitLab: gitlabClaim})
+	signed, err := token.SignedString([]byte("test-signing-key"))
+	require.NoError(t, err)
+
+	return signed
+}
+
+// MakeJWTWithJob mints a JWT carrying claims and a gitlab.job claim, as the
+// token exchange issues for a CI/CD ID token.
+func MakeJWTWithJob(t *testing.T, claims jwt.RegisteredClaims) string {
+	t.Helper()
+
+	return MakeJWTWithGitLabClaim(t, claims, map[string]any{
+		"job": map[string]any{"id": "1", "project_id": "2", "pipeline_id": "3", "commit_sha": "abc"},
+	})
+}

@@ -67,6 +67,10 @@ type Result struct {
 	// is what distinguishes a service-scoped token from just "a token GitLab
 	// issued".
 	Audience string `json:"audience"`
+	// BuildAttribution reports whether the token's gitlab.job claim is
+	// present and not null, which is how the token records the project,
+	// commit, pipeline and job that requested it.
+	BuildAttribution bool `json:"build_attribution"`
 }
 
 // String redacts Token so logging or formatting a Result with %v or %+v never
@@ -95,8 +99,11 @@ func (r Result) MarshalJSON() ([]byte, error) {
 // for audience, valid for expiresIn. A zero expiresIn omits expires_in from
 // the request so the server applies its own default lifetime. Bounds on
 // expiresIn are the caller's to enforce; the server's 400 is the
-// authoritative answer.
-func Exchange(ctx context.Context, gl *gitlab.Client, audience string, expiresIn time.Duration) (*Result, error) {
+// authoritative answer. opts apply after the defaults. A credential option
+// replaces the client's only when both use the same header: gl still sends
+// every other credential it holds, so pass a client without authentication to
+// send a single credential.
+func Exchange(ctx context.Context, gl *gitlab.Client, audience string, expiresIn time.Duration, opts ...gitlab.RequestOptionFunc) (*Result, error) {
 	body := request{Audience: audience}
 	if expiresIn != 0 {
 		// Rounded rather than truncated: the server's floor is one second, so
@@ -106,7 +113,7 @@ func Exchange(ctx context.Context, gl *gitlab.Client, audience string, expiresIn
 		body.ExpiresIn = &seconds
 	}
 
-	req, err := gl.NewRequest(http.MethodPost, path, body, []gitlab.RequestOptionFunc{gitlab.WithContext(ctx), api.WithSafeRetries()})
+	req, err := gl.NewRequest(http.MethodPost, path, body, append([]gitlab.RequestOptionFunc{gitlab.WithContext(ctx), api.WithSafeRetries()}, opts...))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token exchange request: %w", err)
 	}
@@ -145,20 +152,59 @@ func Exchange(ctx context.Context, gl *gitlab.Client, audience string, expiresIn
 		return nil, fmt.Errorf("exchanged token has no subject claim")
 	}
 
-	return &Result{
-		Token:     resp.Token,
-		ExpiresAt: claims.ExpiresAt.Time,
-		Issuer:    claims.Issuer,
-		Subject:   claims.Subject,
-		Audience:  strings.Join(claims.Audience, ","),
-	}, nil
+	return newResult(resp.Token, claims), nil
 }
 
-// decodeUnverifiedClaims decodes the registered claims of token without
-// verifying its signature: the trust boundary is the TLS connection to the
-// issuing GitLab host.
-func decodeUnverifiedClaims(token string) (*jwt.RegisteredClaims, error) {
-	claims := &jwt.RegisteredClaims{}
+// Parse decodes a token that did not come from Exchange, such as one a CI/CD
+// job already holds, into a Result. It requires the JWS compact form but none
+// of the claims, so a token without an expiry has a zero ExpiresAt.
+func Parse(token string) (*Result, error) {
+	if !jwtCompactRe.MatchString(token) {
+		return nil, errors.New("token is not in JWS compact form")
+	}
+	claims, err := decodeUnverifiedClaims(token)
+	if err != nil {
+		return nil, err
+	}
+	return newResult(token, claims), nil
+}
+
+func newResult(token string, claims *unverifiedClaims) *Result {
+	result := &Result{
+		Token:            token,
+		Issuer:           claims.Issuer,
+		Subject:          claims.Subject,
+		Audience:         strings.Join(claims.Audience, ","),
+		BuildAttribution: claims.hasJob(),
+	}
+	if claims.ExpiresAt != nil {
+		result.ExpiresAt = claims.ExpiresAt.Time
+	}
+	return result
+}
+
+// unverifiedClaims is the registered claims plus the raw gitlab claim, which
+// is read leniently because its shape is not this package's contract.
+type unverifiedClaims struct {
+	jwt.RegisteredClaims
+	GitLab json.RawMessage `json:"gitlab"`
+}
+
+func (c *unverifiedClaims) hasJob() bool {
+	var gitlabClaim struct {
+		Job json.RawMessage `json:"job"`
+	}
+	if err := json.Unmarshal(c.GitLab, &gitlabClaim); err != nil {
+		return false
+	}
+	return len(gitlabClaim.Job) > 0 && string(gitlabClaim.Job) != "null"
+}
+
+// decodeUnverifiedClaims decodes the claims of token without verifying its
+// signature: the trust boundary is the TLS connection to the issuing GitLab
+// host.
+func decodeUnverifiedClaims(token string) (*unverifiedClaims, error) {
+	claims := &unverifiedClaims{}
 	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		return nil, fmt.Errorf("failed to decode token claims: %w", err)
 	}

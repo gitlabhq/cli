@@ -139,7 +139,7 @@ TEST_PKGS ?= ./internal/... ./cmd/...
 # Recipe prefix that unsets the variables glab reads, so a CI job or a
 # configured shell does not change unit test results. Tests that need one set
 # it with t.Setenv.
-UNSET_GLAB_ENV = unset $$(compgen -e | grep -E '^(GITLAB_|GLAB_|CI_|(CI|GL_HOST)$$)' | grep -vx CI_PROJECT_PATH);
+UNSET_GLAB_ENV = unset $$(compgen -e | grep -E '^(GITLAB_|GLAB_|ARTIFACT_CENTRAL_|CI_|(CI|GL_HOST)$$)' | grep -vx CI_PROJECT_PATH);
 
 .PHONY: test
 # NOTE: some tests require uncustomized environment variables for VISUAL, EDITOR, and PAGER to test

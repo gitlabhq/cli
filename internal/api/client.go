@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -326,6 +327,8 @@ type fromConfigOptions struct {
 
 	withoutAuthentication bool
 
+	fallbackCAFile string
+
 	transports *TransportCache
 }
 
@@ -357,6 +360,16 @@ func WithoutTokenFromEnvironment() FromConfigOption {
 func WithoutAuthentication() FromConfigOption {
 	return func(o *fromConfigOptions) {
 		o.withoutAuthentication = true
+	}
+}
+
+// WithFallbackCAFile trusts the certificates in path, in addition to the
+// system pool, when the host has no ca_cert configured. A file that can't be
+// read or holds no certificate is ignored, so the client trusts the system
+// pool alone.
+func WithFallbackCAFile(path string) FromConfigOption {
+	return func(o *fromConfigOptions) {
+		o.fallbackCAFile = path
 	}
 }
 
@@ -433,6 +446,16 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	tlsVerify, _ := cfg.Get(repoHost, "skip_tls_verify")
 	skipTlsVerify := tlsVerify == "true" || tlsVerify == "1"
 	caCert, _ := cfg.Get(repoHost, "ca_cert")
+	if caCert == "" && fromCfg.fallbackCAFile != "" {
+		switch data, err := os.ReadFile(fromCfg.fallbackCAFile); {
+		case err != nil:
+			dbg.Debugf("ignoring fallback CA file %q: %v", fromCfg.fallbackCAFile, err)
+		case !x509.NewCertPool().AppendCertsFromPEM(data):
+			dbg.Debugf("ignoring fallback CA file %q: it holds no PEM certificate", fromCfg.fallbackCAFile)
+		default:
+			caCert = fromCfg.fallbackCAFile
+		}
+	}
 	clientCert, _ := cfg.Get(repoHost, "client_cert")
 	keyFile, _ := cfg.Get(repoHost, "client_key")
 	proxyURL, err := config.ResolveHostProxy(cfg, repoHost)
