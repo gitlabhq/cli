@@ -201,7 +201,7 @@ func healthyLinuxJob(t *testing.T, glab, versionOutput string) cmdutils.Executor
 
 func expectVersion(mExec *cmdtest.MockExecutor, glab, versionOutput string, err error) {
 	mExec.EXPECT().
-		ExecWithIO(gomock.Any(), glab, []string{"version"}, nil, nil, gomock.Any(), gomock.Any()).
+		ExecWithIO(gomock.Any(), glab, []string{"version"}, gomock.Any(), nil, gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, _, _ []string, _ io.Reader, stdout, _ io.Writer) error {
 			_, _ = io.WriteString(stdout, versionOutput+"\n")
 			return err
@@ -216,7 +216,7 @@ func TestCheckFallbackSync_VersionDrift(t *testing.T) {
 	require.NoError(t, err)
 	installTestJob(t, home, glab)
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, "glab 1.100.0 (old1234)"), "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, "glab 1.100.0 (old1234)")), "linux", testBuild, time.Now())
 
 	assert.False(t, result.ok)
 	assert.Equal(t, fmt.Sprintf("the job runs %s, which reports %q, not %q like this glab", glab, "glab 1.100.0 (old1234)", testVersion), result.message)
@@ -233,7 +233,7 @@ func TestCheckFallbackSync_VersionUnreadable(t *testing.T) {
 	mExec := linuxJobState(t, true, "ExecMainStartTimestampMonotonic=1234\nExecMainStatus=0\n")
 	expectVersion(mExec, glab, "", errors.New("exec format error"))
 
-	result := checkFallbackSync(t.Context(), mExec, "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(mExec), "linux", testBuild, time.Now())
 
 	assert.False(t, result.ok)
 	assert.Equal(t, fmt.Sprintf("could not run %s version: exec format error", glab), result.message)
@@ -247,7 +247,7 @@ func TestCheckFallbackSync_NotLoaded(t *testing.T) {
 	require.NoError(t, err)
 	installTestJob(t, home, glab)
 
-	result := checkFallbackSync(t.Context(), linuxJobState(t, false, ""), "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(linuxJobState(t, false, "")), "linux", testBuild, time.Now())
 
 	assert.False(t, result.ok)
 	assert.Equal(t, "the job is installed but not loaded, so it never runs", result.message)
@@ -263,7 +263,7 @@ func TestCheckFallbackSync_LastRunFailedToStart(t *testing.T) {
 	installTestJob(t, home, glab)
 
 	// An older glab without --all exits 1 before it can write a status.
-	result := checkFallbackSync(t.Context(), linuxJobState(t, true, "ExecMainStartTimestampMonotonic=1234\nExecMainStatus=1\n"), "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(linuxJobState(t, true, "ExecMainStartTimestampMonotonic=1234\nExecMainStatus=1\n")), "linux", testBuild, time.Now())
 
 	assert.False(t, result.ok)
 	assert.Equal(t, "the job's last run exited with code 1", result.message)
@@ -273,7 +273,7 @@ func TestCheckFallbackSync_LastRunFailedToStart(t *testing.T) {
 func TestCheckFallbackSync_NotInstalled(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	result := checkFallbackSync(t.Context(), nil, "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(nil), "linux", testBuild, time.Now())
 
 	assert.True(t, result.ok, "a machine set up with --no-fallback-sync is healthy")
 	assert.Contains(t, result.message, "not installed; sessions sync only through the hooks")
@@ -283,7 +283,7 @@ func TestCheckFallbackSync_NotInstalled(t *testing.T) {
 func TestCheckFallbackSync_Unsupported(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	result := checkFallbackSync(t.Context(), nil, "windows", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(nil), "windows", testBuild, time.Now())
 
 	assert.True(t, result.ok)
 	assert.Contains(t, result.message, "not supported on windows")
@@ -294,7 +294,7 @@ func TestCheckFallbackSync_BinaryMissing(t *testing.T) {
 	t.Setenv("HOME", home)
 	installTestJob(t, home, "/opt/homebrew/Cellar/glab/1.0.0/bin/glab")
 
-	result := checkFallbackSync(t.Context(), nil, "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(nil), "linux", testBuild, time.Now())
 
 	assert.False(t, result.ok)
 	assert.Contains(t, result.message, "/opt/homebrew/Cellar/glab/1.0.0/bin/glab, which no longer exists")
@@ -309,7 +309,7 @@ func TestCheckFallbackSync_NoRunYet(t *testing.T) {
 	require.NoError(t, err)
 	installTestJob(t, home, glab)
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, time.Now())
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, time.Now())
 
 	assert.True(t, result.ok)
 	assert.Equal(t, fmt.Sprintf("installed (%s); no run recorded yet", glab), result.message)
@@ -332,7 +332,7 @@ func TestCheckFallbackSync_LastRun(t *testing.T) {
 		Errors:            []string{"session a: could not resolve project"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.True(t, result.ok)
 	assert.Equal(t,
@@ -357,7 +357,7 @@ func TestCheckFallbackSync_LastRunOnlyFailed(t *testing.T) {
 		},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.False(t, result.ok, "a run where every session failed must not look healthy")
 	assert.Equal(t,
@@ -403,7 +403,7 @@ func TestCheckFallbackSync_GovernanceNotEnabledStaysHealthy(t *testing.T) {
 		GovernanceNotEnabled: []string{"gitlab.com/me/dotfiles", "gitlab.com/gitlab-org/cli"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.True(t, result.ok, "sessions in projects without governance are expected")
 	assert.Contains(t, result.message, "governance not enabled for 2 projects (gitlab.com/me/dotfiles, gitlab.com/gitlab-org/cli), ask a group Owner or administrator to turn it on")
@@ -422,7 +422,7 @@ func TestCheckFallbackSync_ProjectNotFoundStaysHealthy(t *testing.T) {
 		ProjectNotFound: []string{"gitlab.com/gitlab-org/cli-docs-test-nonexistent"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.True(t, result.ok, "sessions in projects the user can't see are expected")
 	assert.Contains(t, result.message, "1 project not found or not accessible (gitlab.com/gitlab-org/cli-docs-test-nonexistent)")
@@ -442,7 +442,7 @@ func TestCheckFallbackSync_NoTokenFails(t *testing.T) {
 		ProjectNotFound: []string{"gitlab.com/my-group/private-project"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.False(t, result.ok, "GitLab needs a token to create sessions and audit events")
 	assert.Contains(t, result.message, "the last run had no token for gitlab.com and could not sync some sessions there")
@@ -463,7 +463,7 @@ func TestCheckFallbackSync_AgentTypeNotSupportedStaysHealthy(t *testing.T) {
 		Skipped:               []string{"the Cursor workspace x matches 2 directories (a, b), and its sessions do not show which"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.True(t, result.ok)
 	assert.Contains(t, result.message, "not supported by GitLab yet: codex on gitlab.example.com")
@@ -481,7 +481,7 @@ func TestCheckFallbackSync_ShowsDiscoveredAgents(t *testing.T) {
 	require.NoError(t, fallbacksync.WriteStatus(fallbacksync.Status{FinishedAt: now}))
 	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex", "cursor"}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.True(t, result.ok)
 	assert.True(t, strings.HasSuffix(result.message, "; also syncing codex, cursor sessions"), result.message)
@@ -501,7 +501,7 @@ func TestCheckFallbackSync_Overdue(t *testing.T) {
 		Paused:     []string{"claude-code: the glab Stop hook is not installed in ~/.claude/settings.json"},
 	}))
 
-	result := checkFallbackSync(t.Context(), healthyLinuxJob(t, glab, testVersion), "linux", testBuild, now)
+	result := checkFallbackSync(t.Context(), newProber(healthyLinuxJob(t, glab, testVersion)), "linux", testBuild, now)
 
 	assert.Contains(t, result.message, "last run 3h0m0s ago (expected every 30 minutes; the job may not be running): 0 sessions synced, 0 completed, 0 events posted; paused for claude-code: the glab Stop hook is not installed")
 }
@@ -513,7 +513,7 @@ func TestChecks_ReportHomeDirError(t *testing.T) {
 	assert.False(t, hooks.ok)
 	assert.Contains(t, hooks.message, "home directory: $HOME is not defined")
 
-	fallback := checkFallbackSync(t.Context(), nil, "linux", testBuild, time.Now())
+	fallback := checkFallbackSync(t.Context(), newProber(nil), "linux", testBuild, time.Now())
 	assert.False(t, fallback.ok)
 	assert.Contains(t, fallback.message, "could not determine home directory: $HOME is not defined")
 }

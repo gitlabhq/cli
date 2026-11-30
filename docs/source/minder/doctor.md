@@ -24,6 +24,7 @@ Verifies:
 - OpenCode plugin: if OpenCode sessions are synced, the glab plugin is installed and up to date
 - API connectivity: can reach the GitLab API
 - Fallback periodic sync: whether the scheduled job is installed and loaded, whether the glab binary it runs still exists and is the same build as this glab, and the result of its last run
+- glab run by hooks: whether the glab that the Claude Code hooks, the OpenCode plugin, and the fallback sync job run still exists and has the minder command, and whether it is the same build as this glab. A hook that runs glab without a path finds it through the agent's PATH, which can differ from the PATH of your shell
 
 Outputs a clear remediation command for any check that fails.
 

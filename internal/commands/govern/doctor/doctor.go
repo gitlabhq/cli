@@ -33,6 +33,7 @@ import (
 type checkResult struct {
 	name    string
 	ok      bool
+	warn    bool
 	message string
 	fix     string
 }
@@ -70,6 +71,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- OpenCode plugin: if OpenCode sessions are synced, the glab plugin is installed and up to date
 			- API connectivity: can reach the GitLab API
 			- Fallback periodic sync: whether the scheduled job is installed and loaded, whether the glab binary it runs still exists and is the same build as this glab, and the result of its last run
+			- glab run by hooks: whether the glab that the Claude Code hooks, the OpenCode plugin, and the fallback sync job run still exists and has the minder command, and whether it is the same build as this glab. A hook that runs glab without a path finds it through the agent's PATH, which can differ from the PATH of your shell
 
 			Outputs a clear remediation command for any check that fails.
 		`) + text.ExperimentalString,
@@ -91,23 +93,31 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 }
 
 func runDoctor(ctx context.Context, opts *options) error {
-	io := opts.io
-	c := io.Color()
-
+	p := newProber(opts.executor)
 	checks := []checkResult{
 		checkGlabInPath(),
 		checkAuthentication(opts),
 		checkClaudeHooks(),
 		checkOpenCodePlugin(),
 		checkAPIConnectivity(ctx, opts),
-		checkFallbackSync(ctx, opts.executor, runtime.GOOS, opts.buildInfo, time.Now()),
+		checkFallbackSync(ctx, p, runtime.GOOS, opts.buildInfo, time.Now()),
+		checkHookPrograms(ctx, p, runtime.GOOS, opts.buildInfo),
 	}
+	return report(opts.io, checks)
+}
 
-	allPassed := true
+func report(io *iostreams.IOStreams, checks []checkResult) error {
+	c := io.Color()
+	allPassed, warned := true, false
 	for _, check := range checks {
-		if check.ok {
+		switch {
+		case check.ok && check.warn:
+			warned = true
+			io.LogInfof("%s %s: %s\n", c.WarnIcon(), check.name, check.message)
+			io.LogInfof("   Fix: %s\n", check.fix)
+		case check.ok:
 			io.LogInfof("%s %s: %s\n", c.GreenCheck(), check.name, check.message)
-		} else {
+		default:
 			allPassed = false
 			io.LogInfof("%s %s: %s\n", c.FailedIcon(), check.name, check.message)
 
@@ -118,9 +128,12 @@ func runDoctor(ctx context.Context, opts *options) error {
 	}
 
 	io.LogInfo("")
-	if allPassed {
+	switch {
+	case allPassed && warned:
+		io.LogInfof("%s All checks passed, with warnings above.\n", c.GreenCheck())
+	case allPassed:
 		io.LogInfof("%s All checks passed.\n", c.GreenCheck())
-	} else {
+	default:
 		io.LogInfof("%s Some checks failed. Address the issues above and re-run 'glab minder doctor'.\n", c.FailedIcon())
 
 		return cmdutils.SilentError
@@ -356,7 +369,7 @@ func checkAPIConnectivity(ctx context.Context, opts *options) checkResult {
 	}
 }
 
-func checkFallbackSync(ctx context.Context, executor cmdutils.Executor, goos string, running api.BuildInfo, now time.Time) checkResult {
+func checkFallbackSync(ctx context.Context, p *prober, goos string, running api.BuildInfo, now time.Time) checkResult {
 	const name = "Fallback periodic sync"
 
 	home, err := os.UserHomeDir()
@@ -404,7 +417,7 @@ func checkFallbackSync(ctx context.Context, executor cmdutils.Executor, goos str
 		jobCommand, legacyNote = "govern", "; it runs 'glab govern', run 'glab minder setup' to update it"
 	}
 
-	state, err := fallbacksync.State(ctx, executor, goos, os.Getuid())
+	state, err := fallbacksync.State(ctx, p.executor, goos, os.Getuid())
 	switch {
 	case err != nil:
 		return checkResult{
@@ -431,7 +444,7 @@ func checkFallbackSync(ctx context.Context, executor cmdutils.Executor, goos str
 
 	// The job runs the binary setup chose. Upgrading glab updates it only when
 	// that binary is the package manager's stable path.
-	got, err := fallbacksync.BinaryVersion(ctx, executor, glabPath)
+	got, err := p.version(ctx, glabPath)
 	want := fallbacksync.BuildVersion(running)
 	switch {
 	case err != nil:

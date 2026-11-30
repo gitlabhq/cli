@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os/exec"
+	"time"
 
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 )
@@ -41,14 +42,27 @@ func (f *factoryExecutor) Exec(ctx context.Context, name string, args []string, 
 	return cmd.Run()
 }
 
-func (f *factoryExecutor) ExecWithCombinedOutput(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
+// waitDelay bounds how long a command with a deadline waits for its output
+// after it is killed. Without it, a child that the command started keeps the
+// output pipe open, and Wait blocks until that child exits.
+const waitDelay = time.Second
+
+func commandContext(ctx context.Context, name string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if _, ok := ctx.Deadline(); ok {
+		cmd.WaitDelay = waitDelay
+	}
+	return cmd
+}
+
+func (f *factoryExecutor) ExecWithCombinedOutput(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
+	cmd := commandContext(ctx, name, args)
 	cmd.Env = env
 	return cmd.CombinedOutput()
 }
 
 func (f *factoryExecutor) ExecWithIO(ctx context.Context, name string, args []string, env []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := commandContext(ctx, name, args)
 	cmd.Env = env
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
