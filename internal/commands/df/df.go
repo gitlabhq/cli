@@ -1,6 +1,8 @@
 package df
 
 import (
+	"fmt"
+
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
 
@@ -22,6 +24,7 @@ import (
 	cmdTwine "gitlab.com/gitlab-org/cli/internal/commands/df/twine"
 	cmdUv "gitlab.com/gitlab-org/cli/internal/commands/df/uv"
 	cmdYarn "gitlab.com/gitlab-org/cli/internal/commands/df/yarn"
+	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/text"
 )
 
@@ -93,6 +96,20 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			| %[1]s1%[1]s | The package manager was not found on your %[1]sPATH%[1]s or could not start. |
 			| %[1]s130%[1]s | The run was interrupted or stopped, for example, with Control+C or when a CI/CD job is canceled. |
 		`, "`") + text.BetaString,
+		Args: cobra.ArbitraryArgs,
+		// This RunE only rejects an unknown subcommand; it has no behavior
+		// for MCP to expose as a tool.
+		Annotations: map[string]string{
+			mcpannotations.Exclude: "true",
+		},
+		// Without it, cobra prints help and exits 0 for a mistyped package
+		// manager, so a CI job passes although nothing ran.
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return cmd.Help()
+			}
+			return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+		},
 	}
 
 	cmd.AddCommand(cmdNpm.NewCmd(f))

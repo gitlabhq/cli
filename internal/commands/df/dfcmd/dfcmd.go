@@ -27,6 +27,7 @@ import (
 type ProxySpec struct {
 	Manager func() pm.PackageManager
 	Use     string
+	Aliases []string
 	Short   string
 	Long    string
 	Example string
@@ -109,8 +110,9 @@ func NewProxyCmd(f cmdutils.Factory, spec ProxySpec) *cobra.Command {
 	}
 
 	return &cobra.Command{
-		Use:   spec.Use,
-		Short: spec.Short + " (BETA)",
+		Use:     spec.Use,
+		Aliases: spec.Aliases,
+		Short:   spec.Short + " (BETA)",
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
 			"help:environment":     cmp.Or(spec.Environment, environmentHelp(opts.name, spec.Manager())),

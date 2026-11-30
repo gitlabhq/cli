@@ -5,7 +5,9 @@ package df
 import (
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -48,4 +50,45 @@ func TestNoRepoOverrideAdvertised(t *testing.T) {
 		assert.Nil(t, subcmd.LocalFlags().Lookup("repo"),
 			"%s does not use a GitLab project, so it must not advertise --repo", subcmd.Name())
 	}
+}
+
+// Without the alias, mvn matches no subcommand and the df parent parses
+// Maven's -D options as its own flags.
+func TestMvnResolvesToMaven(t *testing.T) {
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	cmd := NewCmd(cmdtest.NewTestFactory(ios))
+
+	found, args, err := cmd.Find([]string{"mvn", "clean", "install", "-Dmaven.repo.local=.m2/repository", "-s", "settings.xml"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "maven", found.Name())
+	assert.Equal(t, []string{"clean", "install", "-Dmaven.repo.local=.m2/repository", "-s", "settings.xml"}, args)
+}
+
+// newRoot mounts df under a root, as in the binary: cobra already rejects an
+// unknown argument on a root command, so a bare df would hide the bug.
+func newRoot(t *testing.T) *cobra.Command {
+	t.Helper()
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	root := &cobra.Command{Use: "glab", SilenceErrors: true, SilenceUsage: true}
+	root.AddCommand(NewCmd(cmdtest.NewTestFactory(ios)))
+	return root
+}
+
+// A mistyped package manager must fail the job, not print help and exit 0.
+func TestUnknownSubcommandFails(t *testing.T) {
+	root := newRoot(t)
+	root.SetArgs([]string{"df", "mvnw", "clean", "install"})
+
+	err := root.Execute()
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "mvnw" for "glab dependency-firewall"`)
+}
+
+func TestBareCommandShowsHelpWithoutError(t *testing.T) {
+	root := newRoot(t)
+	root.SetArgs([]string{"df"})
+
+	require.NoError(t, root.Execute())
 }
