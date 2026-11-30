@@ -88,14 +88,20 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *ListOptions) error, issueTyp
 		Long: heredoc.Docf(`
 			Defaults to open items. Use %[1]s--group%[1]s to list for a group
 			instead of the current project.
-		`, "`"),
+
+			%[2]s
+		`, "`", cmdutils.DateFlagHelp),
 		Aliases: []string{"ls"},
 		Example: heredoc.Doc(fmt.Sprintf(`
 			glab %[1]s list --all
 			glab %[1]s ls --all
 			glab %[1]s list --assignee=@me
 			glab %[1]s list --milestone release-2.0.0
-			glab %[1]s list --updated-after 2026-10-01T00:00:00Z`, issueType)),
+			glab %[1]s list --updated-after 2026-10-01
+
+			# List %[1]ss updated in the last 7 days. Both forms work with a leading minus sign.
+			glab %[1]s list --updated-after=-7d
+			glab %[1]s list --updated-after -7d`, issueType)),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
@@ -173,10 +179,10 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *ListOptions) error, issueTyp
 	issueListCmd.Flags().BoolVarP(&opts.All, "all", "A", false, fmt.Sprintf("Get all %ss.", issueType))
 	issueListCmd.Flags().BoolVarP(&opts.Closed, "closed", "c", false, fmt.Sprintf("Get only closed %ss.", issueType))
 	issueListCmd.Flags().BoolVarP(&opts.Confidential, "confidential", "C", false, fmt.Sprintf("Filter by confidential %ss.", issueType))
-	issueListCmd.Flags().TimeVar(&opts.CreatedAfter, "created-after", time.Time{}, []string{time.RFC3339}, fmt.Sprintf("Filter %ss created after a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).", issueType))
-	issueListCmd.Flags().TimeVar(&opts.CreatedBefore, "created-before", time.Time{}, []string{time.RFC3339}, fmt.Sprintf("Filter %ss created before a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).", issueType))
-	issueListCmd.Flags().TimeVar(&opts.UpdatedAfter, "updated-after", time.Time{}, []string{time.RFC3339}, fmt.Sprintf("Filter %ss updated after a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).", issueType))
-	issueListCmd.Flags().TimeVar(&opts.UpdatedBefore, "updated-before", time.Time{}, []string{time.RFC3339}, fmt.Sprintf("Filter %ss updated before a certain date (RFC 3339, for example 2026-10-01T00:00:00Z).", issueType))
+	issueListCmd.Flags().Var(cmdutils.NewDateValue(&opts.CreatedAfter), "created-after", fmt.Sprintf("Filter %ss created after a certain date. %s", issueType, cmdutils.DateFlagUsage))
+	issueListCmd.Flags().Var(cmdutils.NewDateValue(&opts.CreatedBefore), "created-before", fmt.Sprintf("Filter %ss created before a certain date. %s", issueType, cmdutils.DateFlagUsage))
+	issueListCmd.Flags().Var(cmdutils.NewDateValue(&opts.UpdatedAfter), "updated-after", fmt.Sprintf("Filter %ss updated after a certain date. %s", issueType, cmdutils.DateFlagUsage))
+	issueListCmd.Flags().Var(cmdutils.NewDateValue(&opts.UpdatedBefore), "updated-before", fmt.Sprintf("Filter %ss updated before a certain date. %s", issueType, cmdutils.DateFlagUsage))
 	issueListCmd.Flags().VarP(cmdutils.NewEnumValue([]string{"details", "ids", "urls"}, "details", &opts.OutputFormat), "output-format", "F", "Options: 'details', 'ids', 'urls'.")
 	cmdutils.EnableJSONOutputP(issueListCmd, f.IO(), &opts.Output, "O", "Options: 'text' or 'json'.")
 	issueListCmd.Flags().Int64VarP(&opts.Page, "page", "p", 1, "Page number.")

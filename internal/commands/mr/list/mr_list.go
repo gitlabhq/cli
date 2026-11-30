@@ -89,7 +89,9 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 			Defaults to open merge requests. Use %[1]s--all%[1]s to include closed
 			and merged requests. Use %[1]s--group%[1]s to list for a group instead
 			of the current project.
-		`, "`"),
+
+			%[2]s
+		`, "`", cmdutils.DateFlagHelp),
 		Aliases: []string{"ls"},
 		Annotations: map[string]string{
 			mcpannotations.Safe: "true",
@@ -106,7 +108,11 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 			glab mr list --not-label waiting-maintainer-feedback,subsystem-x
 			glab mr list -M --per-page 10
 			glab mr list --draft
-			glab mr list --not-draft`),
+			glab mr list --not-draft
+
+			# List merge requests created in the last month, but not in the last week. Both forms work with a leading minus sign.
+			glab mr list --created-after=-1m --created-before=-1w
+			glab mr list --created-after -1m --created-before -1w`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -142,10 +148,10 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 	mrListCmd.Flags().StringSliceVarP(&opts.reviewer, "reviewer", "r", []string{}, "Get only merge requests with users as reviewer. Multiple users can be comma-separated or specified by repeating the flag.")
 	mrListCmd.Flags().StringVarP(&opts.sort, "sort", "S", "", "Sort direction for --order field: asc or desc.")
 	mrListCmd.Flags().StringVarP(&opts.orderBy, "order", "o", "", "Order merge requests by <field>. Order options: created_at, updated_at, merged_at, title, priority, label_priority, milestone_due, and popularity.")
-	mrListCmd.Flags().TimeVar(&opts.createdBefore, "created-before", time.Time{}, []string{time.RFC3339}, "Filter merge requests created before a certain date (ISO 8601 format).")
-	mrListCmd.Flags().TimeVar(&opts.createdAfter, "created-after", time.Time{}, []string{time.RFC3339}, "Filter merge requests created after a certain date (ISO 8601 format).")
-	mrListCmd.Flags().TimeVar(&opts.deployedBefore, "deployed-before", time.Time{}, []string{time.RFC3339}, "Filter merge requests deployed before a certain date (ISO 8601 format).")
-	mrListCmd.Flags().TimeVar(&opts.deployedAfter, "deployed-after", time.Time{}, []string{time.RFC3339}, "Filter merge requests deployed after a certain date (ISO 8601 format).")
+	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.createdBefore), "created-before", "Filter merge requests created before a certain date. "+cmdutils.DateFlagUsage)
+	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.createdAfter), "created-after", "Filter merge requests created after a certain date. "+cmdutils.DateFlagUsage)
+	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.deployedBefore), "deployed-before", "Filter merge requests deployed before a certain date. "+cmdutils.DateFlagUsage)
+	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.deployedAfter), "deployed-after", "Filter merge requests deployed after a certain date. "+cmdutils.DateFlagUsage)
 	mrListCmd.Flags().StringVar(&opts.environment, "environment", "", "Filter merge requests deployed to the given environment <name>.")
 
 	mrListCmd.Flags().BoolP("opened", "O", false, "Get only open merge requests.")

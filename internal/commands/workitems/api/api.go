@@ -4,15 +4,14 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	glabapi "gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/utils"
 )
 
 // scope type constants
@@ -79,27 +78,22 @@ type DateFilter struct {
 	Relative *RelativeDate
 }
 
-const maxRelativeDateAmount = 9999
-
-var (
-	relativeDateRe    = regexp.MustCompile(`^([+-]?\d+)([dwmy])$`)
-	relativeDateUnits = map[string]RelativeDateUnit{
-		"d": RelativeDateUnitDay,
-		"w": RelativeDateUnitWeek,
-		"m": RelativeDateUnitMonth,
-		"y": RelativeDateUnitYear,
-	}
-)
+var relativeDateUnits = map[string]RelativeDateUnit{
+	"d": RelativeDateUnitDay,
+	"w": RelativeDateUnitWeek,
+	"m": RelativeDateUnitMonth,
+	"y": RelativeDateUnitYear,
+}
 
 // ParseDateFilter parses an absolute date (2006-01-02 or RFC 3339) or a
 // relative date such as -7d, 2w, -1m, or 1y.
 func ParseDateFilter(s string) (DateFilter, error) {
-	if m := relativeDateRe.FindStringSubmatch(s); m != nil {
-		amount, err := strconv.Atoi(m[1])
-		if err != nil || amount < -maxRelativeDateAmount || amount > maxRelativeDateAmount {
-			return DateFilter{}, fmt.Errorf("relative date amount must be between -%[1]d and %[1]d", maxRelativeDateAmount)
-		}
-		return DateFilter{Relative: &RelativeDate{Amount: amount, Unit: relativeDateUnits[m[2]]}}, nil
+	relative, ok, err := utils.ParseRelativeDate(s)
+	if err != nil {
+		return DateFilter{}, err
+	}
+	if ok {
+		return DateFilter{Relative: &RelativeDate{Amount: relative.Amount, Unit: relativeDateUnits[relative.Unit]}}, nil
 	}
 
 	for _, layout := range []string{time.DateOnly, time.RFC3339} {

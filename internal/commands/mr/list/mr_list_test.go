@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -1046,6 +1047,134 @@ func TestMergeRequestList_CreatedAtDefaultsToDesc(t *testing.T) {
 
 	// THEN
 	require.NoError(t, err)
+}
+
+func TestMergeRequestList_dateFlags(t *testing.T) {
+	daysFromNow := func(days int) func(time.Time) time.Time {
+		return func(now time.Time) time.Time {
+			return time.Date(now.Year(), now.Month(), now.Day()+days, 0, 0, 0, 0, time.Local)
+		}
+	}
+	fixed := func(want time.Time) func(time.Time) time.Time {
+		return func(time.Time) time.Time { return want }
+	}
+
+	tests := []struct {
+		name               string
+		cli                string
+		wantCreatedAfter   func(time.Time) time.Time
+		wantCreatedBefore  func(time.Time) time.Time
+		wantDeployedAfter  func(time.Time) time.Time
+		wantDeployedBefore func(time.Time) time.Time
+	}{
+		{
+			name: "no date flags",
+			cli:  "",
+		},
+		{
+			name:               "RFC 3339",
+			cli:                "--created-after 2026-01-01T00:00:00Z --created-before 2026-02-01T00:00:00Z --deployed-after 2026-03-01T00:00:00Z --deployed-before 2026-04-01T00:00:00Z",
+			wantCreatedAfter:   fixed(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+			wantCreatedBefore:  fixed(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)),
+			wantDeployedAfter:  fixed(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)),
+			wantDeployedBefore: fixed(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:              "date without a time",
+			cli:               "--created-after 2026-10-01 --created-before 2026-10-02",
+			wantCreatedAfter:  fixed(time.Date(2026, 10, 1, 0, 0, 0, 0, time.Local)),
+			wantCreatedBefore: fixed(time.Date(2026, 10, 2, 0, 0, 0, 0, time.Local)),
+		},
+		{
+			name:               "relative date with an equals sign",
+			cli:                "--created-after=-7d --created-before=-1d --deployed-after=-14d --deployed-before=2w",
+			wantCreatedAfter:   daysFromNow(-7),
+			wantCreatedBefore:  daysFromNow(-1),
+			wantDeployedAfter:  daysFromNow(-14),
+			wantDeployedBefore: daysFromNow(14),
+		},
+		{
+			name:               "relative date with a space",
+			cli:                "--created-after -7d --created-before -1d --deployed-after -14d --deployed-before 2w",
+			wantCreatedAfter:   daysFromNow(-7),
+			wantCreatedBefore:  daysFromNow(-1),
+			wantDeployedAfter:  daysFromNow(-14),
+			wantDeployedBefore: daysFromNow(14),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+
+				assertDate := func(want func(time.Time) time.Time, got *time.Time) {
+					if want == nil {
+						assert.Nil(t, got)
+						return
+					}
+					require.NotNil(t, got)
+					assert.Equal(t, want(now), *got)
+				}
+
+				testClient := gitlabtesting.NewTestClient(t)
+				exec := cmdtest.SetupCmdForTest(
+					t,
+					func(f cmdutils.Factory) *cobra.Command { return NewCmdList(f, nil) },
+					false,
+					cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+					cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+				)
+
+				testClient.MockMergeRequests.EXPECT().
+					ListProjectMergeRequests("OWNER/REPO", gomock.Any()).
+					DoAndReturn(func(pid any, opts *gitlab.ListProjectMergeRequestsOptions, options ...gitlab.RequestOptionFunc) ([]*gitlab.BasicMergeRequest, *gitlab.Response, error) {
+						assertDate(tt.wantCreatedAfter, opts.CreatedAfter)
+						assertDate(tt.wantCreatedBefore, opts.CreatedBefore)
+						assertDate(tt.wantDeployedAfter, opts.DeployedAfter)
+						assertDate(tt.wantDeployedBefore, opts.DeployedBefore)
+						return []*gitlab.BasicMergeRequest{}, nil, nil
+					})
+
+				_, err := exec(tt.cli)
+				require.NoError(t, err)
+			})
+		})
+	}
+}
+
+func TestMergeRequestList_dateFlags_invalidValue(t *testing.T) {
+	tests := []struct {
+		name    string
+		cli     string
+		wantErr string
+	}{
+		{
+			name:    "word",
+			cli:     "--created-after yesterday",
+			wantErr: `invalid argument "yesterday" for "--created-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`,
+		},
+		{
+			name:    "empty",
+			cli:     `--created-after ""`,
+			wantErr: `invalid argument "" for "--created-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec := cmdtest.SetupCmdForTest(
+				t,
+				func(f cmdutils.Factory) *cobra.Command { return NewCmdList(f, nil) },
+				false,
+				cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+			)
+
+			_, err := exec(tt.cli)
+
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestMergeRequestList_ExplicitSortOverridesDefault(t *testing.T) {

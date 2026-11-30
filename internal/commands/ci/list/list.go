@@ -16,15 +16,23 @@ import (
 )
 
 func NewCmdList(f cmdutils.Factory) *cobra.Command {
+	var updatedAfter, updatedBefore time.Time
+
 	pipelineListCmd := &cobra.Command{
 		Use:   "list [flags]",
 		Short: `List CI/CD pipelines.`,
 		Long: heredoc.Docf(`
 			Defaults to the current project. Use %[1]s--status%[1]s to filter pipelines by status.
-		`, "`"),
+
+			%[2]s
+		`, "`", cmdutils.DateFlagHelp),
 		Example: heredoc.Doc(`
 			glab ci list
-			glab ci list --status=failed`),
+			glab ci list --status=failed
+
+			# List pipelines updated in the last 7 days. Both forms work with a leading minus sign.
+			glab ci list --updated-after=-7d
+			glab ci list --updated-after -7d`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
@@ -97,19 +105,11 @@ func NewCmdList(f cmdutils.Factory) *cobra.Command {
 			if m, _ := cmd.Flags().GetString("username"); m != "" {
 				l.Username = new(m)
 			}
-			if m, _ := cmd.Flags().GetString("updated-after"); m != "" {
-				updatedAfterTime, err := time.Parse("2006-01-02T15:04:05Z", m)
-				if err != nil {
-					return err
-				}
-				l.UpdatedAfter = new(updatedAfterTime)
+			if !updatedAfter.IsZero() {
+				l.UpdatedAfter = new(updatedAfter)
 			}
-			if m, _ := cmd.Flags().GetString("updated-before"); m != "" {
-				updatedBeforeTime, err := time.Parse("2006-01-02T15:04:05Z", m)
-				if err != nil {
-					return err
-				}
-				l.UpdatedBefore = new(updatedBeforeTime)
+			if !updatedBefore.IsZero() {
+				l.UpdatedBefore = new(updatedBefore)
 			}
 
 			pipes, resp, err := client.Pipelines.ListProjectPipelines(repo.FullName(), l)
@@ -148,8 +148,9 @@ func NewCmdList(f cmdutils.Factory) *cobra.Command {
 	pipelineListCmd.Flags().BoolP("yaml-errors", "y", false, "Return only pipelines with invalid configurations.")
 	pipelineListCmd.Flags().StringP("name", "n", "", "Return only pipelines with the given name.")
 	pipelineListCmd.Flags().StringP("username", "u", "", "Return only pipelines triggered by the given username.")
-	pipelineListCmd.Flags().StringP("updated-before", "b", "", "Return only pipelines updated before the specified date. Expected in ISO 8601 format (2019-03-15T08:00:00Z).")
-	pipelineListCmd.Flags().StringP("updated-after", "a", "", "Return only pipelines updated after the specified date. Expected in ISO 8601 format (2019-03-15T08:00:00Z).")
+	// An empty value has always meant no filter here, and scripts can depend on it.
+	pipelineListCmd.Flags().VarP(cmdutils.NewDateValue(&updatedBefore).AllowEmpty(), "updated-before", "b", "Return only pipelines updated before the specified date. "+cmdutils.DateFlagUsage)
+	pipelineListCmd.Flags().VarP(cmdutils.NewDateValue(&updatedAfter).AllowEmpty(), "updated-after", "a", "Return only pipelines updated after the specified date. "+cmdutils.DateFlagUsage)
 
 	cmdutils.AddJQFlag(pipelineListCmd, f.IO())
 	return pipelineListCmd

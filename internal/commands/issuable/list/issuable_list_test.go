@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -705,6 +706,83 @@ func TestIssueList_filterByDates(t *testing.T) {
 
 `, output.String())
 	})
+	t.Run("date without a time", func(t *testing.T) {
+		testClient := gitlabtesting.NewTestClient(t)
+
+		testClient.MockIssues.EXPECT().
+			ListProjectIssues("OWNER/REPO", gomock.Any()).
+			DoAndReturn(func(pid any, opts *gitlab.ListProjectIssuesOptions, options ...gitlab.RequestOptionFunc) ([]*gitlab.Issue, *gitlab.Response, error) {
+				require.NotNil(t, opts.CreatedAfter)
+				assert.Equal(t, time.Date(2026, 10, 1, 0, 0, 0, 0, time.Local), *opts.CreatedAfter)
+				require.NotNil(t, opts.CreatedBefore)
+				assert.Equal(t, time.Date(2026, 10, 2, 0, 0, 0, 0, time.Local), *opts.CreatedBefore)
+				return []*gitlab.Issue{}, nil, nil
+			})
+
+		apiClient, err := api.NewClient(
+			func(*http.Client) (gitlab.AuthSource, error) {
+				return gitlab.AccessTokenAuthSource{Token: "test-token"}, nil
+			},
+			api.WithGitLabClient(testClient.Client),
+		)
+		require.NoError(t, err)
+
+		exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+			return NewCmdList(f, nil, issuable.TypeIssue)
+		}, true,
+			cmdtest.WithApiClient(apiClient),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err = exec("--created-after 2026-10-01 --created-before 2026-10-02")
+		require.NoError(t, err)
+	})
+	relativeDateTests := []struct {
+		name string
+		args string
+	}{
+		{name: "relative date with an equals sign", args: "--updated-after=-7d --updated-before=2w"},
+		{name: "relative date with a space", args: "--updated-after -7d --updated-before 2w"},
+	}
+	for _, tt := range relativeDateTests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				wantAfter := time.Date(now.Year(), now.Month(), now.Day()-7, 0, 0, 0, 0, time.Local)
+				wantBefore := time.Date(now.Year(), now.Month(), now.Day()+14, 0, 0, 0, 0, time.Local)
+
+				testClient := gitlabtesting.NewTestClient(t)
+
+				testClient.MockIssues.EXPECT().
+					ListProjectIssues("OWNER/REPO", gomock.Any()).
+					DoAndReturn(func(pid any, opts *gitlab.ListProjectIssuesOptions, options ...gitlab.RequestOptionFunc) ([]*gitlab.Issue, *gitlab.Response, error) {
+						require.NotNil(t, opts.UpdatedAfter)
+						assert.Equal(t, wantAfter, *opts.UpdatedAfter)
+						require.NotNil(t, opts.UpdatedBefore)
+						assert.Equal(t, wantBefore, *opts.UpdatedBefore)
+						return []*gitlab.Issue{}, nil, nil
+					})
+
+				apiClient, err := api.NewClient(
+					func(*http.Client) (gitlab.AuthSource, error) {
+						return gitlab.AccessTokenAuthSource{Token: "test-token"}, nil
+					},
+					api.WithGitLabClient(testClient.Client),
+				)
+				require.NoError(t, err)
+
+				exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+					return NewCmdList(f, nil, issuable.TypeIssue)
+				}, true,
+					cmdtest.WithApiClient(apiClient),
+					cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+				)
+
+				_, err = exec(tt.args)
+				require.NoError(t, err)
+			})
+		})
+	}
 	t.Run("invalid format", func(t *testing.T) {
 		exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
 			return NewCmdList(f, nil, issuable.TypeIssue)
@@ -712,8 +790,18 @@ func TestIssueList_filterByDates(t *testing.T) {
 			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
 		)
 
-		_, err := exec("--created-after 2026-10-01")
-		require.ErrorContains(t, err, "invalid time format")
+		_, err := exec("--created-after yesterday")
+		require.ErrorContains(t, err, `invalid argument "yesterday" for "--created-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`)
+	})
+	t.Run("empty value", func(t *testing.T) {
+		exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+			return NewCmdList(f, nil, issuable.TypeIssue)
+		}, true,
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err := exec(`--created-after ""`)
+		require.ErrorContains(t, err, `invalid argument "" for "--created-after" flag: must be a date (YYYY-MM-DD), an RFC 3339 timestamp, or a relative date such as -7d, 2w, -1m, or 1y`)
 	})
 }
 
