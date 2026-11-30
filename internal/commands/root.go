@@ -65,7 +65,6 @@ import (
 
 // NewCmdRoot is the main root/parent command
 func NewCmdRoot(f cmdutils.Factory) *cobra.Command {
-	c := f.IO().Color()
 	rootCmd := &cobra.Command{
 		Use:           "glab <command> <subcommand> [flags]",
 		Short:         "A GitLab CLI tool.",
@@ -74,10 +73,10 @@ func NewCmdRoot(f cmdutils.Factory) *cobra.Command {
 		SilenceUsage:  true,
 		Annotations: map[string]string{
 			"help:environment": confighelp.EnvironmentHelp(),
-			"help:feedback": heredoc.Docf(`
+			"help:feedback": heredoc.Doc(`
 			Encountered a bug or want to suggest a feature?
-			Open an issue using '%s'
-		`, c.Bold(c.Yellow("glab issue create -R gitlab-org/cli"))),
+			Open an issue using 'glab issue create -R gitlab-org/cli'
+		`),
 		},
 	}
 

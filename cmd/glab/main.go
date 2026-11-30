@@ -91,6 +91,10 @@ func main() {
 				configureColorMode(i, cfg)
 			},
 
+			func(i *iostreams.IOStreams) {
+				configureGlamourStyle(i, cfg)
+			},
+
 			// configure prompt
 			func(i *iostreams.IOStreams) {
 				if value, found := utils.IsEnvVarEnabled("NO_PROMPT"); found {
@@ -300,6 +304,13 @@ func configureColorMode(i *iostreams.IOStreams, cfg config.Config) {
 		mode = iostreams.ColorModeAuto
 	}
 	i.SetColorMode(mode)
+}
+
+// configureGlamourStyle passes the global `glamour_style` value to iostreams so
+// an explicit "dark" or "light" skips the terminal background query.
+func configureGlamourStyle(i *iostreams.IOStreams, cfg config.Config) {
+	style, _ := cfg.Get("", "glamour_style")
+	i.SetGlamourStyle(style)
 }
 
 // fangColorEnv carries the color mode to fang, which reads its color level
