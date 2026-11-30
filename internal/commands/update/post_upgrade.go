@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/go-version"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -21,11 +22,14 @@ const LastSeenVersionKey = "last_seen_version"
 // run the release that ships this feature. It stays silent in CI and when
 // stderr is not a terminal, where a fresh config would otherwise print it on
 // every run.
-func MaybeShowPostUpgradeBanner(io *iostreams.IOStreams, cfg config.Config, buildInfo api.BuildInfo) {
-	maybeShowPostUpgradeBanner(io, cfg, buildInfo, config.InCI())
+func MaybeShowPostUpgradeBanner(io *iostreams.IOStreams, cfg config.Config, buildInfo api.BuildInfo, discover SkillDiscoverer) {
+	if discover == nil {
+		discover = installed.Discover
+	}
+	maybeShowPostUpgradeBanner(io, cfg, buildInfo, config.InCI(), discover)
 }
 
-func maybeShowPostUpgradeBanner(io *iostreams.IOStreams, cfg config.Config, buildInfo api.BuildInfo, inCI bool) {
+func maybeShowPostUpgradeBanner(io *iostreams.IOStreams, cfg config.Config, buildInfo api.BuildInfo, inCI bool, discover SkillDiscoverer) {
 	if !isWhatsNewEnabled(cfg) {
 		return
 	}
@@ -61,7 +65,7 @@ func maybeShowPostUpgradeBanner(io *iostreams.IOStreams, cfg config.Config, buil
 
 	// An upgrade is the only moment a new bundled-skill payload becomes
 	// available, so the skill check piggybacks on the banner.
-	writeSkillUpdateBlock(io, bundledSkillUpdates(cfg))
+	writeSkillUpdateBlock(io, bundledSkillUpdates(cfg, discover))
 
 	if err := SetLastSeenVersion(cfg, currentVersion); err != nil {
 		// Best-effort: if we can't persist, the banner repeats next run —

@@ -12,31 +12,30 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 )
 
-// Overridable so tests don't pick up the developer's ~/.agents/skills/.
-var discoverInstalled = installed.Discover
+type SkillDiscoverer func() ([]installed.Skill, error)
 
 // bundledSkillUpdates lists installed bundled skills whose on-disk content
 // does not match the version embedded in this binary.
-func bundledSkillUpdates(cfg config.Config) []string {
-	return skillUpdates(cfg, skill.SourceBundled, bundled.Get)
+func bundledSkillUpdates(cfg config.Config, discover SkillDiscoverer) []string {
+	return skillUpdates(cfg, skill.SourceBundled, bundled.Get, discover)
 }
 
 // remoteSkillUpdates lists installed remote skills whose on-disk content
 // does not match the current upstream. Each name triggers a gitlab.com
 // request — gate on the 24h CheckUpdate cadence, not per command.
-func remoteSkillUpdates(cfg config.Config) []string {
-	return skillUpdates(cfg, skill.SourceRemote, remote.Get)
+func remoteSkillUpdates(cfg config.Config, discover SkillDiscoverer) []string {
+	return skillUpdates(cfg, skill.SourceRemote, remote.Get, discover)
 }
 
 // skillUpdates is best-effort: discovery or getter failures return nil
 // rather than an error so a stale check can't disrupt the user's command.
 // Surfaced via dbg.Debugf so the silent path is at least visible under
 // GLAB_DEBUG=1.
-func skillUpdates(cfg config.Config, source skill.Source, getSource func(string) (skill.Skill, error)) []string {
+func skillUpdates(cfg config.Config, source skill.Source, getSource func(string) (skill.Skill, error), discover SkillDiscoverer) []string {
 	if !isSkillNotificationsEnabled(cfg) {
 		return nil
 	}
-	all, err := discoverInstalled()
+	all, err := discover()
 	if err != nil {
 		dbg.Debugf("skill update check (%s): discover failed: %s", source, err)
 		return nil

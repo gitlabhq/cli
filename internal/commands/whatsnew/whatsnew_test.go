@@ -14,6 +14,7 @@ import (
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
 	"gitlab.com/gitlab-org/cli/internal/commands/update"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -244,7 +245,8 @@ func TestWhatsnew_bannerNudgeThenWhatsnew(t *testing.T) {
 
 	bannerIO, _, _, bannerErr := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
 	bannerBuild := api.BuildInfo{Version: currentVersion}
-	update.MaybeShowPostUpgradeBanner(bannerIO, cfg, bannerBuild)
+	noSkills := func() ([]installed.Skill, error) { return nil, nil }
+	update.MaybeShowPostUpgradeBanner(bannerIO, cfg, bannerBuild, noSkills)
 	require.Contains(t, bannerErr.String(), "glab whatsnew",
 		"precondition: the banner must nudge the user to run whatsnew")
 

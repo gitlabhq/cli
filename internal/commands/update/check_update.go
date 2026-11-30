@@ -18,6 +18,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/binarymgr"
 	"gitlab.com/gitlab-org/cli/internal/binarymgr/binaries"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -32,7 +33,43 @@ const (
 
 var commandAliases = []string{"update"}
 
-func NewCheckUpdateCmd(f cmdutils.Factory) *cobra.Command {
+type checkUpdateOptions struct {
+	installMethodDetector func() InstallMethod
+	discoverSkills        SkillDiscoverer
+}
+
+func resolveCheckUpdateOptions(opts ...CheckUpdateOption) *checkUpdateOptions {
+	options := &checkUpdateOptions{
+		installMethodDetector: DetectInstallMethod,
+		discoverSkills:        installed.Discover,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(options)
+		}
+	}
+	return options
+}
+
+type CheckUpdateOption func(*checkUpdateOptions)
+
+func WithInstallMethodDetector(detector func() InstallMethod) CheckUpdateOption {
+	return func(o *checkUpdateOptions) {
+		if detector != nil {
+			o.installMethodDetector = detector
+		}
+	}
+}
+
+func WithSkillDiscoverer(discoverer SkillDiscoverer) CheckUpdateOption {
+	return func(o *checkUpdateOptions) {
+		if discoverer != nil {
+			o.discoverSkills = discoverer
+		}
+	}
+}
+
+func NewCheckUpdateCmd(f cmdutils.Factory, opts ...CheckUpdateOption) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   commandUse,
 		Short: "Check for the latest glab version.",
@@ -65,26 +102,22 @@ func NewCheckUpdateCmd(f cmdutils.Factory) *cobra.Command {
 			mcpannotations.Exclude: "true",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return CheckUpdateExplicit(cmd.Context(), f)
+			return CheckUpdateExplicit(cmd.Context(), f, opts...)
 		},
 	}
 
 	return cmd
 }
 
-// installMethodDetector is overridable for tests so we don't depend on the
-// filesystem path of the running test binary.
-var installMethodDetector = DetectInstallMethod
-
 func CheckUpdate(f cmdutils.Factory, silentSuccess bool) error {
-	return checkUpdate(f, silentSuccess, false)
+	return checkUpdate(f, silentSuccess, false, resolveCheckUpdateOptions())
 }
 
 // CheckUpdateExplicit performs an update check when explicitly invoked by the user.
 // Unlike automatic checks, this bypasses the 24-hour throttle. Managed binaries
 // are only checked here because each one already checks for updates when it runs.
-func CheckUpdateExplicit(ctx context.Context, f cmdutils.Factory) error {
-	if err := checkUpdate(f, false, true); err != nil {
+func CheckUpdateExplicit(ctx context.Context, f cmdutils.Factory, opts ...CheckUpdateOption) error {
+	if err := checkUpdate(f, false, true, resolveCheckUpdateOptions(opts...)); err != nil {
 		return err
 	}
 	for _, spec := range binaries.All() {
@@ -96,7 +129,7 @@ func CheckUpdateExplicit(ctx context.Context, f cmdutils.Factory) error {
 	return nil
 }
 
-func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool) error {
+func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool, opts *checkUpdateOptions) error {
 	moreThan24hAgo, err := checkLastUpdate(f, forceCheck)
 	if err != nil {
 		return err
@@ -138,7 +171,7 @@ func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool) error 
 	version := buildInfo.Version
 
 	if isOlderVersion(latestRelease.Name, version) {
-		writeUpdateAvailable(f.IO(), version, latestRelease.TagName, releaseURL, installMethodDetector(), buildInfo.CodingAgent)
+		writeUpdateAvailable(f.IO(), version, latestRelease.TagName, releaseURL, opts.installMethodDetector(), buildInfo.CodingAgent)
 	} else if !silentSuccess {
 		c := f.IO().Color()
 		f.IO().LogErrorf("%v",
@@ -147,7 +180,7 @@ func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool) error 
 
 	// Piggybacks on the 24h throttle so we don't issue one gitlab.com
 	// request per installed remote skill on every command.
-	writeSkillUpdateBlock(f.IO(), remoteSkillUpdates(f.Config()))
+	writeSkillUpdateBlock(f.IO(), remoteSkillUpdates(f.Config(), opts.discoverSkills))
 	return nil
 }
 
