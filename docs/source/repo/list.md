@@ -18,6 +18,8 @@ By default, lists the projects you own. Use `--all` to list every
 project on the instance, `--group` to scope to one group, or
 `--user` to list another user's projects.
 
+Use `--paginate` to fetch every page starting at `--page`. Without it, this command fetches one page.
+
 ```plaintext
 glab repo list [flags]
 ```
@@ -31,13 +33,17 @@ ls
 ## Examples
 
 ```console
+# List the first page of projects you own
 glab repo list
+
+# List every page of repositories in a group
+glab repo list --group my-group --paginate
 ```
 
 ## Options
 
 ```plaintext
-  -a, --all                 List all projects on the instance. Removes the ownership filter. Results are still paginated. Use --page to navigate.
+  -a, --all                 List projects on the instance without the ownership filter. Use --paginate to fetch every page.
       --archived            Limit by archived status. Use 'false' to exclude archived repositories. Used with the '--group' flag.
   -g, --group string        Return repositories in only the given group.
   -G, --include-subgroups   Include projects in subgroups of this group. Default is false. Used with the '--group' flag.
@@ -47,6 +53,7 @@ glab repo list
   -o, --order string        Return repositories ordered by id, name, path, created_at, updated_at, similarity, star_count, last_activity_at. (default "last_activity_at")
   -F, --output string       Format output as: text, json. (default "text")
   -p, --page int            Page number. (default 1)
+      --paginate            Make additional HTTP requests to fetch all pages of projects.
   -P, --per-page int        Number of items to list per page. (default 30)
   -s, --sort string         Sort direction for --order field: asc or desc.
       --starred             List only starred projects.

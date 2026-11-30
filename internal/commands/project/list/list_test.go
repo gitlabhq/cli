@@ -3,6 +3,8 @@
 package list
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,7 +66,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 0 of 0 projects (Page 1 of 1).\n\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{}, emptyProjectResponse, nil)
 			},
 		},
@@ -74,7 +76,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -84,7 +86,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -94,7 +96,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -104,7 +106,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -114,7 +116,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -124,7 +126,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -134,7 +136,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -144,7 +146,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -154,7 +156,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -164,7 +166,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -174,10 +176,10 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockGroups.EXPECT().
-					GetGroup("me/group/subgroup", gomock.Any()).
+					GetGroup("me/group/subgroup", gomock.Any(), gomock.Any()).
 					Return(testGroup, nil, nil)
 				tc.MockGroups.EXPECT().
-					ListGroupProjects(int64(456), gomock.Any()).
+					ListGroupProjects(int64(456), gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -187,10 +189,10 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockGroups.EXPECT().
-					GetGroup("me/group/subgroup", gomock.Any()).
+					GetGroup("me/group/subgroup", gomock.Any(), gomock.Any()).
 					Return(testGroup, nil, nil)
 				tc.MockGroups.EXPECT().
-					ListGroupProjects(int64(456), gomock.Any()).
+					ListGroupProjects(int64(456), gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -200,10 +202,10 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockGroups.EXPECT().
-					GetGroup("me/group/subgroup", gomock.Any()).
+					GetGroup("me/group/subgroup", gomock.Any(), gomock.Any()).
 					Return(testGroup, nil, nil)
 				tc.MockGroups.EXPECT().
-					ListGroupProjects(int64(456), gomock.Any()).
+					ListGroupProjects(int64(456), gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -213,10 +215,10 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockGroups.EXPECT().
-					GetGroup("me/group/subgroup", gomock.Any()).
+					GetGroup("me/group/subgroup", gomock.Any(), gomock.Any()).
 					Return(testGroup, nil, nil)
 				tc.MockGroups.EXPECT().
-					ListGroupProjects(int64(456), gomock.Any()).
+					ListGroupProjects(int64(456), gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -226,7 +228,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -236,7 +238,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ngitlab-org/incubation-engineering/service-desk/meta\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListProjects(gomock.Any()).
+					ListProjects(gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testProject}, singleProjectResponse, nil)
 			},
 		},
@@ -246,7 +248,7 @@ func Test_ProjectList(t *testing.T) {
 			expectedOut: "Showing 1 of 1 projects (Page 1 of 1).\n\nProject path\tGit URL\tDescription\ntestuser/example\t\tThis is a test project\n\n",
 			setupMock: func(tc *gitlabtesting.TestClient) {
 				tc.MockProjects.EXPECT().
-					ListUserProjects("testuser", gomock.Any()).
+					ListUserProjects("testuser", gomock.Any(), gomock.Any()).
 					Return([]*gitlab.Project{testUserProject}, singleProjectResponse, nil)
 			},
 		},
@@ -278,4 +280,123 @@ func Test_ProjectList(t *testing.T) {
 			assert.Empty(t, out.Stderr())
 		})
 	}
+}
+
+func TestProjectListPaginate(t *testing.T) {
+	firstPage := []*gitlab.Project{{ID: 2}}
+	lastPage := []*gitlab.Project{{ID: 3}}
+	next := &gitlab.Response{NextPage: 3}
+	last := &gitlab.Response{}
+	listOptions := gitlab.ListOptions{Page: 2, PerPage: 1}
+	projectOptions := gomock.Cond(func(opts *gitlab.ListProjectsOptions) bool {
+		return opts.ListOptions == listOptions
+	})
+	groupOptions := gomock.Cond(func(opts *gitlab.ListGroupProjectsOptions) bool {
+		return opts.ListOptions == listOptions && opts.IncludeSubGroups != nil && *opts.IncludeSubGroups
+	})
+
+	tests := []struct {
+		args  string
+		setup func(*gitlabtesting.TestClient)
+	}{
+		{
+			args: "--all",
+			setup: func(client *gitlabtesting.TestClient) {
+				projects := client.MockProjects.EXPECT()
+				gomock.InOrder(
+					projects.ListProjects(projectOptions, gomock.Nil(), gomock.Any()).Return(firstPage, next, nil),
+					projects.ListProjects(projectOptions, gomock.Not(gomock.Nil()), gomock.Any()).Return(lastPage, last, nil),
+				)
+			},
+		},
+		{
+			args: "--group example --include-subgroups",
+			setup: func(client *gitlabtesting.TestClient) {
+				groups := client.MockGroups.EXPECT()
+				gomock.InOrder(
+					groups.GetGroup("example", gomock.Any(), gomock.Any()).Return(&gitlab.Group{ID: 123}, &gitlab.Response{}, nil),
+					groups.ListGroupProjects(int64(123), groupOptions, gomock.Nil(), gomock.Any()).Return(firstPage, next, nil),
+					groups.ListGroupProjects(int64(123), groupOptions, gomock.Not(gomock.Nil()), gomock.Any()).Return(lastPage, last, nil),
+				)
+			},
+		},
+		{
+			args: "--user alice",
+			setup: func(client *gitlabtesting.TestClient) {
+				projects := client.MockProjects.EXPECT()
+				gomock.InOrder(
+					projects.ListUserProjects("alice", projectOptions, gomock.Nil(), gomock.Any()).Return(firstPage, next, nil),
+					projects.ListUserProjects("alice", projectOptions, gomock.Not(gomock.Nil()), gomock.Any()).Return(lastPage, last, nil),
+				)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.args, func(t *testing.T) {
+			client := gitlabtesting.NewTestClient(t)
+			test.setup(client)
+			exec := cmdtest.SetupCmdForTest(
+				t,
+				NewCmdList,
+				false,
+				cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", glinstance.DefaultHostname, api.WithGitLabClient(client.Client))),
+			)
+
+			out, err := exec("--paginate --page 2 --per-page 1 --output json " + test.args)
+			require.NoError(t, err)
+			var projects []struct {
+				ID int64 `json:"id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out.String()), &projects))
+			require.Len(t, projects, 2)
+			assert.Equal(t, int64(2), projects[0].ID)
+			assert.Equal(t, int64(3), projects[1].ID)
+		})
+	}
+}
+
+func TestProjectListPaginateTextOutput(t *testing.T) {
+	t.Parallel()
+
+	client := gitlabtesting.NewTestClient(t)
+	projects := client.MockProjects.EXPECT()
+	firstPage := []*gitlab.Project{{PathWithNamespace: "demo/first"}}
+	lastPage := []*gitlab.Project{{PathWithNamespace: "demo/second"}}
+	gomock.InOrder(
+		projects.ListProjects(gomock.Any(), gomock.Nil(), gomock.Any()).Return(firstPage, &gitlab.Response{NextPage: 2}, nil),
+		projects.ListProjects(gomock.Any(), gomock.Not(gomock.Nil()), gomock.Any()).Return(lastPage, &gitlab.Response{}, nil),
+	)
+	exec := cmdtest.SetupCmdForTest(
+		t,
+		NewCmdList,
+		false,
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", glinstance.DefaultHostname, api.WithGitLabClient(client.Client))),
+	)
+
+	out, err := exec("--all --paginate --per-page 1")
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "Showing 2 projects.\n")
+	assert.Contains(t, out.String(), "demo/first")
+	assert.Contains(t, out.String(), "demo/second")
+}
+
+func TestProjectListPaginateLaterPageError(t *testing.T) {
+	client := gitlabtesting.NewTestClient(t)
+	projects := client.MockProjects.EXPECT()
+	apiErr := errors.New("could not fetch next page")
+	gomock.InOrder(
+		projects.ListProjects(gomock.Any(), gomock.Nil(), gomock.Any()).Return([]*gitlab.Project{{ID: 1}}, &gitlab.Response{NextPage: 2}, nil),
+		projects.ListProjects(gomock.Any(), gomock.Not(gomock.Nil()), gomock.Any()).Return(nil, nil, apiErr),
+	)
+	exec := cmdtest.SetupCmdForTest(
+		t,
+		NewCmdList,
+		false,
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", glinstance.DefaultHostname, api.WithGitLabClient(client.Client))),
+	)
+
+	out, err := exec("--paginate --output json")
+	require.ErrorIs(t, err, apiErr)
+	assert.Empty(t, out.String())
 }
