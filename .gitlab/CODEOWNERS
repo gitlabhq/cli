@@ -5,6 +5,12 @@
 # a later pattern replaces the owners of an earlier one rather than adding to
 # them.
 #
+# @gitlab-bot approves what the MR Risk Labeler rates low, and a Maintainer's
+# medium. It owns only the code, test and docs paths; governance, agent, CI,
+# release and dependency files need a maintainer.
+# Rules: https://gitlab.com/components/agents-and-flows/gitlab-merge-request/-/tree/main/instructions/34675721
+# Approvals: https://gitlab.com/gitlab-org/quality/triage-ops/-/blob/master/config/mr_approval_flow.yml
+#
 # Documentation is owned jointly so technical writing can approve a docs-only
 # change without a maintainer.
 #
@@ -13,12 +19,12 @@
 # The CLI maintainers are co-owners only so they can unblock a release.
 
 * @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers
-/cmd/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers
-/internal/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers
-/test/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers
-/README.md @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam
+/cmd/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot
+/internal/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot
+/test/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-bot
+/README.md @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam @gitlab-bot
 /CONTRIBUTING.md @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam
-/docs/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam
+/docs/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gl-docsteam @gitlab-bot
 .markdownlint-cli2.yaml @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/technical-writing/tw-docops @gitlab-org/tw-leadership
 /docs/.vale/ @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/technical-writing/tw-docops @gitlab-org/tw-leadership
 /docs/.rumdl/rumdl.toml @gitlab-com/ai-engineering/ai-coding/teams/gitlab-cli-maintainers @gitlab-org/technical-writing/tw-docops @gitlab-org/tw-leadership
