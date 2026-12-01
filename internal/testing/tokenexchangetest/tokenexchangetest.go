@@ -5,11 +5,15 @@ package tokenexchangetest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
@@ -124,4 +128,114 @@ func MakeJWTWithJob(t *testing.T, claims jwt.RegisteredClaims) string {
 	return MakeJWTWithGitLabClaim(t, claims, map[string]any{
 		"job": map[string]any{"id": "1", "project_id": "2", "pipeline_id": "3", "commit_sha": "abc"},
 	})
+}
+
+// ClearJobEnv blanks every variable the CI/CD ID token flow reads, so a job
+// running the tests can't turn a test into one that presents its own token.
+func ClearJobEnv(t *testing.T) {
+	t.Helper()
+
+	for _, name := range []string{
+		"ARTIFACT_CENTRAL_ID_TOKEN",
+		"ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION",
+		"ARTIFACT_CENTRAL_TOKEN",
+		"CI_SERVER_URL",
+		"CI_SERVER_TLS_CA_FILE",
+		"CI_JOB_TOKEN",
+		"CI_JOB_TIMEOUT",
+		"CI_JOB_ID",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+// RecordedRequest is a request a JobServer received.
+type RecordedRequest struct {
+	Header http.Header
+	Body   WireRequest
+}
+
+// JobServer is a token_exchange endpoint that answers by credential: the ID
+// token in Authorization, the fallback in Job-Token, and any other credential
+// as the command's own.
+type JobServer struct {
+	// Server is the endpoint, and Host its host and port.
+	Server *httptest.Server
+	Host   string
+	// IDJWT is the token issued for the ID token, and carries a gitlab.job
+	// claim. PlainJWT is issued for any other credential.
+	IDJWT    string
+	PlainJWT string
+
+	mu          sync.Mutex
+	requests    []RecordedRequest
+	jobRedirect string
+}
+
+// RedirectJobToken makes the server answer a CI_JOB_TOKEN exchange with a 307
+// to location instead of its status.
+func (s *JobServer) RedirectJobToken(location string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobRedirect = location
+}
+
+// Recorded returns the requests the server has received so far.
+func (s *JobServer) Recorded() []RecordedRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
+}
+
+// NewJobServer clears the job environment, starts a JobServer that answers an
+// ID token with idStatus and a CI_JOB_TOKEN with jobStatus, and points
+// CI_SERVER_URL at it.
+func NewJobServer(t *testing.T, idStatus, jobStatus int) *JobServer {
+	t.Helper()
+
+	ClearJobEnv(t)
+	claims := jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour).Truncate(time.Second)),
+	}
+	s := &JobServer{
+		IDJWT:    MakeJWTWithJob(t, claims),
+		PlainJWT: MakeJWT(t, claims),
+	}
+
+	srv, _ := NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body WireRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.mu.Lock()
+		s.requests = append(s.requests, RecordedRequest{Header: r.Header.Clone(), Body: body})
+		redirect := s.jobRedirect
+		s.mu.Unlock()
+
+		if redirect != "" && r.Header.Get("Job-Token") != "" {
+			http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
+			return
+		}
+
+		status, token := http.StatusCreated, s.PlainJWT
+		switch {
+		case r.Header.Get("Authorization") != "":
+			status, token = idStatus, s.IDJWT
+		case r.Header.Get("Job-Token") != "":
+			status = jobStatus
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(status)
+		if status == http.StatusCreated {
+			_, _ = w.Write([]byte(`{"token":"` + token + `"}`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"message":"%d %s"}`, status, http.StatusText(status))
+	})
+	s.Server = srv
+	s.Host = strings.TrimPrefix(srv.URL, "http://")
+	t.Setenv("CI_SERVER_URL", srv.URL)
+	return s
 }

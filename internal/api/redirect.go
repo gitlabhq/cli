@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"gitlab.com/gitlab-org/cli/internal/config"
 )
@@ -34,6 +35,24 @@ func refuseMethodChangingRedirect(req *http.Request, via []*http.Request) error 
 		return fmt.Errorf("%w; the server redirects http to https, %s", err, apiProtocolHint(original.URL.Host))
 	}
 	return err
+}
+
+var errCrossHostRedirect = errors.New("the target is another host")
+
+// refuseCrossHostRedirect applies next to a redirect that stays on the host of
+// the original request and refuses any other.
+//
+// net/http strips only Authorization, Cookie and WWW-Authenticate when a
+// redirect crosses to another domain, so a credential in any other header,
+// such as Job-Token, would reach the new host on a 307 or 308.
+func refuseCrossHostRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return fmt.Errorf("refusing to follow the %d redirect from %s to %s: %w",
+				req.Response.StatusCode, via[len(via)-1].URL.Redacted(), req.URL.Redacted(), errCrossHostRedirect)
+		}
+		return next(req, via)
+	}
 }
 
 // httpsPort is the port a request to u reaches over https. Setting api_protocol
