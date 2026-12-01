@@ -27,7 +27,7 @@ This command verifies only attestations signed with Sigstore (`SIGSTORE`). It do
 For more information about attestations, see:
 
 - [Attestations API](https://docs.gitlab.com/api/attestations/)
-- [SLSA provenance specification](https://docs.gitlab.com/ci/pipeline_security/slsa/provenance_v1/)
+- [SLSA provenance specification](https://docs.gitlab.com/ci/pipeline_security/slsa/level_3/provenance_v1/)
 - [SLSA software attestations](https://slsa.dev/spec/v1.2/attestation-model)
 
 This feature is an experiment and is not ready for production use.
