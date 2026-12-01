@@ -22,6 +22,8 @@ Package names are normalized as described in PEP 503, so `Flask_Login` and `flas
 
 All arguments are forwarded to `pip` verbatim, except `--proxy`, whose value glab uses as its outbound proxy.
 
+To run pip as `pip3`, `python -m pip`, or `python3 -m pip`, use that name instead of `pip`, for example `glab dependency-firewall python3 -m pip install requests`. The `python` and `python3` names run only `-m pip`.
+
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
 For more information, see
@@ -29,6 +31,14 @@ For more information, see
 
 ```plaintext
 glab dependency-firewall pip <pip args> [flags]
+```
+
+## Aliases
+
+```plaintext
+pip3
+python
+python3
 ```
 
 ## Examples
@@ -39,6 +49,9 @@ glab dependency-firewall pip install requests
 
 # Install from a requirements file through the Dependency Firewall
 glab dependency-firewall pip install -r requirements.txt
+
+# Run pip as a Python module through the Dependency Firewall
+glab dependency-firewall python3 -m pip install -r requirements.txt
 
 ```
 

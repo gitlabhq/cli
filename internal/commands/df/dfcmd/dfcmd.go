@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -34,6 +35,15 @@ type ProxySpec struct {
 	// Environment replaces the help for the outbound proxy variables, for a
 	// manager that doesn't reach registries through the firewall proxy.
 	Environment string
+	// Entrypoints are other names for the command that run a different
+	// binary, such as pip3 for pip. They are listed as aliases.
+	Entrypoints []Entrypoint
+}
+
+// Entrypoint is another name for a wrapper command and the manager it runs.
+type Entrypoint struct {
+	Name    string
+	Manager func() pm.PackageManager
 }
 
 var proxyEnvironmentHelp = heredoc.Doc(`
@@ -84,7 +94,7 @@ type options struct {
 	baseRepo     func() (host, projectID string, err error)
 	gitlabClient func() (*gitlab.Client, error)
 	config       func() config.Config
-	manager      func() pm.PackageManager
+	manager      pm.PackageManager
 	name         string
 
 	args    []string
@@ -105,13 +115,17 @@ func NewProxyCmd(f cmdutils.Factory, spec ProxySpec) *cobra.Command {
 		},
 		gitlabClient: f.GitLabClient,
 		config:       f.Config,
-		manager:      spec.Manager,
 		name:         firstWord(spec.Use),
+	}
+
+	aliases := slices.Clone(spec.Aliases)
+	for _, e := range spec.Entrypoints {
+		aliases = append(aliases, e.Name)
 	}
 
 	return &cobra.Command{
 		Use:     spec.Use,
-		Aliases: spec.Aliases,
+		Aliases: aliases,
 		Short:   spec.Short + " (BETA)",
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
@@ -121,13 +135,30 @@ func NewProxyCmd(f cmdutils.Factory, spec ProxySpec) *cobra.Command {
 		Long:               spec.Long + text.BetaString,
 		Example:            spec.Example,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			opts.args = args
-			if err := opts.complete(); err != nil {
+			if err := opts.complete(spec, cmd.CalledAs(), args); err != nil {
 				return err
 			}
 			return opts.run(cmd.Context())
 		},
 	}
+}
+
+// entrypointManager returns the manager for the name the command was called
+// as, and the args without the command prefix that name requires, such as
+// "-m pip" after python.
+func entrypointManager(spec ProxySpec, calledAs string, args []string) (pm.PackageManager, []string, error) {
+	newManager := spec.Manager
+	for _, e := range spec.Entrypoints {
+		if e.Name == calledAs {
+			newManager = e.Manager
+		}
+	}
+	manager := newManager()
+	prefix := pm.CommandPrefix(manager)
+	if len(args) < len(prefix) || !slices.Equal(args[:len(prefix)], prefix) {
+		return nil, nil, fmt.Errorf("glab dependency-firewall %s supports only %q", calledAs, strings.Join(append([]string{calledAs}, prefix...), " "))
+	}
+	return manager, args[len(prefix):], nil
 }
 
 // firstWord returns the command name from a cobra Use string, e.g.
@@ -137,7 +168,13 @@ func firstWord(use string) string {
 	return name
 }
 
-func (o *options) complete() error {
+func (o *options) complete(spec ProxySpec, calledAs string, args []string) error {
+	manager, args, err := entrypointManager(spec, calledAs, args)
+	if err != nil {
+		return err
+	}
+	o.manager = manager
+	o.args = args
 	wd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -170,7 +207,7 @@ func (o *options) run(ctx context.Context) error {
 		return cmdutils.WrapError(err, "failed to read client_key from the glab configuration.")
 	}
 
-	if err := pm.Run(ctx, o.manager(), pm.RunOptions{
+	if err := pm.Run(ctx, o.manager, pm.RunOptions{
 		IO:             o.io,
 		Executor:       o.executor,
 		BaseDir:        o.baseDir,

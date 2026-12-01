@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -291,6 +292,17 @@ type Executor interface {
 	ExecWithIO(ctx context.Context, name string, args []string, env []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
+type commandPrefixer interface{ commandPrefix() []string }
+
+// CommandPrefix returns the arguments Run puts before the caller's, such as
+// "-m pip" for "python -m pip", or nil.
+func CommandPrefix(m PackageManager) []string {
+	if p, ok := m.(commandPrefixer); ok {
+		return p.commandPrefix()
+	}
+	return nil
+}
+
 // interruptExitCode is 130 (the SIGINT convention) reported for any interrupt.
 // Run detects interruption from context cancellation and cannot recover the
 // specific signal (the received value is discarded), so it does not compute
@@ -496,7 +508,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	// environment, regardless of how the child runtime parses envp.
 	env = dedupEnv(env)
 
-	execErr := opts.Executor.ExecWithIO(ctx, binPath, args, env, opts.IO.In, opts.IO.StdOut, opts.IO.StdErr)
+	execErr := opts.Executor.ExecWithIO(ctx, binPath, append(slices.Clone(CommandPrefix(manager)), args...), env, opts.IO.In, opts.IO.StdOut, opts.IO.StdErr)
 
 	p.Stop() //nolint:contextcheck // proxy shutdown manages its own context internally
 	stopSetup()

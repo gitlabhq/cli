@@ -92,3 +92,17 @@ func TestBareCommandShowsHelpWithoutError(t *testing.T) {
 
 	require.NoError(t, root.Execute())
 }
+
+func TestOtherNamesResolveToTheirCommand(t *testing.T) {
+	for name, want := range map[string]string{"pip3": "pip", "python": "pip", "python3": "pip", "bundler": "bundle"} {
+		t.Run(name, func(t *testing.T) {
+			ios, _, _, _ := cmdtest.TestIOStreams()
+			cmd := NewCmd(cmdtest.NewTestFactory(ios))
+
+			found, _, err := cmd.Find([]string{name, "install"})
+
+			require.NoError(t, err)
+			assert.Equal(t, want, found.Name())
+		})
+	}
+}
