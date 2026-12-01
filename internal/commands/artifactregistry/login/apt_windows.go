@@ -7,3 +7,9 @@ package login
 func dirWritable(string) error {
 	return nil
 }
+
+// rootOnlyWritable is never reached on Windows, for the reason dirWritable
+// gives.
+func rootOnlyWritable(string, bool) (string, error) {
+	return "", nil
+}

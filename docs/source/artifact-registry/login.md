@@ -77,12 +77,29 @@ Use the flag for your package manager:
   `sudo glab auth login` first, or pass
   `sudo --preserve-env=GITLAB_TOKEN`. `--registry` is the
   https URL of the Debian repository,
-  which ends in `/{namespace}/debian/{repository}`. The command
-  prints the `.sources` entry to add. You choose its suite and
+  which ends in `/{namespace}/debian/{repository}`. On a
+  terminal, the command prints the `.sources` entry to add. You choose its suite and
   component. The files are named after the repository only, so one
   machine can use one repository of each name: logging in to a second
   repository with the same name, in another namespace or on another
-  host, replaces the first one's files.
+  host, replaces the first one's files. It also prints
+  a systemd service and timer that re-run the command every third of
+  `--duration` and after a resume from suspend, and retry a
+  failed run after 30 seconds. The retry needs systemd 244 or later.
+  The timer cannot see
+  this login's `GITLAB_TOKEN` or a token in the keyring. It
+  reads a token from glab's configuration file, which
+  `sudo glab auth login --insecure-storage` writes, or from an
+  `EnvironmentFile=`. The printed text says which one this
+  login needs. The service sets
+  `GLAB_CONFIG_DIR` and `GITLAB_HOST` to what this login
+  used, because a system service starts from `/` with no
+  `HOME` and none of your environment.
+  `glab` does not install them. On a machine without
+  systemd, a cron line does the same, for example
+  `0 * * * * root /usr/bin/glab artifact-registry login --apt --registry <url> --duration 2h`
+  in `/etc/cron.d/glab-apt`. A CI job that logs in once needs
+  neither.
 
 Token lifetime:
 
@@ -92,7 +109,8 @@ Token lifetime:
   `--duration` does not apply. Nothing refreshes it: run the
   command again before it expires.
 - Every other flag writes one token, and nothing refreshes it. Run
-  the command again before `--duration` elapses. The default
+  the command again before `--duration` elapses, or, for
+  `--apt`, install the systemd timer it prints. The default
   is 15 minutes and the maximum is 12 hours.
 
 Credential resolution:

@@ -26,17 +26,29 @@ const aptRegistry = "https://ar.example.com/acme/debian/apt-internal"
 // aptExec wires the command to a token exchange that returns wantToken, with a
 // temporary directory standing in for / and goos for runtime.GOOS. The
 // directory holds an empty etc/apt, as a host with apt installed does.
-func aptExec(t *testing.T, wantToken, goos string) (cmdtest.CmdExecFunc, string, func() int32) {
+func aptExec(t *testing.T, wantToken, goos string, opts ...cmdtest.FactoryOption) (cmdtest.CmdExecFunc, string, func() int32) {
 	t.Helper()
 
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc", "apt"), 0o755))
 	srv, count := tokenServer(t, wantToken, &wireRequest{})
 	exec := tokenexchangetest.NewTestExec(t, srv, func(f cmdutils.Factory) *cobra.Command {
-		return newCmd(f, defaultDNFHost(goos), root, goos)
-	})
+		return newCmd(f, goos, defaultDNFHost(), aptHost{aptRoot: root, executable: func() (string, error) { return "/usr/bin/glab", nil }, rootOnlyWritable: rootOwned})
+	}, append([]cmdtest.FactoryOption{aptTerminal(t)}, opts...)...)
 	return exec, root, count.Load
 }
+
+// aptTerminal makes the login print its setup text. It clears INVOCATION_ID
+// because a CI runner that systemd started passes it on to the tests.
+func aptTerminal(t *testing.T) cmdtest.FactoryOption {
+	t.Helper()
+	t.Setenv("INVOCATION_ID", "")
+	return func(f *cmdtest.Factory) { f.IOStub.IsaTTY = true }
+}
+
+// rootOwned stands in for rootOnlyWritable, because the test's temporary
+// directories belong to whoever runs the tests.
+func rootOwned(string, bool) (string, error) { return "", nil }
 
 func aptToken(t *testing.T) string {
 	t.Helper()
@@ -262,7 +274,7 @@ func TestLogin_Apt_ChecksWriteAccessToTheDirectoryItWrites(t *testing.T) {
 				registry: aptRegistry,
 				writer:   writerForFlag("apt"),
 				goos:     "linux",
-				aptRoot:  root,
+				aptHost:  aptHost{aptRoot: root},
 				duration: 15 * time.Minute,
 				aptWritable: func(dir string) error {
 					checked = dir
@@ -287,4 +299,12 @@ func TestAptWriteError(t *testing.T) {
 
 	other := fmt.Errorf("creating x: %w", fs.ErrExist)
 	assert.Same(t, other, aptWriteError(other))
+}
+
+func TestDefaultAptHost_SetsEveryHook(t *testing.T) {
+	host := defaultAptHost()
+
+	assert.Equal(t, "/", host.aptRoot)
+	assert.NotNil(t, host.executable, "printAptUnits calls it without a nil check")
+	assert.NotNil(t, host.rootOnlyWritable, "warnAptUntrusted calls it without a nil check")
 }

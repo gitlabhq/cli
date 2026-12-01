@@ -197,6 +197,9 @@ type options struct {
 	credHelperApiClient func(repoHost string) (*api.Client, error)
 	cfg                 config.Config
 	defaultHostname     string
+	// resolvedHostname is the host run exchanged the token with: --hostname,
+	// or defaultHostname when it is unset.
+	resolvedHostname string
 	// supportedOS reports whether this platform can run the Docker credential
 	// helper shim. A field rather than a direct call so a test can exercise the
 	// unsupported path on a supported platform.
@@ -227,11 +230,11 @@ type options struct {
 	// once validate has parsed --registry.
 	dnfTarget dnfRepo
 
-	// aptRoot is the directory --apt writes etc/apt under: / outside tests.
-	aptRoot string
-	// goos is runtime.GOOS outside tests, so a test can reach the Linux-only
-	// --apt path on any platform.
+	// goos is runtime.GOOS outside tests. --apt and --dnf share it, so a test
+	// that moves one to Linux moves the other too.
 	goos string
+
+	aptHost
 	// aptWritable is dirWritable outside tests, so a test running as root can
 	// still reach the --apt permission check.
 	aptWritable func(dir string) error
@@ -239,15 +242,28 @@ type options struct {
 	apt *aptRepository
 }
 
-// NewCmd returns the `glab artifact-registry login` command.
-func NewCmd(f cmdutils.Factory) *cobra.Command {
-	return newCmd(f, defaultDNFHost(runtime.GOOS), "/", runtime.GOOS)
+// aptHost is what --apt reads from the machine it runs on, so a test can
+// reach the Linux-only path on any platform without writing to /etc.
+type aptHost struct {
+	// aptRoot is the directory --apt writes etc/apt under.
+	aptRoot          string
+	executable       func() (string, error)
+	rootOnlyWritable func(path string, parent bool) (string, error)
 }
 
-func newCmd(f cmdutils.Factory, host dnfHost, aptRoot, goos string) *cobra.Command {
+// NewCmd returns the `glab artifact-registry login` command.
+func NewCmd(f cmdutils.Factory) *cobra.Command {
+	return newCmd(f, runtime.GOOS, defaultDNFHost(), defaultAptHost())
+}
+
+func defaultAptHost() aptHost {
+	return aptHost{aptRoot: "/", executable: glabExecutable, rootOnlyWritable: rootOnlyWritable}
+}
+
+func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Command {
 	opts := &options{
-		aptRoot:     aptRoot,
 		goos:        goos,
+		aptHost:     apt,
 		aptWritable: dirWritable,
 		io:          f.IO(),
 		apiClient:   f.ApiClient,
@@ -265,7 +281,7 @@ func newCmd(f cmdutils.Factory, host dnfHost, aptRoot, goos string) *cobra.Comma
 		cfg:             f.Config(),
 		defaultHostname: f.DefaultHostname(),
 		supportedOS:     dockercredhelper.Supported,
-		dnfTarget:       dnfRepo{host: host},
+		dnfTarget:       dnfRepo{host: dnf},
 	}
 
 	toolFlags := make([]bool, len(writers))
@@ -336,12 +352,29 @@ func newCmd(f cmdutils.Factory, host dnfHost, aptRoot, goos string) *cobra.Comma
 			  %[1]ssudo glab auth login%[1]s first, or pass
 			  %[1]ssudo --preserve-env=GITLAB_TOKEN%[1]s. %[1]s--registry%[1]s is the
 			  https URL of the Debian repository,
-			  which ends in %[1]s/{namespace}/debian/{repository}%[1]s. The command
-			  prints the %[1]s.sources%[1]s entry to add. You choose its suite and
+			  which ends in %[1]s/{namespace}/debian/{repository}%[1]s. On a
+			  terminal, the command prints the %[1]s.sources%[1]s entry to add. You choose its suite and
 			  component. The files are named after the repository only, so one
 			  machine can use one repository of each name: logging in to a second
 			  repository with the same name, in another namespace or on another
-			  host, replaces the first one's files.
+			  host, replaces the first one's files. It also prints
+			  a systemd service and timer that re-run the command every third of
+			  %[1]s--duration%[1]s and after a resume from suspend, and retry a
+			  failed run after 30 seconds. The retry needs systemd 244 or later.
+			  The timer cannot see
+			  this login's %[1]sGITLAB_TOKEN%[1]s or a token in the keyring. It
+			  reads a token from glab's configuration file, which
+			  %[1]ssudo glab auth login --insecure-storage%[1]s writes, or from an
+			  %[1]sEnvironmentFile=%[1]s. The printed text says which one this
+			  login needs. The service sets
+			  %[1]sGLAB_CONFIG_DIR%[1]s and %[1]sGITLAB_HOST%[1]s to what this login
+			  used, because a system service starts from %[1]s/%[1]s with no
+			  %[1]sHOME%[1]s and none of your environment.
+			  %[1]sglab%[1]s does not install them. On a machine without
+			  systemd, a cron line does the same, for example
+			  %[1]s0 * * * * root /usr/bin/glab artifact-registry login --apt --registry <url> --duration 2h%[1]s
+			  in %[1]s/etc/cron.d/glab-apt%[1]s. A CI job that logs in once needs
+			  neither.
 
 			Token lifetime:
 
@@ -351,7 +384,8 @@ func newCmd(f cmdutils.Factory, host dnfHost, aptRoot, goos string) *cobra.Comma
 			  %[1]s--duration%[1]s does not apply. Nothing refreshes it: run the
 			  command again before it expires.
 			- Every other flag writes one token, and nothing refreshes it. Run
-			  the command again before %[1]s--duration%[1]s elapses. The default
+			  the command again before %[1]s--duration%[1]s elapses, or, for
+			  %[1]s--apt%[1]s, install the systemd timer it prints. The default
 			  is 15 minutes and the maximum is 12 hours.
 
 			Credential resolution:
@@ -548,7 +582,7 @@ func (o *options) validate() error {
 		o.dnfTarget.repo = repo
 		// After the flag rules and before any exchange, for the reason the
 		// --docker checks below give.
-		return o.dnfTarget.preflight()
+		return o.dnfTarget.preflight(o.goos)
 	}
 
 	if o.docker {
@@ -658,6 +692,7 @@ func (o *options) run(ctx context.Context) error {
 	if hostname == "" {
 		hostname = o.defaultHostname
 	}
+	o.resolvedHostname = hostname
 
 	if o.docker {
 		// Warned before the exchange, so the user still learns the flag did
