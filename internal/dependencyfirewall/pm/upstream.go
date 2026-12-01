@@ -341,7 +341,7 @@ func (pyPIManager) proxyConfigFiles() []string {
 }
 
 func (m pyPIManager) proxyHelpNote() string {
-	if m.binary != "pip" {
+	if !m.pip {
 		return ""
 	}
 	return "glab reads pip's --proxy option ahead of all of these."
@@ -353,8 +353,9 @@ func (m pyPIManager) proxyHelpNote() string {
 // --proxy clears the other two and leaves pip on HTTPS_PROXY. pip 26.3 reads
 // an empty --proxy as a direct connection instead; glab keeps HTTPS_PROXY.
 func (m pyPIManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
-	command := ""
-	if m.binary == "pip" {
+	command, venvBinary := "", ""
+	if m.pip {
+		venvBinary = m.binary
 		if value, _, ok := pipProxyArg(args); ok {
 			if value == "" {
 				dbg.Debugf("dependency firewall: pip's --proxy is empty, so glab keeps its default outbound proxy")
@@ -364,7 +365,7 @@ func (m pyPIManager) resolveUpstreamProxy(environ []string, dir string, args []s
 		}
 		command = pipCommand(args)
 	}
-	return pipUpstreamProxy(environ, dir, m.binary, command, m.binary == "pip" && pipIsolated(args))
+	return pipUpstreamProxy(environ, dir, venvBinary, command, m.pip && pipIsolated(args))
 }
 
 func (cargoManager) proxyVariables() []string { return []string{"CARGO_HTTP_PROXY"} }

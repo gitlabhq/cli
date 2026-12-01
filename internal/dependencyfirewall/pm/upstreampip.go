@@ -195,9 +195,9 @@ func pipConfigFiles(environ []string, dir, binary string, isolated bool) []strin
 // pipVirtualenv returns the virtualenv holding the binary found on PATH,
 // which is pip's sys.prefix and so where its site config file lives. pip
 // outside a virtualenv has a site file under the Python installation, which
-// is not read here.
+// is not read here. An empty binary (pipenv) reads no site file.
 func pipVirtualenv(environ []string, binary string) (string, bool) {
-	if binary != "pip" {
+	if binary == "" {
 		return "", false
 	}
 	path, ok := lookPathIn(environ, binary)

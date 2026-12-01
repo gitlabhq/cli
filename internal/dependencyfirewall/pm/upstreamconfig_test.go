@@ -748,6 +748,12 @@ func TestPipUpstreamProxyFromConfigFiles(t *testing.T) {
 			want:   upstreamProxy{Source: "PIP_PROXY", URL: "http://env:3"},
 			wantOK: true,
 		},
+		{
+			name:  "pipenv doesn't read the site file of the virtualenv holding pipenv",
+			files: map[string]string{"venv/bin/pipenv": "", "venv/pyvenv.cfg": "home = /usr/bin\n", "venv/pip.conf": "[global]\nproxy = http://site:5\n"},
+			env:   []string{"PATH=$ROOT/venv/bin"},
+			args:  install,
+		},
 	})
 }
 

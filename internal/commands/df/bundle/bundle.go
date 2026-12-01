@@ -13,6 +13,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	return dfcmd.NewProxyCmd(f, dfcmd.ProxySpec{
 		Manager: pm.Bundle,
 		Use:     "bundle <bundle args>",
+		Aliases: []string{"bundler"},
 		Short:   "Run Bundler through the GitLab Dependency Firewall.",
 		Long: heredoc.Docf(`
 			Run the Bundler binary (%[1]sbundle%[1]s) through the GitLab Dependency Firewall. The command checks each package download and upload against the policy for the current project, refuses blocked packages, and summarizes the results after the run.

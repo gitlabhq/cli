@@ -31,6 +31,12 @@ For more information, see
 glab dependency-firewall bundle <bundle args> [flags]
 ```
 
+## Aliases
+
+```plaintext
+bundler
+```
+
 ## Examples
 
 ```console

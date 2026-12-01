@@ -1168,7 +1168,7 @@ func TestRunSetsTheArgsTheBinaryRunsWith(t *testing.T) {
 	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
 	ios, _, _, _ := cmdtest.TestIOStreams()
-	m := &argsSettingPip{pyPIManager: pyPIManager{name: "pip", binary: "pip"}}
+	m := &argsSettingPip{pyPIManager: pyPIManager{name: "pip", binary: "pip", pip: true}}
 
 	err := Run(t.Context(), m, RunOptions{
 		IO:        ios,
