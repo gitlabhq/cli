@@ -34,14 +34,14 @@ func TestUpdate_missingNameAndAllErrors(t *testing.T) {
 	t.Parallel()
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
 	_, err := exec("")
-	require.Error(t, err)
+	require.EqualError(t, err, "pass a skill name or use --all")
 }
 
 func TestUpdate_nameAndAllConflictErrors(t *testing.T) {
 	t.Parallel()
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
 	_, err := exec("glab --all")
-	require.Error(t, err)
+	require.EqualError(t, err, "cannot combine a skill name with --all")
 }
 
 func TestUpdate_unknownNameErrors(t *testing.T) {
@@ -51,7 +51,7 @@ func TestUpdate_unknownNameErrors(t *testing.T) {
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
 	_, err := exec("not-a-real-skill")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not installed")
+	assert.EqualError(t, err, `skill "not-a-real-skill" is not installed in any known location. Run 'glab skills install not-a-real-skill' first`)
 }
 
 func TestUpdate_overwritesDivergedFiles(t *testing.T) {
