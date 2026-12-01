@@ -225,10 +225,16 @@ func (r *ResolvedRemotes) HeadRepo(ctx context.Context, ios *iostreams.IOStreams
 		if fn == "" {
 			fn, _ = FullNameFromURL(r.HTTPURLToRepo)
 		}
-		if _, ok := repoMap[fn]; !ok {
-			repoMap[fn] = r
-			repoNames = append(repoNames, fn)
+		key := strings.ToLower(fn)
+		if _, ok := repoMap[key]; ok {
+			return
 		}
+		repoMap[key] = r
+		// An archived project is read-only, so it cannot take the push.
+		if r.Archived {
+			return
+		}
+		repoNames = append(repoNames, fn)
 	}
 
 	for i := range r.network {
@@ -239,13 +245,29 @@ func (r *ResolvedRemotes) HeadRepo(ctx context.Context, ios *iostreams.IOStreams
 		add(&r.network[i])
 	}
 
+	if len(repoNames) == 0 {
+		return nil, errors.New("no non-archived GitLab Projects found from remotes")
+	}
+	if len(r.remotes) > 0 {
+		hasPushRemote := false
+		for _, remote := range r.remotes {
+			project, ok := repoMap[strings.ToLower(remote.FullName())]
+			if !ok || !project.Archived {
+				hasPushRemote = true
+				break
+			}
+		}
+		if !hasPushRemote {
+			return nil, errors.New("all local GitLab remotes are archived; specify a push target with --head")
+		}
+	}
 	headName := repoNames[0]
 	if len(repoNames) > 1 {
 		if !ios.PromptEnabled() {
 			// We cannot prompt so get the first repo that is a fork
 			for _, repo := range repoNames {
-				if repoMap[repo].ForkedFromProject != nil {
-					selectedRepoInfo, _ := FromFullName(repoMap[repo].HTTPURLToRepo, r.defaultHostname, r.cfg)
+				if repoMap[strings.ToLower(repo)].ForkedFromProject != nil {
+					selectedRepoInfo, _ := FromFullName(repoMap[strings.ToLower(repo)].HTTPURLToRepo, r.defaultHostname, r.cfg)
 					remote, err := r.RemoteForRepo(selectedRepoInfo)
 					if err != nil {
 						continue
@@ -254,17 +276,18 @@ func (r *ResolvedRemotes) HeadRepo(ctx context.Context, ios *iostreams.IOStreams
 				}
 			}
 			// No fork with a local remote
-			return r.remotes[0], nil
-		}
-
-		err := ios.Select(ctx, &headName, resolverHeadRepoQuestion, repoNames)
-		if err != nil {
+			for _, remote := range r.remotes {
+				if project, ok := repoMap[strings.ToLower(remote.FullName())]; !ok || !project.Archived {
+					return remote, nil
+				}
+			}
+		} else if err := ios.Select(ctx, &headName, resolverHeadRepoQuestion, repoNames); err != nil {
 			return nil, err
 		}
 	}
 
 	// determine corresponding git remote
-	selectedRepo := repoMap[headName]
+	selectedRepo := repoMap[strings.ToLower(headName)]
 	selectedRepoInfo, _ := FromFullName(selectedRepo.HTTPURLToRepo, r.defaultHostname, r.cfg)
 	resolution := "head"
 	remote, _ := r.RemoteForRepo(selectedRepoInfo)
