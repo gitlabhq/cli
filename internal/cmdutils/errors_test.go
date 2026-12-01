@@ -70,6 +70,75 @@ func TestNewGitLabErrorHandler_JSONOutput_ExitErrorOmitsLogDetail(t *testing.T) 
 	NewGitLabErrorHandler(ios)(fangOut, fang.Styles{}, WrapError(errors.New("403 Forbidden"), "cannot read variable"))
 
 	assert.Equal(t, "403 Forbidden", jsonErrorOf(t, stdout))
+	assert.Contains(t, fangOut.String(), "cannot read variable.\n403 Forbidden.", "stderr still shows the details")
+}
+
+func TestNewGitLabErrorHandler_TextOutput_ExitErrorShowsDetails(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		want    string
+		notWant string
+	}{
+		{
+			name: "details go on their own line above the cause",
+			err:  WrapError(errors.New("403 Forbidden"), "failed to read variable."),
+			want: "failed to read variable.\n403 Forbidden.",
+		},
+		{
+			name: "details without final punctuation get a period",
+			err:  WrapError(errors.New("not installed"), "skill \"x\" is not installed. Run 'glab skills install x' first"),
+			want: "skill \"x\" is not installed. Run 'glab skills install x' first.\nnot installed.",
+		},
+		{
+			name: "details ending in an exclamation mark are kept",
+			err:  WrapError(errors.New("401 Unauthorized"), "Could not sign in!"),
+			want: "Could not sign in!\n401 Unauthorized.",
+		},
+		{
+			name:    "empty details leave the cause alone",
+			err:     WrapErrorWithCode(errors.New("403 Forbidden"), 1, ""),
+			want:    "403 Forbidden.",
+			notWant: ".\n403 Forbidden",
+		},
+		{
+			name:    "details equal to the cause are not repeated",
+			err:     WrapError(errors.New("could not prompt"), "could not prompt"),
+			want:    "could not prompt.",
+			notWant: "could not prompt.\ncould not prompt",
+		},
+		{
+			name:    "cancelled prompt drops the details",
+			err:     WrapError(iostreams.ErrUserCancelled, "could not prompt"),
+			want:    "user cancelled.",
+			notWant: "could not prompt",
+		},
+		{
+			name:    "details equal to a cause with a final period are not repeated",
+			err:     WrapError(errors.New("boom."), "boom"),
+			want:    "boom.",
+			notWant: "boom.\nboom",
+		},
+		{
+			name: "wrapped exit error",
+			err:  fmt.Errorf("listing: %w", WrapError(errors.New("boom"), "failed to list")),
+			want: "failed to list.\nlisting: boom.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ios, stdout, fangOut := errorHandlerHarness(t)
+
+			NewGitLabErrorHandler(ios)(fangOut, fang.Styles{}, tc.err)
+
+			assert.Empty(t, stdout.String())
+			assert.Contains(t, fangOut.String(), tc.want)
+			if tc.notWant != "" {
+				assert.NotContains(t, fangOut.String(), tc.notWant)
+			}
+		})
+	}
 }
 
 func TestNewGitLabErrorHandler_JSONOutput_ContextCanceled(t *testing.T) {

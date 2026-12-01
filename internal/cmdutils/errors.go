@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"charm.land/fang/v2"
 
@@ -59,8 +60,28 @@ func NewGitLabErrorHandler(streams *iostreams.IOStreams) fang.ErrorHandler {
 		styles.ErrorText = styles.ErrorText.UnsetTransform()
 
 		// Delegate the human-readable rendering to Fang's default handler
-		fang.DefaultErrorHandler(w, styles, err)
+		fang.DefaultErrorHandler(w, styles, withDetails(err))
 	}
+}
+
+// withDetails puts the details passed to WrapError on their own line above
+// the cause, because fang would otherwise drop them: ExitError.Error()
+// returns only the cause. A separate line reads correctly whether callers
+// wrote the details as context ("failed to X") or as a full sentence.
+func withDetails(err error) error {
+	exitErr, ok := errors.AsType[*ExitError](err)
+	// A cancelled prompt worked, so details such as "could not prompt" would mislead.
+	if !ok || errors.Is(err, iostreams.ErrUserCancelled) {
+		return err
+	}
+	details := strings.TrimSpace(exitErr.Details)
+	if details == "" || strings.TrimSuffix(details, ".") == strings.TrimSuffix(exitErr.Err.Error(), ".") {
+		return err
+	}
+	if !strings.HasSuffix(details, ".") && !strings.HasSuffix(details, "!") && !strings.HasSuffix(details, "?") {
+		details += "."
+	}
+	return fmt.Errorf("%s\n%w", details, err)
 }
 
 type ExitError struct {

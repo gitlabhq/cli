@@ -160,7 +160,7 @@ func keySelectPrompt(ctx context.Context, opts *options) (int64, error) {
 
 	err = opts.io.Run(ctx, selector)
 	if err != nil {
-		return 0, cmdutils.WrapError(err, "prompting for SSH key to delete.")
+		return 0, cmdutils.WrapError(err, "prompting for SSH key to get.")
 	}
 
 	return selectedID, nil

@@ -78,10 +78,10 @@ func (o *options) complete(_ *cobra.Command, args []string) {
 
 func (o *options) validate() error {
 	if o.requested == "" && !o.all {
-		return cmdutils.WrapError(errors.New("missing argument"), "pass a skill name or use --all.")
+		return &cmdutils.FlagError{Err: errors.New("pass a skill name or use --all")}
 	}
 	if o.requested != "" && o.all {
-		return cmdutils.WrapError(errors.New("flag conflict"), "cannot combine a skill name with --all.")
+		return &cmdutils.FlagError{Err: errors.New("cannot combine a skill name with --all")}
 	}
 	return nil
 }
@@ -96,10 +96,7 @@ func (o *options) run(ctx context.Context) error {
 	if !o.all {
 		targets = filterByName(installedSkills, o.requested)
 		if len(targets) == 0 {
-			return cmdutils.WrapError(
-				fmt.Errorf("not installed"),
-				fmt.Sprintf("skill %q is not installed in any known location. Run 'glab skills install %s' first.", o.requested, o.requested),
-			)
+			return fmt.Errorf("skill %q is not installed in any known location. Run 'glab skills install %s' first", o.requested, o.requested)
 		}
 	}
 
