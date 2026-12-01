@@ -112,8 +112,19 @@ func (o *options) loginApt(result *artifactregistry.ExchangeResult) error {
 
 	o.io.LogInfof("%s Wrote the apt credential for %s to %s. Token expires at %s.\n",
 		o.io.Color().GreenCheck(), o.apt.url, path, result.ExpiresAt.Format(time.RFC3339))
-	o.printAptSources()
+	if o.aptPrintsSetup() {
+		o.printAptSources()
+		o.printAptUnits()
+	}
 	return nil
+}
+
+// aptPrintsSetup reports whether a person is likely reading this login. The
+// printed timer re-runs this command, and systemd sets INVOCATION_ID for every
+// service run, so without this check each refresh writes the setup text to the
+// journal.
+func (o *options) aptPrintsSetup() bool {
+	return o.io.IsaTTY && os.Getenv("INVOCATION_ID") == ""
 }
 
 // aptWriteError names the usual cause of a failed write under /etc: apt's

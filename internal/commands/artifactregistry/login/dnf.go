@@ -26,7 +26,6 @@ const dnfManagedMarker = "# Managed by glab. It rewrites this file."
 // checks first, so that tests can point it at a temporary directory and claim
 // root.
 type dnfHost struct {
-	goos    string
 	geteuid func() int
 	// reposDir must exist already: its absence means dnf is not installed.
 	reposDir string
@@ -34,9 +33,8 @@ type dnfHost struct {
 	keysDir  string
 }
 
-func defaultDNFHost(goos string) dnfHost {
+func defaultDNFHost() dnfHost {
 	return dnfHost{
-		goos:     goos,
 		geteuid:  os.Geteuid,
 		reposDir: "/etc/yum.repos.d",
 		varsDir:  "/etc/dnf/vars",
@@ -86,9 +84,9 @@ enabled=1
 
 // preflight rejects a host this login cannot configure, before a token is
 // minted for it.
-func (d dnfRepo) preflight() error {
-	if d.host.goos != "linux" {
-		return fmt.Errorf("--dnf configures dnf on Linux only (this is %s)", d.host.goos)
+func (d dnfRepo) preflight(goos string) error {
+	if goos != "linux" {
+		return fmt.Errorf("--dnf configures dnf on Linux only (this is %s)", goos)
 	}
 	if d.host.geteuid() != 0 {
 		return errors.New("--dnf writes under /etc, so it must run as root: run it with sudo")

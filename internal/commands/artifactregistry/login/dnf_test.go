@@ -34,7 +34,6 @@ func testDNFHost(t *testing.T) dnfHost {
 
 	root := t.TempDir()
 	host := dnfHost{
-		goos:     "linux",
 		geteuid:  func() int { return 0 },
 		reposDir: filepath.Join(root, "yum.repos.d"),
 		varsDir:  filepath.Join(root, "dnf", "vars"),
@@ -45,6 +44,7 @@ func testDNFHost(t *testing.T) dnfHost {
 }
 
 type dnfTest struct {
+	goos     string
 	host     dnfHost
 	registry *rpmregistrytest.Registry
 	repoURL  string
@@ -75,7 +75,7 @@ func newDNFTest(t *testing.T) *dnfTest {
 	t.Helper()
 	clearAmbientTokens(t)
 
-	d := &dnfTest{host: testDNFHost(t), expiresAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC).Local()}
+	d := &dnfTest{goos: "linux", host: testDNFHost(t), expiresAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC).Local()}
 	d.token = tokenexchangetest.MakeJWT(t, jwt.RegisteredClaims{
 		Issuer:    "https://gitlab.example.com",
 		Subject:   "gid://gitlab/User/1",
@@ -118,12 +118,14 @@ func newDNFTest(t *testing.T) *dnfTest {
 // rebuild returns an exec that sees d.host as it is now, with opts.
 func (d *dnfTest) rebuild(t *testing.T, opts ...cmdtest.FactoryOption) cmdtest.CmdExecFunc {
 	t.Helper()
-	return newDNFExec(t, d.host, append([]cmdtest.FactoryOption{cmdtest.WithConfig(d.cfg)}, opts...)...)
+	return newDNFExec(t, d.goos, d.host, append([]cmdtest.FactoryOption{cmdtest.WithConfig(d.cfg)}, opts...)...)
 }
 
-func newDNFExec(t *testing.T, host dnfHost, opts ...cmdtest.FactoryOption) cmdtest.CmdExecFunc {
+func newDNFExec(t *testing.T, goos string, host dnfHost, opts ...cmdtest.FactoryOption) cmdtest.CmdExecFunc {
 	t.Helper()
-	return cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command { return newCmd(f, host, "/", host.goos) }, false, opts...)
+	return cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+		return newCmd(f, goos, host, defaultAptHost())
+	}, false, opts...)
 }
 
 func (d *dnfTest) repo(t *testing.T) dnfRepo {
@@ -278,17 +280,17 @@ func TestLogin_DNF_RefusesItsRepoFileForAnotherRegistry(t *testing.T) {
 func TestLogin_DNF_PreflightFailsBeforeTheExchange(t *testing.T) {
 	tests := []struct {
 		name  string
-		alter func(*dnfHost)
+		alter func(*dnfTest)
 		want  string
 	}{
-		{"not Linux", func(h *dnfHost) { h.goos = "darwin" }, "--dnf configures dnf on Linux only (this is darwin)"},
-		{"not root", func(h *dnfHost) { h.geteuid = func() int { return 1000 } }, "must run as root"},
-		{"no dnf", func(h *dnfHost) { h.reposDir = filepath.Join(h.reposDir, "missing") }, "is not a directory; is dnf installed?"},
+		{"not Linux", func(d *dnfTest) { d.goos = "darwin" }, "--dnf configures dnf on Linux only (this is darwin)"},
+		{"not root", func(d *dnfTest) { d.host.geteuid = func() int { return 1000 } }, "must run as root"},
+		{"no dnf", func(d *dnfTest) { d.host.reposDir = filepath.Join(d.host.reposDir, "missing") }, "is not a directory; is dnf installed?"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newDNFTest(t)
-			tc.alter(&d.host)
+			tc.alter(d)
 			exec := d.rebuild(t)
 
 			_, err := exec("--dnf --registry " + d.repoURL)
@@ -316,7 +318,7 @@ func TestLogin_DNF_RefusesSkipTLSVerify(t *testing.T) {
 }
 
 func TestLogin_DNF_RegistryMustBeARepositoryURL(t *testing.T) {
-	exec := newDNFExec(t, testDNFHost(t))
+	exec := newDNFExec(t, "linux", testDNFHost(t))
 
 	_, err := exec("--dnf --registry https://ar.example.com/acme/npm/repo")
 
@@ -346,7 +348,7 @@ func TestLogin_DNF_IgnoresTheEnvironmentToken(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	cfg := config.NewFromString("---\nhosts:\n  " + glinstance.DefaultHostname + ":\n    api_host: " + apiHost(t, srv) + "\n    api_protocol: http\n")
-	exec := newDNFExec(t, host, cmdtest.WithConfig(cfg))
+	exec := newDNFExec(t, "linux", host, cmdtest.WithConfig(cfg))
 
 	_, err := exec("--dnf --registry https://ar.example.com/acme/rpm/rpm-internal")
 
