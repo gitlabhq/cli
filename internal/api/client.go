@@ -72,6 +72,8 @@ type Client struct {
 	// proxyURL is nil when the proxy comes from the environment.
 	proxyURL   *url.URL
 	transports *TransportCache
+
+	sameHostRedirectsOnly bool
 }
 
 func (c *Client) HTTPClient() *http.Client {
@@ -207,7 +209,11 @@ func (c *Client) initializeHTTPClient() error {
 		rt = &customHeadersTransport{rt: rt, headers: c.customHeaders, allowedHosts: allowedHosts}
 	}
 
-	c.httpClient = &http.Client{Transport: rt, CheckRedirect: refuseMethodChangingRedirect}
+	checkRedirect := refuseMethodChangingRedirect
+	if c.sameHostRedirectsOnly {
+		checkRedirect = refuseCrossHostRedirect(checkRedirect)
+	}
+	c.httpClient = &http.Client{Transport: rt, CheckRedirect: checkRedirect}
 	return nil
 }
 
@@ -266,6 +272,10 @@ func safeRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool,
 	// An unknown host stays unknown, so match client-go and fail at once.
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return false, err
+	}
+	// The same request meets the same refusal.
+	if errors.Is(err, errCrossHostRedirect) {
 		return false, err
 	}
 	return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
@@ -329,6 +339,8 @@ type fromConfigOptions struct {
 
 	fallbackCAFile string
 
+	sameHostRedirectsOnly bool
+
 	transports *TransportCache
 }
 
@@ -370,6 +382,17 @@ func WithoutAuthentication() FromConfigOption {
 func WithFallbackCAFile(path string) FromConfigOption {
 	return func(o *fromConfigOptions) {
 		o.fallbackCAFile = path
+	}
+}
+
+// WithSameHostRedirectsOnly makes the client refuse any redirect to a host
+// other than the one it requested, besides the refusals every client makes.
+//
+// Use it where a credential travels in a header net/http does not strip on a
+// cross-domain redirect.
+func WithSameHostRedirectsOnly() FromConfigOption {
+	return func(o *fromConfigOptions) {
+		o.sameHostRedirectsOnly = true
 	}
 }
 
@@ -468,6 +491,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 		WithProxy(proxyURL),
 		func(c *Client) error {
 			c.transports = fromCfg.transports
+			c.sameHostRedirectsOnly = fromCfg.sameHostRedirectsOnly
 			return nil
 		},
 	}
