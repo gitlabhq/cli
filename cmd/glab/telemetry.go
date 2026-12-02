@@ -38,13 +38,15 @@ func telemetryRequestOptions(ctx context.Context) []gitlab.RequestOptionFunc {
 	}
 }
 
-// telemetrySkippedCommands run from shell startup files and from git, not from
-// a person, so they must not block on the network.
+// telemetrySkippedCommands run from shell startup files, from git, and in the
+// background from glab itself, not from a person, so they must not block on
+// the network.
 var telemetrySkippedCommands = map[string]struct{}{
-	cobra.ShellCompRequestCmd: {},
-	"completion":              {},
-	"auth git-credential":     {},
-	"auth credential-helper":  {},
+	cobra.ShellCompRequestCmd:   {},
+	"completion":                {},
+	"auth git-credential":       {},
+	"auth credential-helper":    {},
+	"minder setup-prompt-check": {},
 }
 
 // agentHookFlags are flags with which a command runs from an agent's hook that

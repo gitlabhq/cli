@@ -1143,7 +1143,7 @@ func Test_GetFromEnvWithSource_CI_SSHHost(t *testing.T) {
 
 func Test_IsGlobalOnlyKey(t *testing.T) {
 	// Drift guards against the schema rather than a hand-kept list, so a new
-	// glab-managed key cannot slip in without IsGlobalOnlyKey covering it.
+	// global-only key cannot slip in without IsGlobalOnlyKey covering it.
 	for _, def := range KeySchema {
 		if strings.Contains(def.Description, "(automatically set)") {
 			assert.Truef(t, def.GlobalOnly,
@@ -1156,16 +1156,16 @@ func Test_IsGlobalOnlyKey(t *testing.T) {
 
 		assert.Equalf(t, ScopeGlobal, def.Scope, "a GlobalOnly key is not per host: %s", def.Name)
 
-		// The name and every alias resolve as glab-managed state.
-		assert.Truef(t, IsGlobalOnlyKey(def.Name), "%s is state glab maintains for itself", def.Name)
+		// The name and every alias resolve as global-only.
+		assert.Truef(t, IsGlobalOnlyKey(def.Name), "%s is global-only", def.Name)
 		for _, alias := range def.Aliases {
-			assert.Truef(t, IsGlobalOnlyKey(alias), "alias %s of %s is glab-managed state", alias, def.Name)
+			assert.Truef(t, IsGlobalOnlyKey(alias), "alias %s of %s is global-only", alias, def.Name)
 		}
 	}
 
 	// Ordinary ScopeGlobal keys are still meant to be set per repository.
 	for _, key := range []string{"git_protocol", "branch_prefix", "remote_alias"} {
-		assert.Falsef(t, IsGlobalOnlyKey(key), "%s is a user setting, not glab-managed state", key)
+		assert.Falsef(t, IsGlobalOnlyKey(key), "%s is a user setting meant to be set per repository", key)
 	}
 }
 

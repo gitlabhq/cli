@@ -199,23 +199,53 @@ func TestConfigSet_RejectsUnknownKey(t *testing.T) {
 	assert.False(t, written, "config should not be written when key is rejected")
 }
 
-// State glab maintains for itself is read from the global file only, so
-// `config set` must not put it in the repository's local file where nothing
-// would read it again. configStub.Local returns nil, so a local write would not
-// reach the config at all and the assertions below would not hold.
+// Global-only keys, such as state glab maintains for itself, are read from
+// the global file only, so `config set` must not put them in the repository's
+// local file where nothing would read them again. configStub.Local returns
+// nil, so a local write would not reach the config at all and the assertions
+// below would not hold.
 func TestConfigSet_GlobalOnlyKeyWritesGloballyWithoutTheFlag(t *testing.T) {
 	t.Parallel()
 
+	tests := []struct {
+		key   string
+		value string
+	}{
+		{key: "duo_cli_binary_version", value: "9.26.0"},
+		// glab also sets it when the user answers Never to the minder setup prompt.
+		{key: "no_minder_prompt", value: "true"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := configStub{}
+			exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
+
+			out, err := exec(tt.key + " " + tt.value)
+			require.NoError(t, err)
+
+			assert.Contains(t, out.Stderr(), tt.key+" is always stored in the global configuration",
+				"the user must be told the write was routed to the global config")
+			assert.Equal(t, tt.value, cfg[tt.key],
+				"the value must land in the global config, which is the one glab reads")
+			assert.Equal(t, "true", cfg["_written"])
+		})
+	}
+}
+
+// Outside a repository no local file could have been written, so the routing
+// is not worth a line on every opt-out.
+func TestConfigSet_GlobalOnlyKeyOutsideARepositorySaysNothing(t *testing.T) {
+	t.Chdir(t.TempDir())
 	cfg := configStub{}
 	exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
 
-	out, err := exec("duo_cli_binary_version 9.26.0")
+	out, err := exec("no_minder_prompt true")
 	require.NoError(t, err)
 
-	assert.Contains(t, out.Stderr(), "always stored in the global configuration",
-		"the user must be told the write was routed to the global config")
-	assert.Equal(t, "9.26.0", cfg["duo_cli_binary_version"],
-		"the value must land in the global config, which is the one glab reads")
+	assert.Empty(t, out.Stderr())
+	assert.Equal(t, "true", cfg["no_minder_prompt"])
 	assert.Equal(t, "true", cfg["_written"])
 }
 

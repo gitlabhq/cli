@@ -22,6 +22,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/fallbacksync"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/opencodeplugin"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/setupoffer"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/syncstate"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -33,6 +34,7 @@ import (
 type options struct {
 	io                   *iostreams.IOStreams
 	executor             cmdutils.Executor
+	config               func() config.Config
 	buildInfo            api.BuildInfo
 	goos                 string
 	yes                  bool
@@ -48,6 +50,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	opts := &options{
 		io:        f.IO(),
 		executor:  f.Executor(),
+		config:    f.Config,
 		buildInfo: f.BuildInfo(),
 		goos:      runtime.GOOS,
 	}
@@ -82,7 +85,13 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			Run %[1]sglab minder setup --uninstall%[1]s to remove everything setup installed: the hooks, the OpenCode plugin, the fallback periodic sync job, and Codex and Cursor session syncing. It also removes glab's local records of your agent sessions and forgets the agents you set up and when, so the next setup starts with Claude Code again. Other hooks and settings in Claude Code's %[1]ssettings.json%[1]s, and other OpenCode plugins, are left unchanged.
 
-			Setup and uninstall are for a person to confirm. When glab detects that a coding agent runs it, setup and uninstall refuse to run, with or without %[1]s--yes%[1]s, and the user must run them in their own terminal. glab detects agents from the environment variables they set, so it does not detect an agent that sets none.
+			Setup and uninstall are for a person to confirm. When glab detects that a coding agent runs glab, setup and uninstall refuse to run, with or without %[1]s--yes%[1]s, and the user must run them in their own terminal. glab detects agents from the environment variables they set, so glab does not detect an agent that sets no variables.
+
+			glab can also prompt you to run setup. After a command in a repository whose GitLab project has AI Governance turned on, if Claude Code, Codex, Cursor, or OpenCode has run on this machine and setup has not, glab asks whether to run %[1]sglab minder setup%[1]s for those agents. glab asks only a person at an interactive terminal, with standard output on the terminal too. glab does not ask in CI/CD pipelines, or on Windows where setup cannot install the hooks. glab checks whether AI Governance is on in the background, at most once a day for each repository, or once an hour while GitLab does not answer, and asks from the next command after a check.
+
+			%[1]sYes%[1]s runs setup, which then asks you to confirm as usual. %[1]sNot now%[1]s makes glab ask again in 7 days, and %[1]sNever%[1]s stops glab from asking. Running %[1]sglab minder setup --uninstall%[1]s also puts off the prompt for 7 days.
+
+			When glab detects that a coding agent runs glab instead, glab prints a line at most once a day for each repository that asks the agent to tell you to run setup in your own terminal. To turn off both, run %[1]sglab config set no_minder_prompt true%[1]s.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Sync Claude Code sessions, or the agents set up earlier
@@ -107,6 +116,9 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Destructive: "true",
+			"help:environment": heredoc.Docf(`
+				- %[1]sGLAB_NO_MINDER_PROMPT%[1]s: Set to %[1]strue%[1]s to stop glab from prompting you to run setup, and from asking coding agents to have you run setup. Overrides the %[1]sno_minder_prompt%[1]s configuration key.
+			`, "`"),
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.agentsChanged = cmd.Flags().Changed("agents")
@@ -217,26 +229,26 @@ func (s uploadScope) prompt() string {
 	if groups == 1 {
 		switch {
 		case len(s.fromNow) > 0:
-			return ". Only activity from now on will be uploaded, " + notEarlier
+			return ". Only new activity will be uploaded, " + notEarlier
 		case len(s.fromEarlier) > 0:
-			return ". Only activity from when you first set up each agent will be uploaded, " + notEarlier
+			return ". Only activity since you first set up each agent will be uploaded, " + notEarlier
 		default:
-			return ". Activity from the last 89 days and from now on will be uploaded, " + withEarlier
+			return ". Activity from the last 89 days and new activity will be uploaded, " + withEarlier
 		}
 	}
 	var prompt string
 	if len(s.fromNow) > 0 {
-		prompt += fmt.Sprintf(". For %s, only activity from now on will be uploaded, %s", joinAnd(s.fromNow), notEarlier)
+		prompt += fmt.Sprintf(". For %s, only new activity will be uploaded, %s", gaig.JoinAnd(s.fromNow), notEarlier)
 	}
 	if len(s.fromEarlier) > 0 {
 		pronoun := "them"
 		if len(s.fromEarlier) == 1 {
 			pronoun = "it"
 		}
-		prompt += fmt.Sprintf(". For %s, only activity from when you first set %s up will be uploaded, %s", joinAnd(s.fromEarlier), pronoun, notEarlier)
+		prompt += fmt.Sprintf(". For %s, only activity since you first set %s up will be uploaded, %s", gaig.JoinAnd(s.fromEarlier), pronoun, notEarlier)
 	}
 	if len(s.history) > 0 {
-		prompt += fmt.Sprintf(". For %s, activity from the last 89 days and from now on will be uploaded, %s", joinAnd(s.history), withEarlier)
+		prompt += fmt.Sprintf(". For %s, activity from the last 89 days and new activity will be uploaded, %s", gaig.JoinAnd(s.history), withEarlier)
 	}
 	return prompt
 }
@@ -254,13 +266,14 @@ func setupPrompt(goos, settings string, noFallbackSync bool, p plan) string {
 	if !noFallbackSync {
 		items = append(items, fmt.Sprintf("%s that syncs sessions in the background every %d minutes, replacing any existing job", fallbacksync.Description(goos), int(fallbacksync.Interval.Minutes())))
 	}
-	prompt := "glab will install " + joinAnd(items)
-	prompt += ". Agent sessions will be uploaded to the GitLab project of the repository they run in, including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and its activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded as they are"
-	prompt += ". glab also keeps a local record of each agent session in its configuration directory, with the session ID, the agent, the transcript path, how far it was synced, and the folders the hooks ran in and their projects, including sessions outside GitLab repositories, which are never uploaded"
+	prompt := "glab will install " + gaig.JoinAnd(items)
+	prompt += ".\n\nAgent sessions will be uploaded to the GitLab project of the repository they run in, including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded unchanged"
+	prompt += p.uploads.prompt()
 	if !noFallbackSync && len(p.discovered) > 0 {
 		prompt += fmt.Sprintf(". The job will also upload your %s sessions the same way", strings.Join(p.discovered, " and "))
 	}
-	return prompt + p.uploads.prompt() + ". Do you wish to continue?"
+	prompt += ".\n\nglab also keeps a local record of each agent session in the glab configuration directory, with the session ID, the agent, the transcript path, how much of the session has been synced, and the folders the hooks ran in and their projects, including sessions outside GitLab repositories, which are never uploaded"
+	return prompt + ".\n\nDo you wish to continue?"
 }
 
 // uninstallPrompt describes what uninstall removes. settings is the
@@ -283,7 +296,7 @@ func uninstallPrompt(settings string, openCodePlugin string, job bool, agents []
 	var prompt string
 	switch {
 	case len(items) > 0:
-		prompt = "glab will remove " + joinAnd(items)
+		prompt = "glab will remove " + gaig.JoinAnd(items)
 		if len(agents) > 0 {
 			prompt += fmt.Sprintf(". It will also stop syncing %s sessions", strings.Join(agents, " and "))
 		}
@@ -293,19 +306,6 @@ func uninstallPrompt(settings string, openCodePlugin string, job bool, agents []
 		prompt = "glab will turn off session discovery"
 	}
 	return prompt + ". Do you wish to continue?"
-}
-
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
-	default:
-		return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
-	}
 }
 
 func allAgents() []string {
@@ -571,6 +571,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 			return errors.Join(uninstallReadErrors(opts, hooksErr, pluginErr, stateErr)...)
 		}
 		forgetHookAgents()
+		snoozeOffer(opts)
 		io.LogInfo("Nothing to uninstall: no hooks, OpenCode plugin, or fallback periodic sync job found.")
 		return nil
 	}
@@ -593,6 +594,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		return nil
 	}
 	forgetHookAgents()
+	snoozeOffer(opts)
 
 	// Discovery is turned off too, so a later setup does not bring it back
 	// without the user choosing it again.
@@ -683,6 +685,17 @@ func uninstallReadErrors(opts *options, hooksErr, pluginErr, stateErr error) []e
 func forgetHookAgents() {
 	if err := fallbacksync.ForgetHookAgents(); err != nil {
 		dbg.Debugf("could not forget which agents are synced: %v", err)
+	}
+}
+
+// snoozeOffer puts off glab's offer to run setup after other commands, which
+// would otherwise come back right after an uninstall.
+func snoozeOffer(opts *options) {
+	if opts.config == nil {
+		return
+	}
+	if err := setupoffer.Snooze(opts.config(), time.Now()); err != nil {
+		dbg.Debugf("could not put off the offer to run setup: %v", err)
 	}
 }
 

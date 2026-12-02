@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -24,7 +25,9 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/fallbacksync"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/opencodeplugin"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/setupoffer"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/syncstate"
+	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -935,19 +938,20 @@ func TestSetupPrompt(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t,
-		"glab will install agent session hooks in ~/.claude/settings.json and a systemd user timer (~/.config/systemd/user/glab-govern-audit-sync.timer) that syncs sessions in the background every 30 minutes, replacing any existing job. "+
+		"glab will install agent session hooks in ~/.claude/settings.json and a systemd user timer (~/.config/systemd/user/glab-govern-audit-sync.timer) that syncs sessions in the background every 30 minutes, replacing any existing job.\n\n"+
 			"Agent sessions will be uploaded to the GitLab project of the repository they run in, including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. "+
-			"When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and its activity in other repositories is not uploaded. "+
-			"Common token and key formats are replaced first, but other secrets in them are uploaded as they are. "+
-			"glab also keeps a local record of each agent session in its configuration directory, with the session ID, the agent, the transcript path, how far it was synced, and the folders the hooks ran in and their projects, including sessions outside GitLab repositories, which are never uploaded. "+
-			"Only activity from now on will be uploaded, not earlier sessions or the earlier turns of sessions you resume. Do you wish to continue?",
+			"When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. "+
+			"Common token and key formats are replaced first, but other secrets in them are uploaded unchanged. "+
+			"Only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume.\n\n"+
+			"glab also keeps a local record of each agent session in the glab configuration directory, with the session ID, the agent, the transcript path, how much of the session has been synced, and the folders the hooks ran in and their projects, including sessions outside GitLab repositories, which are never uploaded.\n\n"+
+			"Do you wish to continue?",
 		setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, uploads: uploadScope{fromNow: []string{"claude-code"}}}), "every setup says what is uploaded and what is kept, not only --agents")
 	assert.Contains(t, setupPrompt("linux", "~/cc/settings.json", true, plan{claudeHooks: true}), "glab will install agent session hooks in ~/cc/settings.json.", "the file Claude Code reads")
 
 	withAgents := setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, discovered: []string{"codex", "cursor"}, uploads: uploadScope{fromNow: []string{"claude-code", "codex", "cursor"}}})
-	assert.Contains(t, withAgents, "including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and its activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded as they are")
-	assert.Contains(t, withAgents, "with the session ID, the agent, the transcript path, how far it was synced, and the folders the hooks ran in and their projects,")
-	assert.Contains(t, withAgents, "The job will also upload your codex and cursor sessions the same way. Only activity from now on will be uploaded, not earlier sessions or the earlier turns of sessions you resume. Do you wish to continue?")
+	assert.Contains(t, withAgents, "including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded unchanged")
+	assert.Contains(t, withAgents, "with the session ID, the agent, the transcript path, how much of the session has been synced, and the folders the hooks ran in and their projects,")
+	assert.Contains(t, withAgents, "Only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume. The job will also upload your codex and cursor sessions the same way.\n\n")
 
 	hooksOnly := setupPrompt("linux", "~/.claude/settings.json", true, plan{claudeHooks: true, discovered: []string{"codex"}})
 	assert.Contains(t, hooksOnly, "including your prompts and each tool call's arguments")
@@ -956,7 +960,7 @@ func TestSetupPrompt(t *testing.T) {
 	assert.Contains(t, setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, openCodePlugin: "/h/.config/opencode/plugins/glab-govern.js"}),
 		"glab will install agent session hooks in ~/.claude/settings.json, an OpenCode plugin in /h/.config/opencode/plugins/glab-govern.js that runs for all your OpenCode sessions, and a systemd user timer")
 	assert.Contains(t, setupPrompt("linux", "~/.claude/settings.json", true, plan{openCodePlugin: "/p.js"}),
-		"glab will install an OpenCode plugin in /p.js that runs for all your OpenCode sessions. Agent sessions")
+		"glab will install an OpenCode plugin in /p.js that runs for all your OpenCode sessions.\n\nAgent sessions")
 }
 
 func TestUninstallPrompt(t *testing.T) {
@@ -1379,31 +1383,31 @@ func TestUploadScopePrompt(t *testing.T) {
 	}{
 		"first setup": {
 			scope: uploadScope{fromNow: []string{"claude-code", "codex"}},
-			want:  ". Only activity from now on will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
+			want:  ". Only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
 		},
 		"setup again": {
 			scope: uploadScope{fromEarlier: []string{"claude-code"}},
-			want:  ". Only activity from when you first set up each agent will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
+			want:  ". Only activity since you first set up each agent will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
 		},
 		"history": {
 			scope: uploadScope{history: []string{"claude-code", "cursor"}},
-			want:  ". Activity from the last 89 days and from now on will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
+			want:  ". Activity from the last 89 days and new activity will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
 		},
 		"agent added to an earlier setup": {
 			scope: uploadScope{fromNow: []string{"codex"}, fromEarlier: []string{"claude-code"}},
-			want: ". For codex, only activity from now on will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
-				". For claude-code, only activity from when you first set it up will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
+			want: ". For codex, only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
+				". For claude-code, only activity since you first set it up will be uploaded, not earlier sessions or the earlier turns of sessions you resume",
 		},
 		"agents added with history to an earlier setup": {
 			scope: uploadScope{fromEarlier: []string{"claude-code", "opencode"}, history: []string{"codex", "cursor"}},
-			want: ". For claude-code and opencode, only activity from when you first set them up will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
-				". For codex and cursor, activity from the last 89 days and from now on will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
+			want: ". For claude-code and opencode, only activity since you first set them up will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
+				". For codex and cursor, activity from the last 89 days and new activity will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
 		},
 		"all three": {
 			scope: uploadScope{fromNow: []string{"codex"}, fromEarlier: []string{"claude-code"}, history: []string{"opencode"}},
-			want: ". For codex, only activity from now on will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
-				". For claude-code, only activity from when you first set it up will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
-				". For opencode, activity from the last 89 days and from now on will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
+			want: ". For codex, only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
+				". For claude-code, only activity since you first set it up will be uploaded, not earlier sessions or the earlier turns of sessions you resume" +
+				". For opencode, activity from the last 89 days and new activity will be uploaded, including earlier sessions and the earlier turns of sessions you resume",
 		},
 	}
 	for name, tc := range tests {
@@ -1792,4 +1796,30 @@ func TestSetup_UnreadableCursorWorkspaceFails(t *testing.T) {
 	agents, err := fallbacksync.DiscoveredAgents()
 	require.NoError(t, err)
 	assert.Empty(t, agents, "Cursor sessions are not synced")
+}
+
+func TestRunUninstall_PutsOffTheSetupOffer(t *testing.T) {
+	for _, installed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hooks installed: %v", installed), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+			if installed {
+				require.NoError(t, installClaudeHooks(&options{settingsPathOverride: filepath.Join(dir, ".claude", "settings.json")}))
+			}
+			cfg := config.NewFromStringInDir("", filepath.Join(dir, "glab"))
+			mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+			mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, &exec.ExitError{}).AnyTimes()
+			run := cmdtest.SetupCmdForTest(t, NewCmd, false, cmdtest.WithExecutor(mExec), cmdtest.WithConfig(cfg))
+
+			_, err := run("--uninstall --yes")
+			require.NoError(t, err)
+
+			snoozedAt, err := cfg.Get("", setupoffer.SnoozedAtKey)
+			require.NoError(t, err)
+			at, err := time.Parse(time.RFC3339, snoozedAt)
+			require.NoError(t, err)
+			assert.WithinDuration(t, time.Now(), at, time.Minute)
+		})
+	}
 }

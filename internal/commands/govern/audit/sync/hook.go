@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
@@ -118,7 +118,7 @@ func runHook(opts *options) error {
 	)
 	start := opts.startDetached
 	if start == nil {
-		start = startDetached
+		start = gaig.StartDetached
 	}
 	if err := start(dir, env, "minder", "audit", "sync", "--silent"); err != nil {
 		dbg.Debugf("could not start glab for the %s hook: %v", opts.hook, err)
@@ -137,21 +137,4 @@ func absolutePath(path string) (string, error) {
 		path = filepath.Join(home, rest)
 	}
 	return filepath.Abs(path)
-}
-
-// startDetached starts this glab with args in dir, in its own session with
-// no standard streams, and doesn't wait for it.
-func startDetached(dir string, env []string, args ...string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(self, args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	cmd.SysProcAttr = detachedProcAttr()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
 }

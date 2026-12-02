@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,4 +230,38 @@ func RegisterIdentity(
 	}
 
 	return identity, nil
+}
+
+// GovernanceOn reports whether AI agent governance is on for the project at
+// path, from the project's ai_governance_enabled attribute. GitLab returns it
+// only to users who can see the setting, from 19.7, so a project without it,
+// or one GitLab answers 404 or 403 for, reports false. Any other failure is
+// returned. It does not retry, so that a caller can bound how long it waits.
+func GovernanceOn(ctx context.Context, client *api.Client, path string) (bool, error) {
+	lab := client.Lab()
+	req, err := lab.NewRequest(
+		http.MethodGet,
+		fmt.Sprintf("projects/%s", url.PathEscape(path)),
+		nil,
+		[]gitlab.RequestOptionFunc{gitlab.WithContext(ctx), gitlab.WithRequestRetry(noRetry)},
+	)
+	if err != nil {
+		return false, err
+	}
+	var project struct {
+		AIGovernanceEnabled bool `json:"ai_governance_enabled"`
+	}
+	_, err = lab.Do(req, &project)
+	if errResp, ok := errors.AsType[*gitlab.ErrorResponse](err); ok &&
+		(errResp.HasStatusCode(http.StatusNotFound) || errResp.HasStatusCode(http.StatusForbidden)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return project.AIGovernanceEnabled, nil
+}
+
+func noRetry(ctx context.Context, _ *http.Response, _ error) (bool, error) {
+	return false, ctx.Err()
 }
