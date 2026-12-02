@@ -62,6 +62,7 @@ func setHome(t *testing.T, dir string) {
 	t.Setenv("SBT_CONFIG_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("NETRC", "")
 }
 
 // failingConfig wraps a config.Config and makes reads of failKey return err,
