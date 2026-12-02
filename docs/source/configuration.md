@@ -154,6 +154,7 @@ For more information, see
 | `GLAB_MINDER_CLI_AUTO_RUN` | `minder_cli_auto_run` | - | Automatically run the GitLab Endpoint Agent Platform without prompting (true/false). Set to true to skip the confirmation prompt. |
 | `MINDER_CLI_AUTO_RUN` | `minder_cli_auto_run` | - | Alternative name for `GLAB_MINDER_CLI_AUTO_RUN`, checked after it. |
 | `GLAB_NOTIFY_SKILL_UPDATES` | `notify_skill_updates` | `true` | Show a notice when an installed agent skill (bundled or remote) has updates available. |
+| `GLAB_NO_MINDER_PROMPT` | `no_minder_prompt` | `false` | In a project with AI Governance turned on, set to true to stop glab from prompting you to run `glab minder setup` after a command, and from asking coding agents to have you run setup. Answering `Never` to the prompt also sets it to true. |
 | `GLAB_NO_PROMPT` | `no_prompt` | `false` | Set to true (1) to disable prompts, or false (0) to enable them. |
 | `NO_PROMPT` | `no_prompt` | `false` | Alternative name for `GLAB_NO_PROMPT`, checked after it. |
 | `PROMPT_DISABLED` | `no_prompt` | `false` | Alternative name for `GLAB_NO_PROMPT`, checked after it. |

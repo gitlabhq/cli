@@ -2,11 +2,13 @@
 // audit, and doctor. They change other tools' configuration and upload those
 // tools' session transcripts, so they keep to these rules:
 //
-//   - Nothing installs, upgrades, or re-enables them without the user running
-//     glab minder setup. No other glab command or upgrade runs setup, and
-//     setup refuses to run for a detected coding agent, so that it cannot
-//     confirm setup for the user. Detection reads the environment variables
-//     agents set, so it misses an agent that sets none or removes them.
+//   - Nothing installs, upgrades, or re-enables them without setup, and only
+//     a person at an interactive terminal is meant to start setup: by running
+//     glab minder setup, or by answering Yes when glab offers to run it after
+//     another command. No other glab command or upgrade runs setup. Setup
+//     refuses to run for a detected coding agent, and glab never offers it to
+//     one. Detection reads the environment variables agents set, so it misses
+//     an agent that sets none or removes them.
 //   - Setup never writes trust or approval state into an agent's
 //     configuration, such as Codex's hooks.state or trusted_hash.
 //   - Hooks and plugins never inject instructions or context into an agent's
@@ -20,12 +22,20 @@ import (
 	governAuditCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/audit"
 	governDoctorCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/doctor"
 	governSetupCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setup"
+	setupPromptCheckCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setupprompt/check"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 )
 
 // AddSubcommands adds the audit, doctor and setup subcommands of glab minder
-// to cmd.
+// to cmd, and the hidden setup-prompt-check.
 func AddSubcommands(cmd *cobra.Command, f cmdutils.Factory) {
+	addLegacySubcommands(cmd, f)
+	cmd.AddCommand(setupPromptCheckCmd.NewCmd(f))
+}
+
+// addLegacySubcommands adds the subcommands that glab govern had, which the
+// hooks and jobs earlier glab versions installed still run.
+func addLegacySubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	cmd.AddCommand(governAuditCmd.NewCmd(f))
 	cmd.AddCommand(governDoctorCmd.NewCmd(f))
 	cmd.AddCommand(governSetupCmd.NewCmd(f))
@@ -41,7 +51,7 @@ func NewLegacyCmd(f cmdutils.Factory) *cobra.Command {
 		Short:  "Manage AI governance. (EXPERIMENTAL)",
 		Hidden: true,
 	}
-	AddSubcommands(governCmd, f)
+	addLegacySubcommands(governCmd, f)
 	excludeFromMCP(governCmd)
 	return governCmd
 }

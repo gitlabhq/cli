@@ -17,11 +17,15 @@ func TestAddSubcommands_AttachesGovernanceCommands(t *testing.T) {
 	cmd := &cobra.Command{Use: "minder <command>"}
 	AddSubcommands(cmd, f)
 
-	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"setup"}} {
+	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"setup"}, {"setup-prompt-check"}} {
 		found, _, err := cmd.Find(args)
 		if assert.NoError(t, err) {
 			assert.Equal(t, args[len(args)-1], found.Name())
 		}
+	}
+	check, _, err := cmd.Find([]string{"setup-prompt-check"})
+	if assert.NoError(t, err) {
+		assert.True(t, check.Hidden, "glab starts it in the background, and people do not run it")
 	}
 }
 
@@ -38,6 +42,8 @@ func TestNewLegacyCmd_RunsTheGovernanceCommands(t *testing.T) {
 			assert.Equal(t, args[len(args)-1], cmd.Name())
 		}
 	}
+	_, _, err := legacy.Find([]string{"setup-prompt-check"})
+	assert.Error(t, err, "only this glab starts the check, and it runs glab minder")
 }
 
 func TestNewLegacyCmd_IsExcludedFromMCP(t *testing.T) {

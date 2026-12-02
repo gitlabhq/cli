@@ -50,11 +50,12 @@ type KeyDef struct {
 	Fallback bool
 	// Completion candidates; not enforced by config set.
 	Values []string
-	// GlobalOnly marks state glab maintains for itself rather than settings a
-	// user tunes per repository. glab writes these to the global file, so a
-	// value in a repository's local file would win every read while every
-	// write went somewhere that is never read. Reads skip the local file for
-	// these, and `config set` routes them to the global one.
+	// GlobalOnly marks state glab maintains for itself, and settings that glab
+	// also writes itself, rather than settings a user tunes per repository.
+	// glab writes these to the global file, so a value in a repository's local
+	// file would win every read while every write went somewhere that is never
+	// read. Reads skip the local file for these, and `config set` routes them
+	// to the global one.
 	//
 	// Scope does not express this: ScopeGlobal means "not per host", and
 	// ordinary ScopeGlobal keys such as git_protocol are meant to be set per
@@ -91,7 +92,8 @@ var (
 )
 
 // IsGlobalOnlyKey reports whether key names state glab maintains for itself,
-// which lives only in the global config file.
+// or a setting that glab also writes itself, which lives only in the global
+// config file.
 func IsGlobalOnlyKey(key string) bool {
 	_, ok := globalOnlyKeys[ConfigKeyEquivalence(key)]
 	return ok
@@ -214,6 +216,18 @@ var KeySchema = []KeyDef{
 		Default: "true", UserSettable: true,
 		EnvVars:     []string{"GLAB_NOTIFY_SKILL_UPDATES"},
 		Description: "Show a notice when an installed agent skill (bundled or remote) has updates available.",
+	},
+	{
+		Name: "no_minder_prompt", Scope: ScopeGlobal, Type: TypeBool,
+		Default: "false", UserSettable: true, GlobalOnly: true,
+		EnvVars:     []string{"GLAB_NO_MINDER_PROMPT"},
+		Description: "In a project with AI Governance turned on, set to true to stop glab from prompting you to run 'glab minder setup' after a command, and from asking coding agents to have you run setup. Answering 'Never' to the prompt also sets it to true.",
+	},
+	{
+		Name: "minder_prompt_snoozed_at", Scope: ScopeGlobal, Type: TypeString,
+		GlobalOnly:   true,
+		UserSettable: true, HelpHidden: true,
+		Description: "When glab last prompted you to run 'glab minder setup', or you ran 'glab minder setup --uninstall', which puts off the next prompt for 7 days (automatically set).",
 	},
 	{
 		Name: "display_hyperlinks", Scope: ScopeGlobal, Type: TypeBool,

@@ -40,7 +40,13 @@ Safe to run multiple times: existing hooks are not duplicated, and an existing f
 
 Run `glab minder setup --uninstall` to remove everything setup installed: the hooks, the OpenCode plugin, the fallback periodic sync job, and Codex and Cursor session syncing. It also removes glab's local records of your agent sessions and forgets the agents you set up and when, so the next setup starts with Claude Code again. Other hooks and settings in Claude Code's `settings.json`, and other OpenCode plugins, are left unchanged.
 
-Setup and uninstall are for a person to confirm. When glab detects that a coding agent runs it, setup and uninstall refuse to run, with or without `--yes`, and the user must run them in their own terminal. glab detects agents from the environment variables they set, so it does not detect an agent that sets none.
+Setup and uninstall are for a person to confirm. When glab detects that a coding agent runs glab, setup and uninstall refuse to run, with or without `--yes`, and the user must run them in their own terminal. glab detects agents from the environment variables they set, so glab does not detect an agent that sets no variables.
+
+glab can also prompt you to run setup. After a command in a repository whose GitLab project has AI Governance turned on, if Claude Code, Codex, Cursor, or OpenCode has run on this machine and setup has not, glab asks whether to run `glab minder setup` for those agents. glab asks only a person at an interactive terminal, with standard output on the terminal too. glab does not ask in CI/CD pipelines, or on Windows where setup cannot install the hooks. glab checks whether AI Governance is on in the background, at most once a day for each repository, or once an hour while GitLab does not answer, and asks from the next command after a check.
+
+`Yes` runs setup, which then asks you to confirm as usual. `Not now` makes glab ask again in 7 days, and `Never` stops glab from asking. Running `glab minder setup --uninstall` also puts off the prompt for 7 days.
+
+When glab detects that a coding agent runs glab instead, glab prints a line at most once a day for each repository that asks the agent to tell you to run setup in your own terminal. To turn off both, run `glab config set no_minder_prompt true`.
 
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.
@@ -72,6 +78,12 @@ $ glab minder setup --no-fallback-sync
 # Remove everything setup installed
 $ glab minder setup --uninstall
 
+```
+
+## Environment variables
+
+```plaintext
+- `GLAB_NO_MINDER_PROMPT`: Set to `true` to stop glab from prompting you to run setup, and from asking coding agents to have you run setup. Overrides the `no_minder_prompt` configuration key.
 ```
 
 ## Options

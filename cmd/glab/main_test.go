@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 	"go.uber.org/goleak"
+	"go.uber.org/mock/gomock"
 
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -541,6 +542,49 @@ func TestMain_configureGlamourStyle(t *testing.T) {
 			ios.Color()
 
 			assert.Equal(t, tt.expectedCalls, calls)
+		})
+	}
+}
+
+func Test_runMinderSetup(t *testing.T) {
+	glab, err := os.Executable()
+	require.NoError(t, err)
+	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	mExec.EXPECT().
+		ExecWithIO(gomock.Any(), glab, []string{"minder", "setup", "--agents", "codex,cursor"}, nil, os.Stdin, os.Stderr, os.Stderr).
+		Return(nil)
+
+	require.NoError(t, runMinderSetup(t.Context(), mExec, []string{"codex", "cursor"}))
+}
+
+func Test_machineInvoked(t *testing.T) {
+	newRoot := func() *cobra.Command {
+		root := &cobra.Command{Use: "glab"}
+		auth := &cobra.Command{Use: "auth"}
+		mr := &cobra.Command{Use: "mr"}
+		minder := &cobra.Command{Use: "minder"}
+		root.AddCommand(auth, mr, minder, &cobra.Command{Use: "completion"})
+		auth.AddCommand(&cobra.Command{Use: "git-credential"}, &cobra.Command{Use: "credential-helper"}, &cobra.Command{Use: "login"})
+		mr.AddCommand(&cobra.Command{Use: "list"})
+		minder.AddCommand(&cobra.Command{Use: "setup-prompt-check"}, &cobra.Command{Use: "setup"})
+		return root
+	}
+	tests := []struct {
+		args []string
+		want bool
+	}{
+		{args: []string{"auth", "git-credential", "get"}, want: true},
+		{args: []string{"auth", "credential-helper"}, want: true},
+		{args: []string{"completion", "-s", "zsh"}, want: true},
+		{args: []string{"minder", "setup-prompt-check", "/work"}, want: true},
+		{args: []string{"minder", "setup"}},
+		{args: []string{"auth", "login"}},
+		{args: []string{"mr", "list"}},
+		{args: []string{"no-such-command"}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			assert.Equal(t, tt.want, machineInvoked(newRoot(), tt.args))
 		})
 	}
 }

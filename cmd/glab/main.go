@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"charm.land/fang/v2"
@@ -19,6 +20,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands"
 	"gitlab.com/gitlab-org/cli/internal/commands/alias/expand"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/setupprompt"
 	"gitlab.com/gitlab-org/cli/internal/commands/help"
 	"gitlab.com/gitlab-org/cli/internal/commands/update"
 	"gitlab.com/gitlab-org/cli/internal/config"
@@ -203,10 +205,26 @@ func main() {
 	if expandedArgs != nil {
 		argCommand = expandedArgs[0]
 	}
-	if !update.ShouldSkipUpdate(argCommand) && !ranFromAgentHook(rootCmd, expandedArgs) {
+	if !update.ShouldSkipUpdate(argCommand) && !ranFromAgentHook(rootCmd, expandedArgs) && !machineInvoked(rootCmd, expandedArgs) {
 		update.MaybeShowPostUpgradeBanner(cmdFactory.IO(), cmdFactory.Config(), cmdFactory.BuildInfo(), nil)
 		checkForUpdate(cmdFactory, rootCmd, debug)
+		if cmd, _, err := rootCmd.Find(expandedArgs); err == nil {
+			setupprompt.Run(context.Background(), cmdFactory, cmd, func(ctx context.Context, agents []string) error {
+				return runMinderSetup(ctx, cmdFactory.Executor(), agents)
+			})
+		}
 	}
+}
+
+// runMinderSetup runs glab minder setup for agents in a new glab process, with
+// the terminal as its standard input, and standard error for all of its
+// output, so that it leaves the output of the user's command alone.
+func runMinderSetup(ctx context.Context, executor cmdutils.Executor, agents []string) error {
+	glab, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return executor.ExecWithIO(ctx, glab, []string{"minder", "setup", "--agents", strings.Join(agents, ",")}, nil, os.Stdin, os.Stderr, os.Stderr)
 }
 
 // ranFromAgentHook reports whether the command in args ran from an agent's hook
@@ -215,6 +233,19 @@ func main() {
 func ranFromAgentHook(rootCmd *cobra.Command, args []string) bool {
 	cmd, _, err := rootCmd.Find(args)
 	return err == nil && runByAgentHook(cmd)
+}
+
+// machineInvoked reports whether the command in args is one that telemetry
+// skips because shells, Git, or glab itself run it, so the update check and
+// the minder setup offer must not follow it either.
+func machineInvoked(rootCmd *cobra.Command, args []string) bool {
+	cmd, _, err := rootCmd.Find(args)
+	if err != nil {
+		return false
+	}
+	_, _, fullCommand := parseCommand(strings.Split(cmd.CommandPath(), " "))
+	_, skip := telemetrySkippedCommands[fullCommand]
+	return skip
 }
 
 func setupTelemetryHook(cfg config.Config, f cmdutils.Factory, rootCmd *cobra.Command, args []string) {
