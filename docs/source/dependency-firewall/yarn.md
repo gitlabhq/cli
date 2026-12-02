@@ -22,6 +22,8 @@ This command requires Yarn 3.2 or later, or Yarn Classic (1.x). It refuses Yarn 
 
 All arguments are forwarded to `yarn` verbatim.
 
+Where Yarn is installed as `yarnpkg`, as on Debian and Ubuntu, use `glab dependency-firewall yarnpkg <yarn args>`.
+
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
 For more information, see
@@ -29,6 +31,12 @@ For more information, see
 
 ```plaintext
 glab dependency-firewall yarn <yarn args> [flags]
+```
+
+## Aliases
+
+```plaintext
+yarnpkg
 ```
 
 ## Examples

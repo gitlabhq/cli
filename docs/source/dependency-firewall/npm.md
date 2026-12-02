@@ -20,6 +20,8 @@ The command uses your package manager's registry or index configuration, and doe
 
 All arguments are forwarded to npm verbatim.
 
+To run `npx`, which is `npm exec`, use `glab dependency-firewall npx <npx args>`. It checks the packages `npx` downloads before running them.
+
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
 For more information, see
@@ -27,6 +29,12 @@ For more information, see
 
 ```plaintext
 glab dependency-firewall npm <npm args> [flags]
+```
+
+## Aliases
+
+```plaintext
+npx
 ```
 
 ## Examples
