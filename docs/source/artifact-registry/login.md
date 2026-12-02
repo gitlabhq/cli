@@ -106,8 +106,20 @@ Token lifetime:
 - `--docker` exchanges a fresh token on every pull or push,
   so `--duration` does not apply.
 - `--dnf` always requests a 12-hour token, so
-  `--duration` does not apply. Nothing refreshes it: run the
-  command again before it expires.
+  `--duration` does not apply. On a host running systemd, it
+  installs `glab-dnf-{repository}.timer`, which
+  refreshes the token every 4 hours, and updates the key file when
+  the repository's keys change, as in a key rotation. The timer
+  runs this `glab` as root with the same configuration
+  directory, so keep both where they are. It refuses either one if a
+  user other than root could change it, because that user would get
+  root. It does not see proxy or CA variables, such as
+  `HTTPS_PROXY`, from the shell you log in from: set the
+  `proxy` and `ca_cert` keys in glab's configuration
+  instead. Login runs the timer's service once and fails if that
+  refresh fails. Pass `--no-refresh-timer` to skip the timer,
+  for example in a container, or to remove one an earlier login
+  installed, and run the command again before the token expires.
 - Every other flag writes one token, and nothing refreshes it. Run
   the command again before `--duration` elapses, or, for
   `--apt`, install the systemd timer it prints. The default
@@ -190,6 +202,7 @@ npm_config_userconfig: the .npmrc written by --npm. Defaults to ~/.npmrc.
 SBT_CONFIG_HOME: the sbt 2.x global base; --sbt writes 2/credentials.sbt in it. Defaults to $XDG_CONFIG_HOME/sbt, else ~/.config/sbt. On Windows, the sbt.bat of sbt 2.x overrides it with %LOCALAPPDATA%\sbt. --sbt skips a blank or relative value of this variable and the next two.
 XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unset. Not read on Windows.
 LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
+GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
 ```
 
 ## Options
@@ -197,12 +210,13 @@ LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the
 ```plaintext
       --apt                     Configure apt to authenticate against a Debian repository. Linux only. Writes /etc/apt/auth.conf.d/{repository}.conf, so run it as root.
       --config-file string      File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.
-      --dnf                     Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, and /etc/pki/rpm-gpg, so it needs root.
+      --dnf                     Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, /etc/pki/rpm-gpg, and, for its refresh timer, /etc/systemd/system, so it needs root.
       --docker                  Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.
       --duration duration       How long the exchanged token should remain valid. Ignored for --docker and --dnf. (default 15m0s)
       --gradle                  Configure Gradle to authenticate against the registry. Writes to ~/.gradle/gradle.properties.
       --hostname string         GitLab hostname to request the token from. Defaults to the configured GitLab instance.
       --maven                   Configure Maven to authenticate against the registry. Writes to ~/.m2/settings.xml.
+      --no-refresh-timer        With --dnf, do not install the systemd timer that refreshes the token, and remove one an earlier login installed.
       --npm                     Configure npm to authenticate against the registry. Writes to ~/.npmrc.
       --registry string         Registry to authenticate against. For --docker, a bare hostname; for --dnf, the repository URL; for others, typically a URL.
       --registry-alias string   Alias/ID to register the registry under (Maven/Gradle only). Defaults to a name derived from --registry.

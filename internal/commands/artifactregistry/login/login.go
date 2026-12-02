@@ -4,6 +4,7 @@ package login
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -240,6 +241,17 @@ type options struct {
 	aptWritable func(dir string) error
 	// apt is the parsed --registry, set by validate on the --apt path.
 	apt *aptRepository
+
+	// refresh is the mode the --dnf refresh timer runs in.
+	refresh        bool
+	noRefreshTimer bool
+	executor       cmdutils.Executor
+	// commandPath is this command's words after "glab", for the timer to run.
+	commandPath []string
+	// timerGlab and timerConfigDir are what the timer runs, checked by
+	// validate.
+	timerGlab      string
+	timerConfigDir string
 }
 
 // aptHost is what --apt reads from the machine it runs on, so a test can
@@ -282,6 +294,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 		defaultHostname: f.DefaultHostname(),
 		supportedOS:     dockercredhelper.Supported,
 		dnfTarget:       dnfRepo{host: dnf},
+		executor:        f.Executor(),
 	}
 
 	toolFlags := make([]bool, len(writers))
@@ -381,8 +394,20 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			- %[1]s--docker%[1]s exchanges a fresh token on every pull or push,
 			  so %[1]s--duration%[1]s does not apply.
 			- %[1]s--dnf%[1]s always requests a 12-hour token, so
-			  %[1]s--duration%[1]s does not apply. Nothing refreshes it: run the
-			  command again before it expires.
+			  %[1]s--duration%[1]s does not apply. On a host running systemd, it
+			  installs %[1]sglab-dnf-{repository}.timer%[1]s, which
+			  refreshes the token every 4 hours, and updates the key file when
+			  the repository's keys change, as in a key rotation. The timer
+			  runs this %[1]sglab%[1]s as root with the same configuration
+			  directory, so keep both where they are. It refuses either one if a
+			  user other than root could change it, because that user would get
+			  root. It does not see proxy or CA variables, such as
+			  %[1]sHTTPS_PROXY%[1]s, from the shell you log in from: set the
+			  %[1]sproxy%[1]s and %[1]sca_cert%[1]s keys in glab's configuration
+			  instead. Login runs the timer's service once and fails if that
+			  refresh fails. Pass %[1]s--no-refresh-timer%[1]s to skip the timer,
+			  for example in a container, or to remove one an earlier login
+			  installed, and run the command again before the token expires.
 			- Every other flag writes one token, and nothing refreshes it. Run
 			  the command again before %[1]s--duration%[1]s elapses, or, for
 			  %[1]s--apt%[1]s, install the systemd timer it prints. The default
@@ -454,6 +479,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				SBT_CONFIG_HOME: the sbt 2.x global base; --sbt writes 2/credentials.sbt in it. Defaults to $XDG_CONFIG_HOME/sbt, else ~/.config/sbt. On Windows, the sbt.bat of sbt 2.x overrides it with %LOCALAPPDATA%\sbt. --sbt skips a blank or relative value of this variable and the next two.
 				XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unset. Not read on Windows.
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
+				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
 			`),
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -470,13 +496,17 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	flagNames := make([]string, 0, len(writers)+2)
 	flagNames = append(flagNames, "docker", "dnf")
 	fl.BoolVar(&opts.docker, "docker", false, "Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.")
-	fl.BoolVar(&opts.dnf, "dnf", false, "Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, and /etc/pki/rpm-gpg, so it needs root.")
+	fl.BoolVar(&opts.dnf, "dnf", false, "Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, /etc/pki/rpm-gpg, and, for its refresh timer, /etc/systemd/system, so it needs root.")
 	for i := range writers {
 		flagNames = append(flagNames, writers[i].flag)
 		fl.BoolVar(&toolFlags[i], writers[i].flag, false, writers[i].usage)
 	}
 	cmd.MarkFlagsMutuallyExclusive(flagNames...)
 	cmd.MarkFlagsOneRequired(flagNames...)
+
+	fl.BoolVar(&opts.noRefreshTimer, "no-refresh-timer", false, "With --dnf, do not install the systemd timer that refreshes the token, and remove one an earlier login installed.")
+	fl.BoolVar(&opts.refresh, "refresh", false, "With --dnf, refresh the token and keys of a repository that is already configured.")
+	cobra.CheckErr(fl.MarkHidden("refresh"))
 
 	fl.StringVar(&opts.registry, "registry", "", "Registry to authenticate against. For --docker, a bare hostname; for --dnf, the repository URL; for others, typically a URL.")
 	cobra.CheckErr(cmd.MarkFlagRequired("registry"))
@@ -495,10 +525,16 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	return cmd
 }
 
+// commandWords returns the words that name cmd after the root command's own.
+func commandWords(cmd *cobra.Command) []string {
+	return strings.Fields(cmd.CommandPath())[1:]
+}
+
 // complete reads the state that lives on the parsed command rather than in a
 // flag variable.
 func (o *options) complete(cmd *cobra.Command, toolFlags []bool) {
 	o.durationChanged = cmd.Flags().Changed("duration")
+	o.commandPath = commandWords(cmd)
 	for i := range writers {
 		if i < len(toolFlags) && toolFlags[i] {
 			o.writer = &writers[i]
@@ -531,6 +567,10 @@ func (o *options) validate() error {
 	// with no tool actually selected.
 	if !o.docker && !o.dnf && o.writer == nil {
 		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --yarn, and --apt: all false leaves no tool selected; pass one of them as true")}
+	}
+
+	if o.refresh && !o.dnf {
+		return &cmdutils.FlagError{Err: errors.New("invalid --refresh: it applies to --dnf only")}
 	}
 
 	if o.registryAlias != "" && o.writer != nil && o.writer.needsAlias && !registryAliasRe.MatchString(o.registryAlias) {
@@ -582,7 +622,13 @@ func (o *options) validate() error {
 		o.dnfTarget.repo = repo
 		// After the flag rules and before any exchange, for the reason the
 		// --docker checks below give.
-		return o.dnfTarget.preflight(o.goos)
+		if err := o.dnfTarget.preflight(o.goos, o.refresh); err != nil {
+			return err
+		}
+		if o.refresh || o.noRefreshTimer || !o.dnfTarget.host.systemdBooted() {
+			return nil
+		}
+		return o.resolveTimerPaths()
 	}
 
 	if o.docker {
@@ -680,6 +726,9 @@ func (o *options) run(ctx context.Context) error {
 	}
 	if o.configFile != "" && (o.writer == nil || !o.writer.acceptsConfigFile) {
 		o.io.LogErrorf("%s --config-file is ignored outside --maven/--sbt logins.\n", o.io.Color().WarnIcon())
+	}
+	if o.noRefreshTimer && !o.dnf {
+		o.io.LogErrorf("%s --no-refresh-timer is ignored outside --dnf logins.\n", o.io.Color().WarnIcon())
 	}
 
 	// Resolved once, then used everywhere: the token exchange must run against
