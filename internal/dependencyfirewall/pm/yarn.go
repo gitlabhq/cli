@@ -14,7 +14,7 @@ import (
 //go:embed yarnplugin.cjs
 var yarnFirewallPlugin []byte
 
-type yarnManager struct{}
+type yarnManager struct{ binary string }
 
 // Yarn returns the Yarn (Berry) package manager. It routes through the proxy
 // via YARN_HTTP(S)_PROXY and trusts the proxy CA via NODE_EXTRA_CA_CERTS.
@@ -23,10 +23,13 @@ type yarnManager struct{}
 // pinned from the environment, so Setup also injects a plugin
 // (yarnplugin.cjs) through YARN_PLUGINS that empties them before each request
 // and points Berry's CA file setting, when set, at the bundle.
-func Yarn() PackageManager { return yarnManager{} }
+func Yarn() PackageManager { return yarnManager{binary: "yarn"} }
 
-func (yarnManager) Name() string   { return "yarn" }
-func (yarnManager) Binary() string { return "yarn" }
+// Yarnpkg returns Yarn run as yarnpkg, the name Debian installs it under.
+func Yarnpkg() PackageManager { return yarnManager{binary: "yarnpkg"} }
+
+func (yarnManager) Name() string     { return "yarn" }
+func (m yarnManager) Binary() string { return m.binary }
 
 func (yarnManager) Environment(proxyURL string) []string {
 	// Yarn's two major lines read proxy configuration from different places, so

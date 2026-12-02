@@ -22,6 +22,8 @@ Package names are normalized as described in PEP 503, so `Flask_Login` and `flas
 
 All arguments are forwarded to `uv` verbatim.
 
+To run `uvx`, which is `uv tool run`, use `glab dependency-firewall uvx <uvx args>`. It checks the packages `uvx` downloads before running them.
+
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
 For more information, see
@@ -29,6 +31,12 @@ For more information, see
 
 ```plaintext
 glab dependency-firewall uv <uv args> [flags]
+```
+
+## Aliases
+
+```plaintext
+uvx
 ```
 
 ## Examples

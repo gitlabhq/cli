@@ -271,7 +271,7 @@ func (npmManager) proxyVariables() []string {
 }
 
 func (m npmManager) proxyConfigFiles() []string {
-	if m.binary != "npm" {
+	if !m.npm {
 		return nil
 	}
 	return []string{"~/.npmrc", "$PREFIX/etc/npmrc"}
@@ -284,7 +284,7 @@ func (m npmManager) proxyConfigFiles() []string {
 // config files are not read yet, so for pnpm only npm_config_* variables are.
 func (m npmManager) resolveUpstreamProxy(environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
 	config := configLayers{npmEnvLayer(environ)}
-	if m.binary == "npm" {
+	if m.npm {
 		var err error
 		if config, err = readNpmConfig(environ, dir); err != nil {
 			return upstreamProxy{}, false, err
