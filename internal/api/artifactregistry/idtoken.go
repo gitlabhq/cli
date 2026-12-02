@@ -16,6 +16,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/api/tokenexchange"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
 const (
@@ -26,6 +27,9 @@ const (
 	// fail instead of falling back to CI_JOB_TOKEN. It accepts only "true",
 	// "false" or nothing.
 	RequireBuildAttributionEnv = "ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION"
+	// TokenEnv names the variable in which the CI/CD template exports the
+	// token it minted.
+	TokenEnv = "ARTIFACT_CENTRAL_TOKEN"
 
 	ciServerURLEnv  = "CI_SERVER_URL"
 	ciJobTokenEnv   = "CI_JOB_TOKEN"
@@ -78,6 +82,8 @@ type Outcome struct {
 	IDTokenPresented bool
 }
 
+const tokenExpiryMargin = time.Minute
+
 // NewBareClient builds a client for host that sends no credential of its own
 // and trusts CI_SERVER_TLS_CA_FILE in addition to the system pool. It refuses a
 // redirect to another host.
@@ -111,9 +117,10 @@ func RequireAttribution(flag bool) (bool, error) {
 }
 
 // DefaultHostname returns the host of CI_SERVER_URL when the job has an ID
-// token for the exchange, and fallback otherwise.
+// token for the exchange or a token from the CI/CD template, and fallback
+// otherwise.
 func DefaultHostname(fallback string) string {
-	if !HasIDToken() {
+	if !HasIDToken() && os.Getenv(TokenEnv) == "" {
 		return fallback
 	}
 	u, err := url.Parse(os.Getenv(ciServerURLEnv))
@@ -134,24 +141,125 @@ func jobDuration() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+type envTokenState int
+
+const (
+	envTokenUsable envTokenState = iota
+	envTokenUnset
+	envTokenExpired
+	envTokenUnusable
+)
+
+// TokenFromEnv returns the token the CI/CD template exports in TokenEnv, and
+// false when it is unset, holds a byte outside visible ASCII (0x21 to 0x7e, so
+// a space is rejected too), expires within a minute of now, or host is not the
+// CI_SERVER_URL instance. A value that is not in JWS form is returned as is,
+// with a zero expiry and no build attribution; one in JWS form whose claims
+// cannot be decoded is not used. It does not apply strict mode: the caller
+// checks BuildAttribution on the result.
+func TokenFromEnv(host string, cfg config.Config, userAgent string, now time.Time) (*ExchangeResult, bool) {
+	if os.Getenv(TokenEnv) == "" {
+		return nil, false
+	}
+	bare, err := NewBareClient(host, cfg, userAgent)
+	if err != nil {
+		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
+		return nil, false
+	}
+	if err := checkCIServer(bare); err != nil {
+		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
+		return nil, false
+	}
+	result, state := envToken(now)
+	return result, state == envTokenUsable
+}
+
+func envToken(now time.Time) (*ExchangeResult, envTokenState) {
+	token := os.Getenv(TokenEnv)
+	if token == "" {
+		return nil, envTokenUnset
+	}
+	if !isPrintableASCII(token) {
+		return nil, envTokenUnusable
+	}
+	result, err := tokenexchange.Parse(token)
+	if errors.Is(err, tokenexchange.ErrNotJWS) {
+		return &ExchangeResult{Token: token}, envTokenUsable
+	}
+	if err != nil {
+		return nil, envTokenUnusable
+	}
+	if !result.ExpiresAt.IsZero() && !result.ExpiresAt.After(now.Add(tokenExpiryMargin)) {
+		return nil, envTokenExpired
+	}
+	return result, envTokenUsable
+}
+
+// isPrintableASCII also rejects a space: a space or line break would corrupt
+// the .npmrc and Gradle lines login writes later.
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // Obtain returns a token for the job.
 //
 // It uses the first of these that applies:
-//  1. A token exchanged for the CI/CD ID token in IDTokenEnv, presented to
+//  1. The token the CI/CD template exports in TokenEnv, as is, without a
+//     request.
+//  2. A token exchanged for the CI/CD ID token in IDTokenEnv, presented to
 //     the CI_SERVER_URL instance.
-//  2. A token exchanged for CI_JOB_TOKEN, when the ID token exchange fails
+//  3. A token exchanged for CI_JOB_TOKEN, when the ID token exchange fails
 //     with anything but a 409.
 //
-// When build attribution is required, Obtain fails instead of using the
-// second tier or an exchanged token that carries none. Without an ID token, it
-// exchanges with the client from Options.Legacy, or fails when build
-// attribution is required.
+// When build attribution is required, Obtain skips a TokenEnv token that
+// carries none, and fails instead of using the third tier or an exchanged
+// token that carries none. Without an ID token or TokenEnv, it exchanges with
+// the client from Options.Legacy, or fails when build attribution is required.
 func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 	strict, err := RequireAttribution(o.RequireAttribution)
 	if err != nil {
 		return &Outcome{}, err
 	}
 	idToken := os.Getenv(IDTokenEnv)
+	hasEnvToken := os.Getenv(TokenEnv) != ""
+
+	var bare *api.Client
+	var hostErr error
+	if hasEnvToken || idToken != "" {
+		bare, hostErr = presentableClient(o)
+	}
+
+	hostWarned := false
+	if hasEnvToken {
+		if hostErr != nil {
+			if strict {
+				return &Outcome{}, fmt.Errorf("%w: %s is not used: %w", ErrBuildAttributionRequired, TokenEnv, hostErr)
+			}
+			if idToken != "" {
+				warn(o, fmt.Sprintf("%s and %s are not used: %v. Exchanging without them.", TokenEnv, IDTokenEnv, hostErr))
+			} else {
+				warn(o, fmt.Sprintf("%s is not used: %v.", TokenEnv, hostErr))
+			}
+			hostWarned = true
+		} else {
+			result, state := envToken(time.Now())
+			switch {
+			case state == envTokenUnusable:
+				warn(o, fmt.Sprintf("%s is not a usable token.", TokenEnv))
+			case state == envTokenExpired:
+				warn(o, fmt.Sprintf("%s is expired or about to expire.", TokenEnv))
+			case strict && !result.BuildAttribution:
+				warn(o, TokenEnv+" carries no build attribution.")
+			default:
+				return &Outcome{Result: result}, nil
+			}
+		}
+	}
 
 	if idToken == "" {
 		if strict {
@@ -160,12 +268,13 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 		return obtainLegacy(ctx, o)
 	}
 
-	bare, hostErr := presentableClient(o)
 	if hostErr != nil {
 		if strict {
 			return &Outcome{}, fmt.Errorf("%w: %s is not presented: %w", ErrBuildAttributionRequired, IDTokenEnv, hostErr)
 		}
-		warn(o, fmt.Sprintf("%s is not presented: %v. Exchanging without it.", IDTokenEnv, hostErr))
+		if !hostWarned {
+			warn(o, fmt.Sprintf("%s is not presented: %v. Exchanging without it.", IDTokenEnv, hostErr))
+		}
 		return obtainLegacy(ctx, o)
 	}
 

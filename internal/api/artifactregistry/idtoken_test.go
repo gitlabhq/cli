@@ -585,26 +585,31 @@ func TestObtain_BareClientFailureWordingDiffersFromAHostMismatch(t *testing.T) {
 		mismatchWording = "applies only to the CI_SERVER_URL instance"
 	)
 
-	t.Run("warning", func(t *testing.T) {
-		build := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
-		mismatch := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
-		t.Setenv("CI_SERVER_URL", "http://gitlab.other.example.com")
+	for _, withEnvToken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("warning/env token=%t", withEnvToken), func(t *testing.T) {
+			build := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+			mismatch := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+			t.Setenv("CI_SERVER_URL", "http://gitlab.other.example.com")
+			if withEnvToken {
+				t.Setenv(TokenEnv, mintEnvToken(t, true, time.Now().Add(time.Hour)))
+			}
 
-		buildOpts := build.options()
-		buildOpts.BareClient = func() (*api.Client, error) { return nil, buildErr }
-		_, err := Obtain(t.Context(), buildOpts)
-		require.NoError(t, err)
-		_, err = Obtain(t.Context(), mismatch.options())
-		require.NoError(t, err)
+			buildOpts := build.options()
+			buildOpts.BareClient = func() (*api.Client, error) { return nil, buildErr }
+			_, err := Obtain(t.Context(), buildOpts)
+			require.NoError(t, err)
+			_, err = Obtain(t.Context(), mismatch.options())
+			require.NoError(t, err)
 
-		require.Len(t, build.warnings, 1)
-		assert.Contains(t, build.warnings[0], buildWording)
-		assert.Contains(t, build.warnings[0], "CI_SERVER_URL")
-		assert.NotContains(t, build.warnings[0], mismatchWording)
-		require.Len(t, mismatch.warnings, 1)
-		assert.Contains(t, mismatch.warnings[0], mismatchWording)
-		assert.NotContains(t, mismatch.warnings[0], buildWording)
-	})
+			require.Len(t, build.warnings, 1)
+			assert.Contains(t, build.warnings[0], buildWording)
+			assert.Contains(t, build.warnings[0], "CI_SERVER_URL")
+			assert.NotContains(t, build.warnings[0], mismatchWording)
+			require.Len(t, mismatch.warnings, 1)
+			assert.Contains(t, mismatch.warnings[0], mismatchWording)
+			assert.NotContains(t, mismatch.warnings[0], buildWording)
+		})
+	}
 
 	t.Run("strict error", func(t *testing.T) {
 		f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
@@ -691,12 +696,15 @@ func TestDefaultHostname(t *testing.T) {
 	tests := []struct {
 		name        string
 		idToken     string
+		envToken    string
 		ciServerURL string
 		want        string
 	}{
 		{name: "ID token and CI_SERVER_URL", idToken: testIDToken, ciServerURL: "https://gitlab.example.com", want: "gitlab.example.com"},
 		{name: "keeps the port", idToken: testIDToken, ciServerURL: "http://gitlab.example.com:8080/", want: "gitlab.example.com:8080"},
 		{name: "ignores the path", idToken: testIDToken, ciServerURL: "https://example.com/gitlab", want: "example.com"},
+		{name: "ARTIFACT_CENTRAL_TOKEN without an ID token", envToken: "opaque-value", ciServerURL: "https://gitlab.example.com", want: "gitlab.example.com"},
+		{name: "ARTIFACT_CENTRAL_TOKEN and CI_SERVER_URL unset", envToken: "opaque-value", want: "fallback.example.com"},
 		{name: "no ID token", ciServerURL: "https://gitlab.example.com", want: "fallback.example.com"},
 		{name: "CI_SERVER_URL unset", idToken: testIDToken, want: "fallback.example.com"},
 		{name: "CI_SERVER_URL without a host", idToken: testIDToken, ciServerURL: "gitlab.example.com", want: "fallback.example.com"},
@@ -706,6 +714,7 @@ func TestDefaultHostname(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(IDTokenEnv, tc.idToken)
+			t.Setenv(TokenEnv, tc.envToken)
 			t.Setenv("CI_SERVER_URL", tc.ciServerURL)
 
 			assert.Equal(t, tc.want, DefaultHostname("fallback.example.com"))
