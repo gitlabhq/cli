@@ -4,6 +4,7 @@ package tokenexchange
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -441,6 +442,20 @@ func TestParse(t *testing.T) {
 			assert.Nil(t, got)
 		})
 	}
+}
+
+func TestParse_DistinguishesAnUndecodableTokenFromOneNotInJWSForm(t *testing.T) {
+	segment := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	stringExp := segment(`{"alg":"HS256"}`) + "." + segment(`{"exp":"soon"}`) + ".sig"
+
+	got, err := Parse("not-a-jwt")
+	require.ErrorIs(t, err, ErrNotJWS)
+	assert.Nil(t, got)
+
+	got, err = Parse(stringExp)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotJWS)
+	assert.Nil(t, got)
 }
 
 func TestExchange_RequestOptionsReachTheServer(t *testing.T) {

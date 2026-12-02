@@ -155,12 +155,16 @@ func Exchange(ctx context.Context, gl *gitlab.Client, audience string, expiresIn
 	return newResult(resp.Token, claims), nil
 }
 
+// ErrNotJWS is returned by Parse for a token that is not in JWS compact form,
+// as opposed to one in that form whose claims cannot be decoded.
+var ErrNotJWS = errors.New("token is not in JWS compact form")
+
 // Parse decodes a token that did not come from Exchange, such as one a CI/CD
 // job already holds, into a Result. It requires the JWS compact form but none
 // of the claims, so a token without an expiry has a zero ExpiresAt.
 func Parse(token string) (*Result, error) {
 	if !jwtCompactRe.MatchString(token) {
-		return nil, errors.New("token is not in JWS compact form")
+		return nil, ErrNotJWS
 	}
 	claims, err := decodeUnverifiedClaims(token)
 	if err != nil {
