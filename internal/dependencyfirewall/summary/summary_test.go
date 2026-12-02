@@ -56,13 +56,10 @@ func TestRenderEmptyPrintsNoActivity(t *testing.T) {
 	assert.Contains(t, out.String(), "no Dependency Firewall activity recorded")
 }
 
-func TestRenderIncludesTitleAndTableHeaders(t *testing.T) {
+func TestRenderIncludesTitle(t *testing.T) {
 	t.Parallel()
 	out := renderBody(plainPalette(t), mixedEntries(), 1, 1)
 	assert.Contains(t, out, "GitLab Dependency Firewall")
-	assert.Contains(t, out, "PACKAGE")
-	assert.Contains(t, out, "VERSION")
-	assert.Contains(t, out, "REASON")
 }
 
 func TestRenderMixedSummaryLine(t *testing.T) {
@@ -122,19 +119,36 @@ func TestRenderLongPackageNameIsNotTruncated(t *testing.T) {
 	assert.NotContains(t, out, "...")
 }
 
-func TestRenderDrawsUnicodeBox(t *testing.T) {
+func TestRenderDrawsRulesBulletsAndTitleEdge(t *testing.T) {
 	t.Parallel()
 	out := renderBody(plainPalette(t), mixedEntries(), 1, 1)
-	for _, ch := range []string{"╭", "╮", "╰", "╯", "│", "├", "┤", "─"} {
-		assert.Contains(t, out, ch, "output should draw box char %q", ch)
+	for _, ch := range []string{"━", "─", "│", "•"} {
+		assert.Contains(t, out, ch)
+	}
+	for _, ch := range []string{"╭", "╮", "╰", "╯", "├", "┤", "═"} {
+		assert.NotContains(t, out, ch, "output must not draw %q", ch)
 	}
 }
 
-// TestRenderBoxIsAligned strips color and asserts every box line — borders AND
-// content rows — has the same visible width, in both color states. This is the
-// invariant that keeps the right border straight.
-func TestRenderBoxIsAligned(t *testing.T) {
+func TestRenderPutsEachReasonUnderItsPackage(t *testing.T) {
 	t.Parallel()
+	out := renderBody(plainPalette(t), mixedEntries(), 1, 1)
+	assert.Equal(t, []string{
+		"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+		"│ ✖  GitLab Dependency Firewall",
+		"│ 1 blocked, 1 warning",
+		"───────────────────────────────",
+		"• ✖  lodash 4.17.21",
+		"     policy violation",
+		"• ▲  left-pad 1.3.0",
+		"     Deprecated package",
+		"───────────────────────────────",
+	}, strings.Split(strings.Trim(out, "\n"), "\n"))
+}
+
+func TestRenderLeavesLongReasonsForTheViewerToWrap(t *testing.T) {
+	t.Parallel()
+	longReason := "Package 'chalk' violates '" + strings.Repeat("a very long policy name ", 8) + "' policy (license rule)"
 	for _, tc := range []struct {
 		name string
 		p    palette
@@ -144,24 +158,31 @@ func TestRenderBoxIsAligned(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// A crafted reason with control characters must not widen the box.
-			entries := []verdict.Entry{
-				{Package: "lodash", Version: "4.17.21", Verdict: verdict.Blocked, Reason: "policy\tviolation\nsecond line"},
-				{Package: "left-pad", Version: "1.3.0", Verdict: verdict.Warning, Reason: "Deprecated package"},
-			}
-			out := renderBody(tc.p, entries, 1, 1)
+			out := renderBody(tc.p, append(mixedEntries(), verdict.Entry{
+				Package: "chalk", Version: "4.1.2", Verdict: verdict.Warning, Reason: longReason,
+			}, verdict.Entry{
+				Package: "lodash", Version: "4.17.21", Verdict: verdict.Blocked, Reason: "policy\tviolation\nsecond\x1b[31m line",
+			}, verdict.Entry{
+				Verdict: verdict.Blocked, Reason: "request could not be parsed",
+			}), 3, 2)
+			lines := strings.Split(strings.Trim(out, "\n"), "\n")
 
-			var width int
-			seen := false
-			for line := range strings.SplitSeq(strings.Trim(out, "\n"), "\n") {
-				w := text.StringWidth(line)
-				if !seen {
-					width, seen = w, true
-					continue
+			assert.Contains(t, lines, reasonIndent+tc.p.c.Gray(sanitizeCell(longReason)), "a long reason stays on one line")
+			rules := 0
+			for _, line := range lines {
+				plain := text.Strip(line)
+				assert.Equal(t, strings.TrimRight(plain, " "), plain, "no line is padded on the right: %q", plain)
+				assert.False(t, strings.HasSuffix(plain, "│"), "no right-hand border: %q", plain)
+				switch {
+				case strings.HasPrefix(plain, "━"), strings.HasPrefix(plain, "─"):
+					rules++
+					assert.Equal(t, maxRuleWidth, text.StringWidth(line), "rules cap at maxRuleWidth: %q", plain)
+				case strings.HasPrefix(plain, "│ "), strings.HasPrefix(plain, "• "), strings.HasPrefix(plain, reasonIndent):
+				default:
+					assert.Fail(t, "unexpected line; a newline in a cell leaked", "%q", plain)
 				}
-				assert.Equal(t, width, w, "every box line must be the same visible width: %q", text.Strip(line))
 			}
-			assert.True(t, seen, "expected box lines")
+			assert.Equal(t, 3, rules, "heavy rule on top, single rules under the title and at the bottom")
 		})
 	}
 }
@@ -212,7 +233,7 @@ func TestReasonOrDash(t *testing.T) {
 }
 
 // TestRenderSanitizesPackageAndVersion pins that a crafted package name or
-// version can't inject control characters or tear the box.
+// version can't inject control characters or break the layout.
 func TestRenderSanitizesPackageAndVersion(t *testing.T) {
 	t.Parallel()
 	entries := []verdict.Entry{

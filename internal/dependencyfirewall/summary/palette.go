@@ -10,7 +10,7 @@ import (
 // palette renders the summary's colors by delegating to an iostreams
 // ColorPalette, so the ANSI escapes (truecolor, 256-color, NO_COLOR handling)
 // stay owned by iostreams. The palette is sourced from ColorForCILogs so the
-// box keeps its color in GitLab CI job logs, which are not a TTY.
+// summary keeps its color in GitLab CI job logs, which are not a TTY.
 type palette struct {
 	c *iostreams.ColorPalette
 }
@@ -19,8 +19,8 @@ func newPalette(io *iostreams.IOStreams) palette {
 	return palette{c: io.ColorForCILogs()}
 }
 
-// accent returns the colorizer for the box border and title, keyed off the
-// worst verdict in the run.
+// accent returns the colorizer for the left edge, rules and verdict icons,
+// keyed off the worst verdict in the run.
 func (p palette) accent(v verdict.Verdict) func(string) string {
 	switch v {
 	case verdict.Blocked:

@@ -223,7 +223,7 @@ func TestExitErrorPropagates(t *testing.T) {
 }
 
 // TestChildNeverRanErrorIsNotSilenced covers the path where the package
-// manager never actually executed (e.g. fork/exec failure). No summary box is
+// manager never actually executed (e.g. fork/exec failure). No summary is
 // rendered in that case, so the error must stay visible — silencing it would
 // exit non-zero with nothing printed.
 func TestChildNeverRanErrorIsNotSilenced(t *testing.T) {
