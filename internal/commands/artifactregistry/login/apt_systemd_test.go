@@ -37,6 +37,7 @@ func TestLogin_Apt_PrintsTheSystemdUnits(t *testing.T) {
 	assert.Contains(t, stdout, "ExecStart=/usr/bin/glab artifact-registry login --apt --registry "+aptRegistry+" --duration 2h0m0s --hostname gitlab.example.com\n")
 	assert.Contains(t, stdout, "OnBootSec=1min\nOnUnitActiveSec=40min\nOnCalendar=*-*-* *:0/40:00\nPersistent=true\nAccuracySec=1s\n")
 	assert.Contains(t, stdout, "TimeoutStartSec=5min\nRestart=on-failure\nRestartSec=30s\n")
+	assert.Contains(t, stdout, "After=network-online.target\nStartLimitIntervalSec=40min\nStartLimitBurst=5\n", "without a start limit, Restart= retries a failure that cannot clear every 30 seconds")
 	assert.Contains(t, stdout, "needs systemd 244 or later", "older systemd refuses Restart= in a oneshot service")
 	assert.Contains(t, stdout, "WantedBy=timers.target\n")
 	assert.Contains(t, stdout, "Environment=\"GITLAB_HOST=gitlab.example.com\"\n", "an environment token resolves only for a host config.IsTrustedHost accepts")
@@ -146,12 +147,16 @@ func TestLogin_Apt_WarnsWhenAnotherUserCanChangeWhatTheTimerRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(root, "etc", "apt"), 0o755))
-			srv, _ := tokenServer(t, aptToken(t), &wireRequest{})
+			key := testKey(t, 0)
+			token := aptToken(t)
+			registry := &fakeRegistry{token: token, primary: fingerprintOf(key), keyASC: armorKeys(t, key)}
+			srv, _ := tokenServer(t, token, &wireRequest{})
 			seen := map[string]bool{}
 			exec := tokenexchangetest.NewTestExec(t, srv, func(f cmdutils.Factory) *cobra.Command {
 				return newCmd(f, "linux", defaultDNFHost(), aptHost{
-					aptRoot:    root,
-					executable: func() (string, error) { return "/home/alice/go/bin/glab", nil },
+					aptRoot:            root,
+					registryHTTPClient: registry.client(t),
+					executable:         func() (string, error) { return "/home/alice/go/bin/glab", nil },
 					rootOnlyWritable: func(path string, parent bool) (string, error) {
 						seen[path] = parent
 						if slices.Contains(tc.bad, path) {
@@ -182,9 +187,17 @@ func TestLogin_Apt_ExecStartFallsBackToABareGlab(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc", "apt"), 0o755))
-	srv, _ := tokenServer(t, aptToken(t), &wireRequest{})
+	key := testKey(t, 0)
+	token := aptToken(t)
+	registry := &fakeRegistry{token: token, primary: fingerprintOf(key), keyASC: armorKeys(t, key)}
+	srv, _ := tokenServer(t, token, &wireRequest{})
 	exec := tokenexchangetest.NewTestExec(t, srv, func(f cmdutils.Factory) *cobra.Command {
-		return newCmd(f, "linux", defaultDNFHost(), aptHost{aptRoot: root, executable: func() (string, error) { return "", errors.New("no /proc") }, rootOnlyWritable: rootOwned})
+		return newCmd(f, "linux", defaultDNFHost(), aptHost{
+			aptRoot:            root,
+			executable:         func() (string, error) { return "", errors.New("no /proc") },
+			rootOnlyWritable:   rootOwned,
+			registryHTTPClient: registry.client(t),
+		})
 	}, aptTerminal(t))
 
 	out, err := exec("--apt --registry " + aptRegistry)

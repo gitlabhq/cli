@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -64,7 +65,7 @@ type writer struct {
 	acceptsConfigFile bool
 	// validate, when set, runs the writer's own checks after the shared ones.
 	validate func(o *options) error
-	login    func(o *options, alias string, result *artifactregistry.ExchangeResult) error
+	login    func(ctx context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error
 }
 
 var writers = []writer{
@@ -74,7 +75,7 @@ var writers = []writer{
 		needsAlias:        true,
 		needsURL:          false,
 		acceptsConfigFile: true,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
 			if err := loginMaven(o.configFile, alias, result.Token); err != nil {
 				return err
 			}
@@ -87,7 +88,7 @@ var writers = []writer{
 		usage:      "Configure Gradle to authenticate against the registry. Writes to ~/.gradle/gradle.properties.",
 		needsAlias: true,
 		needsURL:   true,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
 			if err := loginGradle(o.registry, alias, result.Token); err != nil {
 				return err
 			}
@@ -104,7 +105,7 @@ var writers = []writer{
 		usage:      "Configure npm to authenticate against the registry. Writes to ~/.npmrc.",
 		needsAlias: false,
 		needsURL:   true,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
 			if err := loginNpm(o.registryURL, result.Token); err != nil {
 				return err
 			}
@@ -123,7 +124,7 @@ var writers = []writer{
 		needsAlias:        false,
 		needsURL:          true,
 		acceptsConfigFile: true,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
 			written, skipped, err := loginSbt(o.configFile, o.registryURL, result.Token)
 			if err != nil {
 				return err
@@ -145,7 +146,7 @@ var writers = []writer{
 		usage:      "Configure Yarn 2 or later to authenticate against the registry. Writes to ~/.yarnrc.yml. For Yarn 1, use --npm.",
 		needsAlias: false,
 		needsURL:   true,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
 			shadowed, err := loginYarn(o.registryURL, result.Token)
 			if err != nil {
 				return err
@@ -163,12 +164,12 @@ var writers = []writer{
 	},
 	{
 		flag:       "apt",
-		usage:      "Configure apt to authenticate against a Debian repository. Linux only. Writes /etc/apt/auth.conf.d/{repository}.conf, so run it as root.",
+		usage:      "Configure apt to authenticate against a Debian repository. Linux only. Writes /etc/apt/auth.conf.d/{repository}.conf and /etc/apt/keyrings/{repository}.asc, so run it as root.",
 		needsAlias: false,
 		needsURL:   true,
 		validate:   (*options).validateApt,
-		login: func(o *options, alias string, result *artifactregistry.ExchangeResult) error {
-			return o.loginApt(result)
+		login: func(ctx context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
+			return o.loginApt(ctx, result)
 		},
 	},
 }
@@ -196,6 +197,7 @@ type options struct {
 	// f.ApiClient: see its wiring in newCmd. A field rather
 	// than an inline call so a test can assert which host it is built for.
 	credHelperApiClient func(repoHost string) (*api.Client, error)
+	registryAPIClient   func(repoHost string) (*api.Client, error)
 	cfg                 config.Config
 	defaultHostname     string
 	// resolvedHostname is the host run exchanged the token with: --hostname,
@@ -241,6 +243,8 @@ type options struct {
 	aptWritable func(dir string) error
 	// apt is the parsed --registry, set by validate on the --apt path.
 	apt *aptRepository
+	// keyFingerprints is --key-fingerprint, normalized by validate.
+	keyFingerprints []string
 
 	// refresh is the mode the --dnf refresh timer runs in.
 	refresh        bool
@@ -255,12 +259,27 @@ type options struct {
 }
 
 // aptHost is what --apt reads from the machine it runs on, so a test can
-// reach the Linux-only path on any platform without writing to /etc.
+// reach the Linux-only path on any platform without writing to /etc or
+// calling a real registry.
 type aptHost struct {
 	// aptRoot is the directory --apt writes etc/apt under.
 	aptRoot          string
 	executable       func() (string, error)
 	rootOnlyWritable func(path string, parent bool) (string, error)
+	// registryHTTPClient sends --apt's requests to the Artifact Registry.
+	// When it is nil, run builds it with newRegistryAPIClient.
+	registryHTTPClient *http.Client
+}
+
+// newRegistryAPIClient builds the client for --apt's Artifact Registry
+// requests from the GitLab host's settings: its proxy, CA and client
+// certificate, but never its skip_tls_verify. The registry is another host,
+// and these requests decide which keys apt trusts as root, so an unverified
+// connection would let anyone on the path pick them.
+func newRegistryAPIClient(cfg config.Config, userAgent string) func(repoHost string) (*api.Client, error) {
+	return func(repoHost string) (*api.Client, error) {
+		return api.NewClientFromConfig(repoHost, cfg, false, userAgent, api.WithoutAuthentication(), api.WithVerifiedTLS())
+	}
 }
 
 // NewCmd returns the `glab artifact-registry login` command.
@@ -290,11 +309,12 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 		credHelperApiClient: func(repoHost string) (*api.Client, error) {
 			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutTokenFromEnvironment())
 		},
-		cfg:             f.Config(),
-		defaultHostname: f.DefaultHostname(),
-		supportedOS:     dockercredhelper.Supported,
-		dnfTarget:       dnfRepo{host: dnf},
-		executor:        f.Executor(),
+		registryAPIClient: newRegistryAPIClient(f.Config(), f.BuildInfo().UserAgent()),
+		cfg:               f.Config(),
+		defaultHostname:   f.DefaultHostname(),
+		supportedOS:       dockercredhelper.Supported,
+		dnfTarget:         dnfRepo{host: dnf},
+		executor:          f.Executor(),
 	}
 
 	toolFlags := make([]bool, len(writers))
@@ -363,17 +383,36 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  so run it as root. Root needs its own GitLab credential, because
 			  %[1]ssudo%[1]s resets %[1]sHOME%[1]s and drops %[1]sGITLAB_TOKEN%[1]s. Run
 			  %[1]ssudo glab auth login%[1]s first, or pass
-			  %[1]ssudo --preserve-env=GITLAB_TOKEN%[1]s. %[1]s--registry%[1]s is the
+			  %[1]ssudo --preserve-env=GITLAB_TOKEN,GITLAB_HOST%[1]s. %[1]sglab%[1]s
+			  sends %[1]sGITLAB_TOKEN%[1]s only to the default host, so set
+			  %[1]sGITLAB_HOST%[1]s to your GitLab host unless it is GitLab.com.
+			  %[1]s--registry%[1]s is the
 			  https URL of the Debian repository,
-			  which ends in %[1]s/{namespace}/debian/{repository}%[1]s. On a
-			  terminal, the command prints the %[1]s.sources%[1]s entry to add. You choose its suite and
+			  which ends in %[1]s/{namespace}/debian/{repository}%[1]s. The command
+			  also downloads the repository's public keys from %[1]skey.asc%[1]s into
+			  %[1]s/etc/apt/keyrings/{repository}.asc%[1]s. Before it writes them, it
+			  checks every key against the fingerprints of the repository's
+			  selected signing keys. It reads those fingerprints from the Artifact
+			  Registry API, which needs the %[1]sread_repository%[1]s permission. To
+			  skip the read, pass each fingerprint the Artifact Registry UI shows
+			  with %[1]s--key-fingerprint%[1]s. Each run downloads the keys again.
+			  With fingerprints from the API, a key rotation needs no extra step.
+			  With %[1]s--key-fingerprint%[1]s, the flags must name exactly the keys
+			  %[1]skey.asc%[1]s serves, so every run fails the key check during a
+			  rotation until you change them: add the new key's fingerprint when
+			  %[1]skey.asc%[1]s starts to serve it, and remove the old one when it
+			  stops. The same goes for the flags in the timer or cron line. When
+			  the keyring already exists, a failed key check is a warning: the
+			  command keeps the old keyring and still succeeds. On a terminal, the
+			  command prints the %[1]s.sources%[1]s entry to add. You choose its suite and
 			  component. The files are named after the repository only, so one
 			  machine can use one repository of each name: logging in to a second
 			  repository with the same name, in another namespace or on another
 			  host, replaces the first one's files. It also prints
 			  a systemd service and timer that re-run the command every third of
 			  %[1]s--duration%[1]s and after a resume from suspend, and retry a
-			  failed run after 30 seconds. The retry needs systemd 244 or later.
+			  failed run after 30 seconds, at most five starts in each interval.
+			  The retry needs systemd 244 or later.
 			  The timer cannot see
 			  this login's %[1]sGITLAB_TOKEN%[1]s or a token in the keyring. It
 			  reads a token from glab's configuration file, which
@@ -463,7 +502,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			glab artifact-registry login --sbt --registry https://ar.example.com --duration 2h
 
 			# Configure apt to authenticate against a Debian repository for two hours
-			sudo --preserve-env=GITLAB_TOKEN glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
+			sudo --preserve-env=GITLAB_TOKEN,GITLAB_HOST glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
 
 			# Configure Maven through a settings.xml passed to mvn with -s
 			glab artifact-registry login --maven --registry https://ar.example.com --config-file ~/.m2/ci-settings.xml
@@ -521,6 +560,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	// accepted, and run() says it did nothing.
 	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker and --dnf.")
 	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance.")
+	fl.StringArrayVar(&opts.keyFingerprints, "key-fingerprint", nil, "Fingerprint of a repository signing key to trust (apt only). Repeat for each selected key. Skips reading the fingerprints from the Artifact Registry API, which needs read_repository.")
 
 	return cmd
 }
@@ -727,6 +767,9 @@ func (o *options) run(ctx context.Context) error {
 	if o.configFile != "" && (o.writer == nil || !o.writer.acceptsConfigFile) {
 		o.io.LogErrorf("%s --config-file is ignored outside --maven/--sbt logins.\n", o.io.Color().WarnIcon())
 	}
+	if len(o.keyFingerprints) > 0 && o.apt == nil {
+		o.io.LogErrorf("%s --key-fingerprint is ignored outside --apt logins.\n", o.io.Color().WarnIcon())
+	}
 	if o.noRefreshTimer && !o.dnf {
 		o.io.LogErrorf("%s --no-refresh-timer is ignored outside --dnf logins.\n", o.io.Color().WarnIcon())
 	}
@@ -785,12 +828,19 @@ func (o *options) run(ctx context.Context) error {
 		return err
 	}
 
+	if o.apt != nil && o.registryHTTPClient == nil {
+		registryClient, err := o.registryAPIClient(hostname)
+		if err != nil {
+			return err
+		}
+		o.registryHTTPClient = registryClient.HTTPClient()
+	}
 	result, err := artifactregistry.NewClient(apiClient.Lab()).ExchangeToken(ctx, o.duration)
 	if err != nil {
 		return fmt.Errorf("failed to get artifact registry token: %w", err)
 	}
 
-	return o.writer.login(o, alias, result)
+	return o.writer.login(ctx, o, alias, result)
 }
 
 // configFileSuffix names --config-file in a success message, so a mistyped

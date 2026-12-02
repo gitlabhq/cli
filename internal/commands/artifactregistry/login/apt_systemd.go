@@ -105,6 +105,9 @@ func (o *options) aptExecStart(executable string) string {
 	if o.hostname != "" {
 		args = append(args, "--hostname", o.hostname)
 	}
+	for _, fingerprint := range o.keyFingerprints {
+		args = append(args, "--key-fingerprint", fingerprint)
+	}
 
 	quoted := make([]string, len(args))
 	for i, arg := range args {
@@ -230,7 +233,8 @@ func (o *options) printAptUnits() {
 To refresh the credential before it expires, save these two units and run
 `+"`systemctl daemon-reload && systemctl enable --now %[1]s.timer`"+`.
 The timer re-runs this command every %[2]s, a third of --duration, and after a
-resume from suspend. The service retries a failed run after 30 seconds.
+resume from suspend. The service retries a failed run after 30 seconds, and
+systemd starts it at most five times in each %[2]s.
 Restart= in a oneshot service needs systemd 244 or later, so on Debian 10,
 Ubuntu 18.04 or older, remove the Restart= and RestartSec= lines.
 %[5]s
@@ -241,6 +245,8 @@ Do not put the token in the unit itself: unit files are world-readable.
 Description=Refresh the apt credential for %[3]s
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=%[2]s
+StartLimitBurst=5
 
 [Service]
 Type=oneshot
