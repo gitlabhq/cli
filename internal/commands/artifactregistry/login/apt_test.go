@@ -23,17 +23,34 @@ import (
 
 const aptRegistry = "https://ar.example.com/acme/debian/apt-internal"
 
-// aptExec wires the command to a token exchange that returns wantToken, with a
-// temporary directory standing in for / and goos for runtime.GOOS. The
-// directory holds an empty etc/apt, as a host with apt installed does.
+// aptExec wires the command to a token exchange that returns wantToken and to
+// a registry that serves one selected key, with a temporary directory standing
+// in for / and goos for runtime.GOOS. The directory holds an empty etc/apt, as
+// a host with apt installed does.
 func aptExec(t *testing.T, wantToken, goos string, opts ...cmdtest.FactoryOption) (cmdtest.CmdExecFunc, string, func() int32) {
 	t.Helper()
 
+	key := testKey(t, 0)
+	return aptExecWith(t, wantToken, goos, &fakeRegistry{
+		primary: fingerprintOf(key),
+		keyASC:  armorKeys(t, key),
+	}, opts...)
+}
+
+func aptExecWith(t *testing.T, wantToken, goos string, registry *fakeRegistry, opts ...cmdtest.FactoryOption) (cmdtest.CmdExecFunc, string, func() int32) {
+	t.Helper()
+
+	registry.token = wantToken
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc", "apt"), 0o755))
 	srv, count := tokenServer(t, wantToken, &wireRequest{})
 	exec := tokenexchangetest.NewTestExec(t, srv, func(f cmdutils.Factory) *cobra.Command {
-		return newCmd(f, goos, defaultDNFHost(), aptHost{aptRoot: root, executable: func() (string, error) { return "/usr/bin/glab", nil }, rootOnlyWritable: rootOwned})
+		return newCmd(f, goos, defaultDNFHost(), aptHost{
+			aptRoot:            root,
+			executable:         func() (string, error) { return "/usr/bin/glab", nil },
+			rootOnlyWritable:   rootOwned,
+			registryHTTPClient: registry.client(t),
+		})
 	}, append([]cmdtest.FactoryOption{aptTerminal(t)}, opts...)...)
 	return exec, root, count.Load
 }
@@ -93,29 +110,7 @@ func TestLogin_Apt_PrintsTheSourcesEntry(t *testing.T) {
 	assert.Contains(t, stdout, "/etc/apt/sources.list.d/apt-internal.sources")
 	assert.Contains(t, stdout, "URIs: "+aptRegistry+"\n", "the trailing slash must not reach the .sources entry")
 	assert.Contains(t, stdout, "Signed-By: /etc/apt/keyrings/apt-internal.asc\n")
-	assert.Contains(t, stdout, "  sudo install -d -m 0755 /etc/apt/keyrings\n  sudo curl ", "the keyrings directory is root-owned, and missing before Debian 12 and Ubuntu 22.04")
-	assert.Contains(t, stdout, "--output /etc/apt/keyrings/apt-internal.asc "+aptRegistry+"/key.asc")
-}
-
-func TestLogin_Apt_PrintedGetTokenKeepsTheHostname(t *testing.T) {
-	tests := []struct {
-		name string
-		args string
-		want string
-	}{
-		{name: "no --hostname", args: "", want: `"token:$(glab artifact-registry get-token)"`},
-		{name: "--hostname", args: " --hostname gitlab.example.com", want: `"token:$(glab artifact-registry get-token --hostname gitlab.example.com)"`},
-		{name: "--hostname with shell characters", args: ` --hostname 'a$b;c'`, want: `"token:$(glab artifact-registry get-token --hostname 'a$b;c')"`},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			exec, _, _ := aptExec(t, aptToken(t), "linux")
-
-			out, err := exec("--apt --registry " + aptRegistry + tc.args)
-			require.NoError(t, err)
-			assert.Contains(t, out.OutBuf.String(), tc.want)
-		})
-	}
+	assert.NotContains(t, stdout, "curl", "glab installs the keys itself")
 }
 
 func TestLogin_Apt_RewritesAnExistingFile(t *testing.T) {
@@ -135,12 +130,17 @@ func TestLogin_Apt_RewritesAnExistingFile(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "a rewrite must tighten a file another tool left readable")
 }
 
+// TestLogin_Apt_KeepsAPathPrefixInTheMachine also pins the prefix on both
+// registry routes: fakeRegistry matches the exact path.
 func TestLogin_Apt_KeepsAPathPrefixInTheMachine(t *testing.T) {
-	token := aptToken(t)
-	exec, root, _ := aptExec(t, token, "linux")
+	key := testKey(t, 0)
+	registry := &fakeRegistry{prefix: "/prefix", primary: fingerprintOf(key), keyASC: armorKeys(t, key)}
+	exec, root, _ := aptExecWith(t, aptToken(t), "linux", registry)
 
 	_, err := exec("--apt --registry https://ar.example.com:8443/prefix/acme/debian/apt-internal")
 	require.NoError(t, err)
+	assert.EqualValues(t, 1, registry.apiCalls.Load())
+	assert.EqualValues(t, 1, registry.keyCalls.Load())
 
 	got, err := os.ReadFile(authConfPath(root))
 	require.NoError(t, err)

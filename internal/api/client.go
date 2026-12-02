@@ -341,6 +341,8 @@ type fromConfigOptions struct {
 
 	sameHostRedirectsOnly bool
 
+	verifyTLS bool
+
 	transports *TransportCache
 }
 
@@ -393,6 +395,18 @@ func WithFallbackCAFile(path string) FromConfigOption {
 func WithSameHostRedirectsOnly() FromConfigOption {
 	return func(o *fromConfigOptions) {
 		o.sameHostRedirectsOnly = true
+	}
+}
+
+// WithVerifiedTLS ignores the host's skip_tls_verify and keeps the rest of its
+// transport settings (proxy, CA, client certificate).
+//
+// Use it for a request to a host other than the GitLab host, where the user's
+// skip_tls_verify was never meant to apply, such as the Artifact Registry
+// requests that decide which signing keys apt trusts.
+func WithVerifiedTLS() FromConfigOption {
+	return func(o *fromConfigOptions) {
+		o.verifyTLS = true
 	}
 }
 
@@ -466,7 +480,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	if isEnvironmentPAT && !isEnvironmentOAuth2 {
 		isOAuth2 = false
 	}
-	skipTlsVerify := SkipsTLSVerify(cfg, repoHost)
+	skipTlsVerify := !fromCfg.verifyTLS && SkipsTLSVerify(cfg, repoHost)
 	caCert, _ := cfg.Get(repoHost, "ca_cert")
 	if caCert == "" && fromCfg.fallbackCAFile != "" {
 		switch data, err := os.ReadFile(fromCfg.fallbackCAFile); {

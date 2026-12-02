@@ -646,6 +646,36 @@ hosts:
 	assert.Equal(t, "from-config", gotHeader)
 }
 
+// TestNewClientFromConfig_WithVerifiedTLSIgnoresSkipTLSVerify pins both sides:
+// the same host's skip_tls_verify lets the self-signed server through, and
+// WithVerifiedTLS refuses it.
+func TestNewClientFromConfig_WithVerifiedTLSIgnoresSkipTLSVerify(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	hostname := strings.TrimPrefix(server.URL, "https://")
+	cfg := config.NewFromString(fmt.Sprintf("---\nhosts:\n  %s:\n    skip_tls_verify: \"true\"\n", hostname))
+
+	get := func(opts ...FromConfigOption) error {
+		client, err := NewClientFromConfig(hostname, cfg, false, "test-agent", append([]FromConfigOption{WithoutAuthentication()}, opts...)...)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
+		require.NoError(t, err)
+		resp, err := client.HTTPClient().Do(req)
+		if err == nil {
+			require.NoError(t, resp.Body.Close())
+		}
+		return err
+	}
+
+	require.NoError(t, get(), "skip_tls_verify must still apply without the option")
+	err := get(WithVerifiedTLS())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "certificate")
+}
+
 func TestNewClientFromConfig_WithoutAuthenticationSkipsKeyringRead(t *testing.T) {
 	t.Setenv("GITLAB_TOKEN", "")
 	keyring.MockInitWithError(errors.New("keyring locked"))
