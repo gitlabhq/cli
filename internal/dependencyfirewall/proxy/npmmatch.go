@@ -26,16 +26,7 @@ func (m NPMMatcher) Match(req *http.Request) Match {
 	if req.Method == http.MethodPut {
 		return npmUpload(req, m.limits.orDefault())
 	}
-	name, version, ok := npmTarball(req.URL.Path)
-	if !ok {
-		return Match{}
-	}
-	return Match{
-		Matched:    true,
-		Pass:       true,
-		Coordinate: policy.Coordinate{Ecosystem: "npm", Name: name, Version: version},
-		Operation:  policy.Download,
-	}
+	return npmTarball(req.URL.Path)
 }
 
 // npmTarballRegexp matches the npm registry tarball URL shape for both
@@ -45,7 +36,7 @@ func (m NPMMatcher) Match(req *http.Request) Match {
 //	/left-pad/-/left-pad-1.3.0.tgz
 //	/@babel/core/-/core-7.24.0.tgz
 //	/artifactory/api/npm/npm/left-pad/-/left-pad-1.3.0.tgz
-//	/api/v4/projects/1/packages/npm/@scope/pkg/-/pkg-1.0.0.tgz
+//	/api/v4/projects/1/packages/npm/@scope/pkg/-/@scope/pkg-1.0.0.tgz
 //
 // The tarball shape ("/-/" separator + ".tgz") is the reliable enforcement
 // signal; the leading path segments vary by registry (public npm, Artifactory,
@@ -58,33 +49,45 @@ func (m NPMMatcher) Match(req *http.Request) Match {
 //
 //	name    — full package name including optional @scope/
 //	short   — bare package name without scope (used in the filename)
+//	scope   — optional "@scope/" before the filename, which Artifactory and
+//	          GitLab's package registry serve and the public registry omits
 //	file    — filename base "<short>-<version>"
 //
 // Go's RE2 engine has no backreferences, so the regexp cannot assert that
-// the filename repeats the short name; npmTarball verifies that "file"
-// starts with "short-" and derives the version from the remainder.
+// the filename repeats the scope and short name; npmTarball verifies that
+// "scope", when present, is the package's own scope, failing closed when it
+// isn't, and that "file" starts with "short-", and derives the version from
+// the remainder.
 var npmTarballRegexp = regexp.MustCompile(
-	`(?:^|/)(?P<name>(?:@[^/]+/)?(?P<short>[^/]+))/-/(?P<file>[^/]+)\.tgz$`,
+	`(?:^|/)(?P<name>(?:@[^/]+/)?(?P<short>[^/]+))/-/(?P<scope>@[^/]+/)?(?P<file>[^/]+)\.tgz$`,
 )
 
-// npmTarball parses "/<name>/-/<file>-<version>.tgz" (scoped:
-// "/@scope/name/-/name-<version>.tgz").
-func npmTarball(path string) (string, string, bool) {
+// npmTarball matches "/<name>/-/<file>-<version>.tgz" (scoped:
+// "/@scope/name/-/name-<version>.tgz" or "/@scope/name/-/@scope/name-<version>.tgz").
+func npmTarball(path string) Match {
 	m := npmTarballRegexp.FindStringSubmatch(path)
 	if m == nil {
-		return "", "", false
+		return Match{}
 	}
 	name := m[npmTarballRegexp.SubexpIndex("name")]
 	short := m[npmTarballRegexp.SubexpIndex("short")]
 	file := m[npmTarballRegexp.SubexpIndex("file")]
 	if name == "" || short == "" {
-		return "", "", false
+		return Match{}
+	}
+	if scope := m[npmTarballRegexp.SubexpIndex("scope")]; scope != "" && name != scope+short {
+		return unparseableMatch("npm", policy.Download, "npm tarball filename names a different scope than its package")
 	}
 	version, ok := strings.CutPrefix(file, short+"-")
 	if !ok || version == "" {
-		return "", "", false
+		return Match{}
 	}
-	return name, version, true
+	return Match{
+		Matched:    true,
+		Pass:       true,
+		Coordinate: policy.Coordinate{Ecosystem: "npm", Name: name, Version: version},
+		Operation:  policy.Download,
+	}
 }
 
 // npmUpload reads a publish body to extract the name and the single version

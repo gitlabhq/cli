@@ -47,7 +47,9 @@ func TestNPMMatchPathPrefixedRegistryTarball(t *testing.T) {
 		"artifactory":            {"/artifactory/api/npm/npm/left-pad/-/left-pad-1.3.0.tgz", "left-pad", "1.3.0"},
 		"gitlab packages":        {"/api/v4/projects/1/packages/npm/left-pad/-/left-pad-1.3.0.tgz", "left-pad", "1.3.0"},
 		"scoped under prefix":    {"/artifactory/api/npm/npm/@babel/core/-/core-7.24.0.tgz", "@babel/core", "7.24.0"},
-		"gitlab scoped packages": {"/api/v4/projects/1/packages/npm/@scope/pkg/-/pkg-1.0.0.tgz", "@scope/pkg", "1.0.0"},
+		"gitlab scoped packages": {"/api/v4/projects/1/packages/npm/@scope/pkg/-/@scope/pkg-1.0.0.tgz", "@scope/pkg", "1.0.0"},
+		"gitlab single scope":    {"/api/v4/projects/1/packages/npm/@scope/pkg/-/pkg-1.0.0.tgz", "@scope/pkg", "1.0.0"},
+		"artifactory scoped":     {"/artifactory/api/npm/npm-virtual/@acme/widget/-/@acme/widget-1.0.0.tgz", "@acme/widget", "1.0.0"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -56,6 +58,24 @@ func TestNPMMatchPathPrefixedRegistryTarball(t *testing.T) {
 			assert.True(t, m.Matched, "path-prefixed registry tarball must be inspected, not forwarded uninspected")
 			assert.True(t, m.Pass)
 			assert.Equal(t, policy.Coordinate{Ecosystem: "npm", Name: c.name, Version: c.version}, m.Coordinate)
+			assert.Equal(t, policy.Download, m.Operation)
+		})
+	}
+}
+
+func TestNPMMatchTarballScopeMismatchFailsClosed(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"filename scope differs from directory scope": "/artifactory/api/npm/npm-virtual/@a/pkg/-/@b/pkg-1.0.0.tgz",
+		"scoped filename under unscoped directory":    "/artifactory/api/npm/npm-virtual/pkg/-/@a/pkg-1.0.0.tgz",
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := NPMMatcher{}.Match(get(path))
+			assert.True(t, m.Matched, "a tarball download must not be forwarded unchecked")
+			assert.False(t, m.Pass, "a tarball whose filename names another scope must be blocked")
+			assert.Equal(t, "npm", m.Coordinate.Ecosystem)
 			assert.Equal(t, policy.Download, m.Operation)
 		})
 	}
