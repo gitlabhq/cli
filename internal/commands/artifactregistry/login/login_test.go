@@ -23,6 +23,7 @@ import (
 
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/api/artifactregistry"
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -1347,4 +1348,30 @@ func TestLogin_Docker_BadRegistryIsReportedAheadOfThePlatform(t *testing.T) {
 	err := o.validate()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must not contain a path")
+}
+
+func TestLogin_NoRefreshTimerIgnoredOutsideDNFWarning(t *testing.T) {
+	token := tokenexchangetest.MakeJWT(t, jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	})
+	srv, _ := tokenServer(t, token, &wireRequest{})
+	setHome(t, t.TempDir())
+	exec := newWriterTestExec(t, srv)
+
+	out, err := exec("--npm --no-refresh-timer --registry https://ar.example.com")
+	require.NoError(t, err)
+
+	assert.Contains(t, out.Stderr(), "--no-refresh-timer is ignored outside --dnf logins.")
+}
+
+func TestLogin_RefreshNeedsDNF(t *testing.T) {
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+
+	_, err := exec("--npm --refresh --registry https://ar.example.com")
+
+	var flagErr *cmdutils.FlagError
+	require.ErrorAs(t, err, &flagErr)
+	assert.ErrorContains(t, err, "invalid --refresh: it applies to --dnf only")
 }

@@ -5,6 +5,7 @@ package login
 import (
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,7 +39,20 @@ func testDNFHost(t *testing.T) dnfHost {
 		reposDir: filepath.Join(root, "yum.repos.d"),
 		varsDir:  filepath.Join(root, "dnf", "vars"),
 		keysDir:  filepath.Join(root, "pki", "rpm-gpg"),
+		unitDir:  filepath.Join(root, "systemd", "system"),
+		// Absent, as in a container: tests that install a timer create it.
+		systemdRuntimeDir: filepath.Join(root, "run", "systemd", "system"),
+		executable: func() (string, error) {
+			return "", errors.New("this test installs no timer")
+		},
+		// The test's own files stand in for root's.
+		trustedUID: os.Getuid(),
 	}
+	// The walk stops above the test's temporary directories, which may sit
+	// in a sticky /tmp the timer refuses.
+	trustedDir, err := filepath.EvalSymlinks(filepath.Dir(root))
+	require.NoError(t, err)
+	host.trustedDir = trustedDir
 	require.NoError(t, os.Mkdir(host.reposDir, 0o755))
 	return host
 }
@@ -182,7 +196,8 @@ enabled=1
 	exchanges := d.exchanges()
 	require.Len(t, exchanges, 1)
 	assert.Equal(t, int(artifactregistry.MaxDuration.Seconds()), exchanges[0].ExpiresIn)
-	assert.Contains(t, out.OutBuf.String(), "Configured dnf repository rpm-internal in "+filepath.Join(d.host.reposDir, "rpm-internal.repo")+", trusting keys "+rpmregistrytest.KeyAFingerprint+". Token expires at "+d.expiresAt.Format(time.RFC3339)+", and nothing refreshes it")
+	assert.Contains(t, out.OutBuf.String(), "Configured dnf repository rpm-internal in "+filepath.Join(d.host.reposDir, "rpm-internal.repo")+", trusting keys "+rpmregistrytest.KeyAFingerprint+". Token expires at "+d.expiresAt.Format(time.RFC3339)+".")
+	assert.Contains(t, out.Stderr(), "This host is not running systemd, so no timer refreshes the token")
 }
 
 // assertKeyFile checks that the key file at path holds exactly the keys with
