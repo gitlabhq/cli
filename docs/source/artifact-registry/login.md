@@ -51,6 +51,12 @@ Use the flag for your package manager:
   and `npmAlwaysAuth` in `~/.yarnrc.yml`, for Yarn 2 and later. Set
   an `npmRegistryServer` that matches `--registry`. Rewriting the
   file can change its formatting, like indentation, blank lines, and line endings.
+- `--go`: writes a `machine` entry for the registry's host
+  and port in `~/.netrc`, or `NETRC`, replacing any earlier
+  entry for it. The registry must use `https`, because the go
+  command sends credentials only over HTTPS. You still need to set
+  `GOPROXY` to the registry, `GONOPROXY=none`, and
+  `GONOSUMDB` to your private module path prefixes.
 - `--sbt`: writes a `credentials +=` line in
   `~/.sbt/1.0/credentials.sbt`, which sbt 1.x reads, and the
   same line in `2/credentials.sbt` in the sbt 2.x global base,
@@ -164,7 +170,7 @@ Registry and alias selection:
   wrong token and the error only surfaces on the next pull.
 - `--registry-alias` applies to `--maven` and
   `--gradle` only, because `--npm`, `--sbt`,
-  and `--yarn` key their entries on `--registry`
+  `--go`, and `--yarn` key their entries on `--registry`
   itself.
   For `--gradle`, use an alias that is a valid identifier
   in your build script: the default is derived from the registry
@@ -204,6 +210,9 @@ glab artifact-registry login --yarn --registry https://ar.example.com --duration
 # Configure sbt to authenticate against a registry for two hours
 glab artifact-registry login --sbt --registry https://ar.example.com --duration 2h
 
+# Configure Go to authenticate against a Go repository for two hours
+glab artifact-registry login --go --registry https://ar.example.com/acme/go/modules --duration 2h
+
 # Configure apt to authenticate against a Debian repository for two hours
 sudo --preserve-env=GITLAB_TOKEN,GITLAB_HOST glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
 
@@ -221,6 +230,7 @@ npm_config_userconfig: the .npmrc written by --npm. Defaults to ~/.npmrc.
 SBT_CONFIG_HOME: the sbt 2.x global base; --sbt writes 2/credentials.sbt in it. Defaults to $XDG_CONFIG_HOME/sbt, else ~/.config/sbt. On Windows, the sbt.bat of sbt 2.x overrides it with %LOCALAPPDATA%\sbt. --sbt skips a blank or relative value of this variable and the next two.
 XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unset. Not read on Windows.
 LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
+NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
 ```
 
@@ -232,6 +242,7 @@ GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dn
       --dnf                           Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, /etc/pki/rpm-gpg, and, for its refresh timer, /etc/systemd/system, so it needs root.
       --docker                        Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.
       --duration duration             How long the exchanged token should remain valid. Ignored for --docker and --dnf. (default 15m0s)
+      --go                            Configure Go to authenticate against the registry. Writes to $NETRC, or ~/.netrc when it is unset (an existing ~/_netrc on Windows).
       --gradle                        Configure Gradle to authenticate against the registry. Writes to ~/.gradle/gradle.properties.
       --hostname string               GitLab hostname to request the token from. Defaults to the configured GitLab instance.
       --key-fingerprint stringArray   Fingerprint of a repository signing key to trust (apt only). Repeat for each selected key. Skips reading the fingerprints from the Artifact Registry API, which needs read_repository.

@@ -22,7 +22,7 @@ func homeDir() (string, error) {
 // upsertLines reads path as newline-separated lines (treating a missing
 // file as empty), passes them to mutate for an in-place update-or-append,
 // then writes the result back with writeCredentialFile. It is shared by
-// loginGradle, loginNpm, and loginSbt, whose only difference is the
+// loginGradle, loginNpm, loginSbt, and loginGo, whose only difference is the
 // upsert rule mutate implements. loginMaven doesn't use this: its target is
 // an XML block, not a line-oriented file.
 //

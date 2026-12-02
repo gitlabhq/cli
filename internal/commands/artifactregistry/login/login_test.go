@@ -156,7 +156,7 @@ func TestLogin_NoToolFlag(t *testing.T) {
 // file, so a pair that slipped through the group would write two of them from
 // one exchange.
 func TestLogin_TwoToolFlags(t *testing.T) {
-	tools := []string{"--docker", "--dnf", "--maven", "--gradle", "--npm", "--sbt", "--yarn", "--apt"}
+	tools := []string{"--docker", "--dnf", "--maven", "--gradle", "--npm", "--sbt", "--go", "--yarn", "--apt"}
 
 	for i, first := range tools {
 		for _, second := range tools[i+1:] {
@@ -179,7 +179,7 @@ func TestLogin_ToolFlagFalseLeavesNoneSelected(t *testing.T) {
 	// tool actually selected.
 	_, err := exec("--docker=false --registry registry.example.com")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --yarn, and --apt: all false leaves no tool selected")
+	assert.Contains(t, err.Error(), "invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --go, --yarn, and --apt: all false leaves no tool selected")
 }
 
 func TestLogin_MissingRegistry(t *testing.T) {
@@ -227,6 +227,7 @@ func TestLogin_RegistryMustNotContainControlCharacters(t *testing.T) {
 		"npm":    {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("npm")},
 		"sbt":    {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("sbt")},
 		"yarn":   {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("yarn")},
+		"go":     {registry: "https://ar.example.com/\nEvil=1", writer: writerForFlag("go")},
 		"apt":    {registry: "https://ar.example.com/acme/debian/x\nEvil=1", writer: writerForFlag("apt"), goos: "linux"},
 		"docker": {registry: "ar.example.com\nEvil=1", docker: true, supportedOS: supportedOS},
 	} {
@@ -504,6 +505,7 @@ func TestLogin_RegistryWithoutASchemeIsRejected(t *testing.T) {
 		"--gradle": "//ar.example.com",
 		"--npm":    "//ar.example.com",
 		"--sbt":    "//ar.example.com",
+		"--go":     "//ar.example.com",
 		"--yarn":   "//ar.example.com",
 		"--apt":    "//ar.example.com/acme/debian/x",
 	} {
@@ -535,6 +537,7 @@ func TestLogin_RegistryHostMustLookLikeAHost(t *testing.T) {
 			{registry: registry, writer: writerForFlag("npm")},
 			{registry: registry, writer: writerForFlag("sbt")},
 			{registry: registry, writer: writerForFlag("yarn")},
+			{registry: registry, writer: writerForFlag("go")},
 			{registry: registry + "acme/debian/x", writer: writerForFlag("apt"), goos: "linux"},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -577,7 +580,7 @@ func TestLogin_RegistryHostAcceptsAnIPAddress(t *testing.T) {
 // directory, and each one reports the same failure, in the same words, when
 // it cannot be resolved.
 func TestLogin_UnresolvableHomeDirectoryIsReported(t *testing.T) {
-	for _, flag := range []string{"--gradle", "--npm", "--sbt", "--yarn"} {
+	for _, flag := range []string{"--gradle", "--npm", "--sbt", "--go", "--yarn"} {
 		t.Run(flag, func(t *testing.T) {
 			setHome(t, "")
 
@@ -605,6 +608,7 @@ var writerPaths = map[string]func(home string) string{
 	"--gradle": gradlePropertiesPath,
 	"--npm":    npmrcPath,
 	"--sbt":    sbtCredentialsPath,
+	"--go":     netrcFilePath,
 	"--yarn":   yarnrcPath,
 }
 

@@ -142,6 +142,21 @@ var writers = []writer{
 		},
 	},
 	{
+		flag:       "go",
+		usage:      "Configure Go to authenticate against the registry. Writes to $NETRC, or ~/.netrc when it is unset (an existing ~/_netrc on Windows).",
+		needsAlias: false,
+		needsURL:   true,
+		login: func(_ context.Context, o *options, alias string, result *artifactregistry.ExchangeResult) error {
+			path, err := loginGo(o.registryURL, result.Token, o.goos)
+			if err != nil {
+				return err
+			}
+			o.io.LogInfof("%s Wrote a Go credential for %s to %s. Token expires at %s. Set GOPROXY=%s,direct and GONOPROXY=none, and list your private module path prefixes in GONOSUMDB.\n",
+				o.io.Color().GreenCheck(), o.registryURL.Host, path, result.ExpiresAt.Format(time.RFC3339), strings.TrimSuffix(o.registry, "/"))
+			return nil
+		},
+	},
+	{
 		flag:       "yarn",
 		usage:      "Configure Yarn 2 or later to authenticate against the registry. Writes to ~/.yarnrc.yml. For Yarn 1, use --npm.",
 		needsAlias: false,
@@ -217,7 +232,7 @@ type options struct {
 
 	registry string
 	// registryURL is registry parsed, set by validate on the --gradle/--npm/
-	// --sbt/--yarn/--apt paths and nil elsewhere. It travels from the check that
+	// --sbt/--go/--yarn/--apt paths and nil elsewhere. It travels from the check that
 	// rejects a bad URL to the writers that key their entries on one, so no
 	// writer has to parse the same string again and handle a failure that
 	// cannot happen.
@@ -233,8 +248,8 @@ type options struct {
 	// once validate has parsed --registry.
 	dnfTarget dnfRepo
 
-	// goos is runtime.GOOS outside tests. --apt and --dnf share it, so a test
-	// that moves one to Linux moves the other too.
+	// goos is runtime.GOOS outside tests. --apt, --dnf and --go share it, so
+	// a test that moves one to another platform moves the others too.
 	goos string
 
 	aptHost
@@ -359,6 +374,12 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  and %[1]snpmAlwaysAuth%[1]s in %[1]s~/.yarnrc.yml%[1]s, for Yarn 2 and later. Set
 			  an %[1]snpmRegistryServer%[1]s that matches %[1]s--registry%[1]s. Rewriting the
 			  file can change its formatting, like indentation, blank lines, and line endings.
+			- %[1]s--go%[1]s: writes a %[1]smachine%[1]s entry for the registry's host
+			  and port in %[1]s~/.netrc%[1]s, or %[1]sNETRC%[1]s, replacing any earlier
+			  entry for it. The registry must use %[1]shttps%[1]s, because the go
+			  command sends credentials only over HTTPS. You still need to set
+			  %[1]sGOPROXY%[1]s to the registry, %[1]sGONOPROXY=none%[1]s, and
+			  %[1]sGONOSUMDB%[1]s to your private module path prefixes.
 			- %[1]s--sbt%[1]s: writes a %[1]scredentials +=%[1]s line in
 			  %[1]s~/.sbt/1.0/credentials.sbt%[1]s, which sbt 1.x reads, and the
 			  same line in %[1]s2/credentials.sbt%[1]s in the sbt 2.x global base,
@@ -472,7 +493,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  wrong token and the error only surfaces on the next pull.
 			- %[1]s--registry-alias%[1]s applies to %[1]s--maven%[1]s and
 			  %[1]s--gradle%[1]s only, because %[1]s--npm%[1]s, %[1]s--sbt%[1]s,
-			  and %[1]s--yarn%[1]s key their entries on %[1]s--registry%[1]s
+			  %[1]s--go%[1]s, and %[1]s--yarn%[1]s key their entries on %[1]s--registry%[1]s
 			  itself.
 			  For %[1]s--gradle%[1]s, use an alias that is a valid identifier
 			  in your build script: the default is derived from the registry
@@ -501,6 +522,9 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			# Configure sbt to authenticate against a registry for two hours
 			glab artifact-registry login --sbt --registry https://ar.example.com --duration 2h
 
+			# Configure Go to authenticate against a Go repository for two hours
+			glab artifact-registry login --go --registry https://ar.example.com/acme/go/modules --duration 2h
+
 			# Configure apt to authenticate against a Debian repository for two hours
 			sudo --preserve-env=GITLAB_TOKEN,GITLAB_HOST glab artifact-registry login --apt --registry https://ar.example.com/acme/debian/apt-internal --duration 2h
 
@@ -518,6 +542,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				SBT_CONFIG_HOME: the sbt 2.x global base; --sbt writes 2/credentials.sbt in it. Defaults to $XDG_CONFIG_HOME/sbt, else ~/.config/sbt. On Windows, the sbt.bat of sbt 2.x overrides it with %LOCALAPPDATA%\sbt. --sbt skips a blank or relative value of this variable and the next two.
 				XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unset. Not read on Windows.
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
+				NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
 			`),
 		},
@@ -587,7 +612,7 @@ func (o *options) complete(cmd *cobra.Command, toolFlags []bool) {
 // network call or write. The --registry rules split by tool: --docker needs a
 // bare hostname because that is what a credential helper is handed, --dnf a
 // repository URL because dnf's baseurl is one, while --gradle, --npm, --sbt,
-// --yarn and --apt need a URL with a host because they write it, or a key
+// --go, --yarn and --apt need a URL with a host because they write it, or a key
 // derived from it, into their own files.
 //
 // Two kinds of error come out of it. A bad flag value is a
@@ -606,7 +631,7 @@ func (o *options) validate() error {
 	// --docker=false alone (all others left at their false default) reaches here
 	// with no tool actually selected.
 	if !o.docker && !o.dnf && o.writer == nil {
-		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --yarn, and --apt: all false leaves no tool selected; pass one of them as true")}
+		return &cmdutils.FlagError{Err: fmt.Errorf("invalid --docker, --dnf, --maven, --gradle, --npm, --sbt, --go, --yarn, and --apt: all false leaves no tool selected; pass one of them as true")}
 	}
 
 	if o.refresh && !o.dnf {
@@ -712,7 +737,7 @@ func (o *options) validate() error {
 		return nil
 	}
 
-	// --gradle joins --npm, --sbt, --yarn and --apt: all five put the registry URL, or
+	// --gradle joins --npm, --sbt, --go, --yarn and --apt: all six put the registry URL, or
 	// a key derived from it, into the file they write, so a value that is not a
 	// URL only fails later at build time. --maven is the exception, and
 	// deliberately so: its <server> block carries just the alias and the
@@ -728,6 +753,9 @@ func (o *options) validate() error {
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: must be a URL with a scheme and host, for example https://registry.example.com (got %q)", o.registry)}
 		}
+		if o.writer.flag == "go" && u.Scheme != "https" {
+			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: must be an https URL when using --go (got %q); the go command sends credentials only over HTTPS", o.registry)}
+		}
 		// Hostname(), so an IPv6 literal arrives without its brackets and the
 		// port stays out of the check: url.Parse has already refused a port
 		// that is not numeric.
@@ -736,8 +764,8 @@ func (o *options) validate() error {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: its host must be an IP address, or contain only letters, digits, '.', '_' and '-' (got %q); an internationalized host must be given in punycode", host)}
 		}
 
-		// Kept, not thrown away: loginNpm, loginSbt, loginYarn and --apt need the
-		// parsed URL, and parsing it a second time there would give them an
+		// Kept, not thrown away: loginNpm, loginSbt, loginGo, loginYarn and --apt
+		// need the parsed URL, and parsing it a second time there would give them an
 		// error branch that this check has already ruled out.
 		o.registryURL = u
 	}
