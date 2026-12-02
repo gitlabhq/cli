@@ -50,53 +50,85 @@ func (GemMatcher) Match(req *http.Request) Match {
 	if dir != "gems" && !strings.HasSuffix(dir, "/gems") {
 		return Match{}
 	}
-	base := strings.TrimSuffix(file, gemSuffix)
-	name, version, ok := splitGemNameVersion(base)
-	if !ok {
+	splits := splitGemNameVersion(strings.TrimSuffix(file, gemSuffix))
+	if len(splits) == 0 || len(splits) > gemMaxSplits {
 		// The ".gem" file sits directly under a "gems/" directory, so it is a
-		// recognized gem download; a filename this heuristic cannot split
+		// recognized gem download; a filename with no reading, or too many to check,
 		// fails closed rather than forwarding it uninspected.
 		return unparseableMatch("gem", policy.Download, "unparseable gem download filename")
+	}
+	var alternates []policy.Coordinate
+	if len(splits) > 1 {
+		alternates = splits[1:]
 	}
 	return Match{
 		Matched:    true,
 		Pass:       true,
-		Coordinate: policy.Coordinate{Ecosystem: "gem", Name: name, Version: version},
+		Coordinate: splits[0],
 		Operation:  policy.Download,
+		Alternates: alternates,
 	}
 }
 
-// splitGemNameVersion splits "<name>-<version>[-<platform>...]" into name
-// and version. The name ends at the first hyphen whose following character
-// is a digit (the version start). The version then runs up to the next
-// hyphen that begins a non-digit segment (the platform suffix), so
-// "nokogiri-1.16.0-x86_64-linux" yields name "nokogiri", version "1.16.0".
-//
-// This is a heuristic: a gem whose name ends in a hyphen followed by a digit
-// (for example "a1-2fast") mis-splits, because the first "-<digit>" boundary
-// is taken as the version start. Gem filenames do not encode the name/version
-// boundary unambiguously, so this cannot be fully correct from the path alone;
-// the mis-split names are rare and the resulting coordinate still fails closed
-// or over-blocks rather than allowing an unintended package.
-func splitGemNameVersion(base string) (string, string, bool) {
-	for idx := 0; idx < len(base); idx++ {
-		if base[idx] != '-' {
+// gemMaxSplits bounds the policy calls one filename can cost; a filename with
+// more readings than this fails closed.
+const gemMaxSplits = 8
+
+// splitGemNameVersion returns every reading of
+// "<name>-<version>[-<platform>|-<content address>]" as a coordinate, leftmost
+// split first. Gem filenames don't mark where the name ends, and a name may
+// itself contain "-<digit>" ("acme-3d", "foo-2-bar"), so committing to one
+// split can attribute the download to a package that doesn't exist, which the
+// evaluate API allows. A version never contains "-" (RubyGems rewrites it to
+// ".pre."), a platform starts with a non-digit token, and a RubyGems 4.1
+// content address replaces the platform, which rules out most splits; the
+// remaining ones are all checked.
+func splitGemNameVersion(base string) []policy.Coordinate {
+	var splits []policy.Coordinate
+	for i := 1; i < len(base); i++ {
+		if base[i] != '-' {
 			continue
 		}
-		if idx+1 < len(base) && base[idx+1] >= '0' && base[idx+1] <= '9' {
-			name := base[:idx]
-			version := base[idx+1:]
-			if name == "" {
-				return "", "", false
-			}
-			for vi := 0; vi < len(version); vi++ {
-				if version[vi] == '-' && (vi+1 >= len(version) || version[vi+1] < '0' || version[vi+1] > '9') {
-					version = version[:vi]
-					break
-				}
-			}
-			return name, version, true
+		version, suffix, hasSuffix := strings.Cut(base[i+1:], "-")
+		if isGemVersion(version) && (!hasSuffix || isGemPlatform(suffix) || isGemContentAddress(suffix)) {
+			splits = append(splits, policy.Coordinate{Ecosystem: "gem", Name: base[:i], Version: version})
 		}
 	}
-	return "", "", false
+	return splits
 }
+
+func isGemPlatform(s string) bool { return s != "" && !isASCIIDigit(s[0]) }
+
+// isGemContentAddress matches Gem::ContentAddress::PATTERN: 8 to 64 lowercase
+// hex characters.
+func isGemContentAddress(s string) bool {
+	if len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		if !isASCIIDigit(s[i]) && (s[i] < 'a' || s[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isGemVersion reports whether s has the shape of a gem version in a
+// filename: dot-separated alphanumeric segments, the first all digits.
+func isGemVersion(s string) bool {
+	for i, seg := range strings.Split(s, ".") {
+		if seg == "" {
+			return false
+		}
+		for j := range len(seg) {
+			if !isASCIIDigit(seg[j]) && (i == 0 || !isASCIILetter(seg[j])) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func isASCIILetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
