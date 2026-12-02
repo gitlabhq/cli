@@ -25,8 +25,9 @@ type Match struct {
 	Operation  policy.Operation
 	Pass       bool
 	Reason     string
-	// Alternates are other coordinates the same request could denote, since a
-	// mirror's path prefix can leave the real coordinate ambiguous.
+	// Alternates are other coordinates the same request could denote when its
+	// path leaves the real one ambiguous, such as a Maven mirror's path prefix
+	// or a gem filename whose name itself contains "-<digit>".
 	Alternates []policy.Coordinate
 }
 

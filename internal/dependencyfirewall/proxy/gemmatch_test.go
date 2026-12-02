@@ -5,6 +5,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,4 +98,47 @@ func TestGemUploadPathBoundary(t *testing.T) {
 	// path) is not the upload endpoint and must not match.
 	m := GemMatcher{}.Match(rubygem(http.MethodPost, "/notapi/v1/gems"))
 	assert.False(t, m.Matched)
+}
+
+func TestGemDownloadNameVersionSplit(t *testing.T) {
+	t.Parallel()
+	gem := func(name, version string) policy.Coordinate {
+		return policy.Coordinate{Ecosystem: "gem", Name: name, Version: version}
+	}
+	tests := []struct {
+		file       string
+		want       policy.Coordinate
+		alternates []policy.Coordinate
+	}{
+		{file: "acme-3d-1.0.0.gem", want: gem("acme-3d", "1.0.0")},
+		{file: "a1-2fast-0.1.gem", want: gem("a1-2fast", "0.1")},
+		{file: "foo-2-1.0.0.gem", want: gem("foo-2", "1.0.0")},
+		{file: "foo-2-bar-1.0.0.gem", want: gem("foo", "2"), alternates: []policy.Coordinate{gem("foo-2-bar", "1.0.0")}},
+		{file: "nokogiri-1.16.0-x86_64-linux.gem", want: gem("nokogiri", "1.16.0")},
+		{file: "ffi-1.17.0-x64-mingw-ucrt.gem", want: gem("ffi", "1.17.0")},
+		{file: "rails-7.1.0.rc1.gem", want: gem("rails", "7.1.0.rc1")},
+		{file: "rails-1.0.0.pre.rc1.gem", want: gem("rails", "1.0.0.pre.rc1")},
+		{file: "rubydex-0.4.2-04da877c.gem", want: gem("rubydex", "0.4.2")},
+		{file: "rubydex-0.4.2-73114088.gem", want: gem("rubydex", "0.4.2"), alternates: []policy.Coordinate{gem("rubydex-0.4.2", "73114088")}},
+		{file: "rubydex-0.4.2-a1b2c3d4.gem", want: gem("rubydex", "0.4.2")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			m := GemMatcher{}.Match(rubygem(http.MethodGet, "/gems/"+tc.file))
+			assert.True(t, m.Matched)
+			assert.True(t, m.Pass)
+			assert.Equal(t, tc.want, m.Coordinate)
+			assert.Equal(t, tc.alternates, m.Alternates)
+		})
+	}
+}
+
+func TestGemDownloadWithoutVersionTokenFailsClosed(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"acme-3d.gem", "-1.0.0.gem", "foo-1.0.0-.gem", strings.Repeat("a-1-", gemMaxSplits+1) + "a.gem"} {
+		m := GemMatcher{}.Match(rubygem(http.MethodGet, "/gems/"+file))
+		assert.True(t, m.Matched, file)
+		assert.False(t, m.Pass, file)
+	}
 }
