@@ -3,6 +3,7 @@
 package artifactregistry
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -501,6 +502,232 @@ func TestObtain_WithoutIDTokenPassesLegacyErrorsThrough(t *testing.T) {
 	assert.Equal(t, wantErr, err)
 }
 
+func TestObtain_PresentsIDTokenToCIServerURLScheme(t *testing.T) {
+	tests := []struct {
+		name     string
+		rootPath string
+		wantPath string
+	}{
+		{name: "http", wantPath: "/api/v4/token_exchange"},
+		{name: "relative URL root", rootPath: "/gitlab", wantPath: "/gitlab/api/v4/token_exchange"},
+		{name: "relative URL root with a trailing slash", rootPath: "/gitlab/", wantPath: "/gitlab/api/v4/token_exchange"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+			t.Setenv("CI_SERVER_URL", f.Server.URL+tc.rootPath)
+			f.cfg = config.NewBlankConfig()
+			require.NoError(t, f.cfg.Set(f.Host, "token", testPAT))
+			opts := f.options()
+			opts.RequireAttribution = true
+
+			out, err := Obtain(t.Context(), opts)
+			require.NoError(t, err)
+
+			require.Len(t, f.Recorded(), 1)
+			got := f.Recorded()[0]
+			assert.Equal(t, tc.wantPath, got.Path)
+			assert.Equal(t, "Bearer "+testIDToken, got.Header.Get("Authorization"))
+			assert.True(t, out.IDTokenPresented)
+			assert.True(t, out.Result.BuildAttribution)
+			assert.Empty(t, f.warnings)
+		})
+	}
+}
+
+func TestObtain_DoesNotPresentIDTokenBeyondCIServerURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		hostname string
+		apiHost  string
+	}{
+		{name: "another hostname", hostname: "other.example.com"},
+		{name: "api_host elsewhere", apiHost: "other.example.com"},
+	}
+
+	for _, tc := range tests {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%t", tc.name, strict), func(t *testing.T) {
+				f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+				hostname := cmp.Or(tc.hostname, f.Host)
+				bareCfg := config.NewBlankConfig()
+				require.NoError(t, bareCfg.Set(hostname, "token", testPAT))
+				if tc.apiHost != "" {
+					require.NoError(t, bareCfg.Set(hostname, "api_host", tc.apiHost))
+				}
+				opts := f.options()
+				opts.BareClient = func() (*api.Client, error) {
+					return NewBareClient(hostname, bareCfg, "glab-test")
+				}
+				opts.RequireAttribution = strict
+
+				out, err := Obtain(t.Context(), opts)
+
+				for _, req := range f.Recorded() {
+					assert.Empty(t, req.Header.Get("Authorization"))
+				}
+				assert.False(t, out.IDTokenPresented)
+				assertNoSecrets(t, err, f.warnings)
+				if strict {
+					require.ErrorIs(t, err, ErrBuildAttributionRequired)
+					require.ErrorContains(t, err, "applies only to the CI_SERVER_URL instance")
+					assert.Empty(t, f.Recorded())
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, f.warnings, 1)
+				assert.Contains(t, f.warnings[0], "applies only to the CI_SERVER_URL instance")
+			})
+		}
+	}
+}
+
+func TestObtain_ExplicitAPIProtocolThatDiffersFromCIServerURL(t *testing.T) {
+	tests := []struct {
+		name        string
+		ciServerURL string
+		apiProtocol string
+	}{
+		{name: "https over an http CI_SERVER_URL", apiProtocol: "https"},
+		{name: "http over an https CI_SERVER_URL", ciServerURL: "https://%s", apiProtocol: "http"},
+		{name: "an invalid value", apiProtocol: "ftp"},
+	}
+
+	for _, tc := range tests {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%t", tc.name, strict), func(t *testing.T) {
+				f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+				if tc.ciServerURL != "" {
+					t.Setenv("CI_SERVER_URL", fmt.Sprintf(tc.ciServerURL, f.Host))
+				}
+				legacyCfg := f.cfg
+				bareCfg := config.NewBlankConfig()
+				require.NoError(t, bareCfg.Set(f.Host, "api_protocol", tc.apiProtocol))
+				opts := f.options()
+				opts.BareClient = func() (*api.Client, error) {
+					return NewBareClient(f.Host, bareCfg, "glab-test")
+				}
+				opts.Legacy = func() (*api.Client, error) {
+					return api.NewClientFromConfig(f.Host, legacyCfg, false, "glab-test")
+				}
+				opts.RequireAttribution = strict
+
+				out, err := Obtain(t.Context(), opts)
+
+				for _, req := range f.Recorded() {
+					assert.Empty(t, req.Header.Get("Authorization"))
+				}
+				assert.False(t, out.IDTokenPresented)
+				assertNoSecrets(t, err, f.warnings)
+				if strict {
+					require.ErrorIs(t, err, ErrBuildAttributionRequired)
+					require.ErrorContains(t, err, "applies only to the CI_SERVER_URL instance")
+					assert.Empty(t, f.Recorded())
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, f.warnings, 1)
+				assert.Contains(t, f.warnings[0], "applies only to the CI_SERVER_URL instance")
+				require.Len(t, f.Recorded(), 1)
+				assert.Equal(t, testPAT, f.Recorded()[0].Header.Get("Private-Token"))
+			})
+		}
+	}
+}
+
+func TestObtain_EnvTokenWithExplicitAPIProtocolThatDiffersFromCIServerURL(t *testing.T) {
+	tests := []struct {
+		name        string
+		ciServerURL string
+		apiProtocol string
+	}{
+		{name: "https over an http CI_SERVER_URL", apiProtocol: "https"},
+		{name: "http over an https CI_SERVER_URL", ciServerURL: "https://%s", apiProtocol: "http"},
+		{name: "an invalid value", apiProtocol: "ftp"},
+		{name: "https over an http CI_SERVER_URL under a relative URL root", ciServerURL: "http://%s/gitlab", apiProtocol: "https"},
+	}
+
+	for _, tc := range tests {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%t", tc.name, strict), func(t *testing.T) {
+				f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+				if tc.ciServerURL != "" {
+					t.Setenv("CI_SERVER_URL", fmt.Sprintf(tc.ciServerURL, f.Host))
+				}
+				token := mintEnvToken(t, true, time.Now().Add(time.Hour))
+				t.Setenv(TokenEnv, token)
+				bareCfg := config.NewBlankConfig()
+				require.NoError(t, bareCfg.Set(f.Host, "api_protocol", tc.apiProtocol))
+				opts := f.options()
+				opts.BareClient = func() (*api.Client, error) {
+					return NewBareClient(f.Host, bareCfg, "glab-test")
+				}
+				opts.RequireAttribution = strict
+
+				out, err := Obtain(t.Context(), opts)
+				require.NoError(t, err)
+
+				assert.Equal(t, token, out.Result.Token)
+				assert.True(t, out.Result.BuildAttribution)
+				assert.False(t, out.IDTokenPresented)
+				assert.Empty(t, f.Recorded())
+				assert.Empty(t, f.warnings)
+			})
+		}
+	}
+}
+
+func TestObtain_EnvTokenIsRefusedForAnotherInstanceDespiteAnExplicitAPIProtocol(t *testing.T) {
+	tests := []struct {
+		name        string
+		ciServerURL string
+		apiProtocol string
+	}{
+		{name: "another host", ciServerURL: "https://gitlab.other.example.com", apiProtocol: "https"},
+		{name: "another port", ciServerURL: "http://127.0.0.1:1", apiProtocol: "https"},
+		{name: "another path", ciServerURL: "http://%s/gitlab", apiProtocol: "ftp"},
+	}
+
+	for _, tc := range tests {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%t", tc.name, strict), func(t *testing.T) {
+				f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+				t.Setenv("CI_SERVER_URL", strings.ReplaceAll(tc.ciServerURL, "%s", f.Host))
+				token := mintEnvToken(t, true, time.Now().Add(time.Hour))
+				t.Setenv(TokenEnv, token)
+				bareCfg := config.NewBlankConfig()
+				require.NoError(t, bareCfg.Set(f.Host, "api_protocol", tc.apiProtocol))
+				opts := f.options()
+				opts.BareClient = func() (*api.Client, error) {
+					return NewBareClient(f.Host, bareCfg, "glab-test")
+				}
+				opts.RequireAttribution = strict
+
+				out, err := Obtain(t.Context(), opts)
+
+				assert.False(t, out.IDTokenPresented)
+				for _, req := range f.Recorded() {
+					assert.Empty(t, req.Header.Get("Authorization"))
+				}
+				if strict {
+					require.ErrorIs(t, err, ErrBuildAttributionRequired)
+					require.ErrorContains(t, err, "applies only to the CI_SERVER_URL instance")
+					assert.NotContains(t, err.Error(), token)
+					assert.Empty(t, f.Recorded())
+					return
+				}
+				require.NoError(t, err)
+				assert.NotEqual(t, token, out.Result.Token)
+				require.Len(t, f.warnings, 1)
+				assert.Contains(t, f.warnings[0], TokenEnv)
+				assert.Contains(t, f.warnings[0], "applies only to the CI_SERVER_URL instance")
+				assert.NotContains(t, f.warnings[0], token)
+			})
+		}
+	}
+}
+
 func TestObtain_HostThatIsNotCIServerURL(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -509,6 +736,8 @@ func TestObtain_HostThatIsNotCIServerURL(t *testing.T) {
 		{name: "another host", ciServerURL: "http://gitlab.other.example.com"},
 		{name: "CI_SERVER_URL unset", ciServerURL: ""},
 		{name: "CI_SERVER_URL is not a URL", ciServerURL: "://"},
+		{name: "CI_SERVER_URL is words", ciServerURL: "not a url"},
+		{name: "CI_SERVER_URL without a scheme", ciServerURL: "gitlab.example.com"},
 	}
 
 	for _, tc := range tests {
@@ -667,6 +896,41 @@ func TestSameServer(t *testing.T) {
 	}
 }
 
+func TestSameServerIgnoringScheme(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		ciServerURL string
+		want        bool
+	}{
+		{name: "identical", baseURL: "https://gitlab.example.com/api/v4/", ciServerURL: "https://gitlab.example.com", want: true},
+		{name: "https over http", baseURL: "https://gitlab.example.com/api/v4/", ciServerURL: "http://gitlab.example.com", want: true},
+		{name: "http over https", baseURL: "http://gitlab.example.com/api/v4/", ciServerURL: "https://gitlab.example.com", want: true},
+		{name: "an invalid scheme", baseURL: "ftp://gitlab.example.com/api/v4/", ciServerURL: "https://gitlab.example.com", want: true},
+		{name: "another scheme and a non-default port", baseURL: "https://127.0.0.1:8080/api/v4/", ciServerURL: "http://127.0.0.1:8080", want: true},
+		{name: "another scheme and a relative URL root", baseURL: "https://example.com/gitlab/api/v4/", ciServerURL: "http://example.com/gitlab/", want: true},
+		{name: "another scheme with a default port spelled out", baseURL: "https://gitlab.example.com:443/api/v4/", ciServerURL: "http://gitlab.example.com", want: true},
+		{name: "another host", baseURL: "https://gitlab.com/api/v4/", ciServerURL: "http://gitlab.example.com", want: false},
+		{name: "another host with the same scheme", baseURL: "https://gitlab.com/api/v4/", ciServerURL: "https://gitlab.example.com", want: false},
+		{name: "another port", baseURL: "https://127.0.0.1:8080/api/v4/", ciServerURL: "http://127.0.0.1:8081", want: false},
+		{name: "another port with the same scheme", baseURL: "http://127.0.0.1:8080/api/v4/", ciServerURL: "http://127.0.0.1:8081", want: false},
+		{name: "a port on one side only", baseURL: "https://gitlab.example.com:8080/api/v4/", ciServerURL: "http://gitlab.example.com", want: false},
+		{name: "another path", baseURL: "https://example.com/api/v4/", ciServerURL: "http://example.com/gitlab", want: false},
+		{name: "another path with the same scheme", baseURL: "http://example.com/api/v4/", ciServerURL: "http://example.com/gitlab", want: false},
+		{name: "empty CI_SERVER_URL", baseURL: "https://gitlab.example.com/api/v4/", ciServerURL: "", want: false},
+		{name: "CI_SERVER_URL without a host", baseURL: "https://gitlab.example.com/api/v4/", ciServerURL: "/gitlab", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := url.Parse(tc.baseURL)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, sameServerIgnoringScheme(base, tc.ciServerURL))
+		})
+	}
+}
+
 func TestJobDuration(t *testing.T) {
 	tests := []struct {
 		jobTimeout string
@@ -781,6 +1045,104 @@ func TestNewBareClient(t *testing.T) {
 		_, _, err = client.AuthSource().Header(t.Context())
 		require.ErrorContains(t, err, "unauthenticated")
 	})
+}
+
+func TestNewBareClient_BaseURL(t *testing.T) {
+	const host = "gitlab.example.com"
+
+	tests := []struct {
+		name        string
+		host        string
+		ciServerURL string
+		apiHost     string
+		apiProtocol string
+		env         map[string]string
+		want        string
+	}{
+		{name: "CI_SERVER_URL unset", ciServerURL: "", want: "https://gitlab.example.com/api/v4/"},
+		{name: "https", ciServerURL: "https://gitlab.example.com", want: "https://gitlab.example.com/api/v4/"},
+		{name: "http", ciServerURL: "http://gitlab.example.com", want: "http://gitlab.example.com/api/v4/"},
+		{name: "http with a port", host: "gitlab.example.com:8080", ciServerURL: "http://gitlab.example.com:8080", want: "http://gitlab.example.com:8080/api/v4/"},
+		{name: "relative URL root", ciServerURL: "https://gitlab.example.com/gitlab", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "relative URL root with a trailing slash", ciServerURL: "https://gitlab.example.com/gitlab/", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "http and relative URL root", ciServerURL: "http://gitlab.example.com/a/b", want: "http://gitlab.example.com/a/b/api/v4/"},
+		{name: "host case", ciServerURL: "http://GitLab.Example.com", want: "http://GitLab.Example.com/api/v4/"},
+		{name: "drops credentials, query and fragment", ciServerURL: "http://user:secret@gitlab.example.com/gitlab?x=1#y", want: "http://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_host is the host", apiHost: host, ciServerURL: "http://gitlab.example.com", want: "http://gitlab.example.com/api/v4/"},
+		{name: "another host", host: "other.example.com", ciServerURL: "http://gitlab.example.com", want: "https://other.example.com/api/v4/"},
+		{name: "another port", ciServerURL: "http://gitlab.example.com:8080", want: "https://gitlab.example.com/api/v4/"},
+		{name: "api_host elsewhere", apiHost: "other.example.com", ciServerURL: "http://gitlab.example.com", want: "https://other.example.com/api/v4/"},
+		{name: "not a URL", ciServerURL: "://", want: "https://gitlab.example.com/api/v4/"},
+		{name: "words", ciServerURL: "not a url", want: "https://gitlab.example.com/api/v4/"},
+		{name: "host only", ciServerURL: "gitlab.example.com", want: "https://gitlab.example.com/api/v4/"},
+		{name: "host and port only", host: "gitlab.example.com:8080", ciServerURL: "gitlab.example.com:8080", want: "https://gitlab.example.com:8080/api/v4/"},
+		{name: "scheme-relative", ciServerURL: "//gitlab.example.com", want: "https://gitlab.example.com/api/v4/"},
+		{name: "path only", ciServerURL: "/gitlab", want: "https://gitlab.example.com/api/v4/"},
+		{name: "api_protocol https over an http CI_SERVER_URL", ciServerURL: "http://gitlab.example.com", apiProtocol: "https", want: "https://gitlab.example.com/api/v4/"},
+		{name: "api_protocol http over an https CI_SERVER_URL", ciServerURL: "https://gitlab.example.com", apiProtocol: "http", want: "http://gitlab.example.com/api/v4/"},
+		{name: "api_protocol http with an http CI_SERVER_URL", ciServerURL: "http://gitlab.example.com", apiProtocol: "http", want: "http://gitlab.example.com/api/v4/"},
+		{name: "api_protocol https with an https CI_SERVER_URL", ciServerURL: "https://gitlab.example.com", apiProtocol: "https", want: "https://gitlab.example.com/api/v4/"},
+		{name: "api_protocol and a relative URL root", ciServerURL: "http://gitlab.example.com/gitlab/", apiProtocol: "https", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_protocol keeps the port", host: "gitlab.example.com:8080", ciServerURL: "http://gitlab.example.com:8080", apiProtocol: "https", want: "https://gitlab.example.com:8080/api/v4/"},
+		{name: "api_protocol is invalid", ciServerURL: "https://gitlab.example.com", apiProtocol: "ftp", want: "ftp://gitlab.example.com/api/v4/"},
+		{name: "api_protocol in upper case over an https CI_SERVER_URL under a relative URL root", ciServerURL: "https://gitlab.example.com/gitlab", apiProtocol: "HTTPS", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_protocol in upper case over an http CI_SERVER_URL", ciServerURL: "http://gitlab.example.com/gitlab", apiProtocol: "HTTP", want: "http://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_protocol in upper case over another CI_SERVER_URL scheme", ciServerURL: "http://gitlab.example.com/gitlab", apiProtocol: "HTTPS", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_protocol in mixed case", ciServerURL: "http://gitlab.example.com/gitlab", apiProtocol: "Https", want: "https://gitlab.example.com/gitlab/api/v4/"},
+		{name: "api_protocol in upper case is invalid", ciServerURL: "https://gitlab.example.com/gitlab", apiProtocol: "FTP", want: "ftp://gitlab.example.com/api/v4/"},
+		{name: "api_protocol with another host", host: "other.example.com", ciServerURL: "http://gitlab.example.com", apiProtocol: "http", want: "http://other.example.com/api/v4/"},
+		{name: "api_protocol with api_host elsewhere", apiHost: "other.example.com", ciServerURL: "http://gitlab.example.com", apiProtocol: "https", want: "https://other.example.com/api/v4/"},
+		{
+			name: "GLAB_API_PROTOCOL", ciServerURL: "http://gitlab.example.com",
+			env:  map[string]string{"GLAB_API_PROTOCOL": "https"},
+			want: "https://gitlab.example.com/api/v4/",
+		},
+		{
+			name: "GLAB_API_PROTOCOL in upper case under a relative URL root", ciServerURL: "https://gitlab.example.com/gitlab",
+			env:  map[string]string{"GLAB_API_PROTOCOL": "HTTPS"},
+			want: "https://gitlab.example.com/gitlab/api/v4/",
+		},
+		{
+			name: "CI_SERVER_PROTOCOL without CI auto-login", ciServerURL: "http://gitlab.example.com",
+			env:  map[string]string{"CI_SERVER_PROTOCOL": "https"},
+			want: "http://gitlab.example.com/api/v4/",
+		},
+		{
+			name: "CI auto-login with the CI_SERVER_URL scheme", ciServerURL: "http://gitlab.example.com",
+			env:  map[string]string{"GLAB_ENABLE_CI_AUTOLOGIN": "true", "GITLAB_CI": "true", "CI_SERVER_PROTOCOL": "http"},
+			want: "http://gitlab.example.com/api/v4/",
+		},
+		{
+			name: "CI auto-login with CI_SERVER_PROTOCOL set to https", ciServerURL: "http://gitlab.example.com",
+			env:  map[string]string{"GLAB_ENABLE_CI_AUTOLOGIN": "true", "GITLAB_CI": "true", "CI_SERVER_PROTOCOL": "https"},
+			want: "https://gitlab.example.com/api/v4/",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CI_SERVER_URL", tc.ciServerURL)
+			for _, name := range []string{"GLAB_API_PROTOCOL", "API_PROTOCOL", "CI_SERVER_PROTOCOL", "GLAB_ENABLE_CI_AUTOLOGIN", "GITLAB_CI"} {
+				t.Setenv(name, "")
+			}
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			clientHost := cmp.Or(tc.host, host)
+			cfg := config.NewBlankConfig()
+			if tc.apiHost != "" {
+				require.NoError(t, cfg.Set(clientHost, "api_host", tc.apiHost))
+			}
+			if tc.apiProtocol != "" {
+				require.NoError(t, cfg.Set(clientHost, "api_protocol", tc.apiProtocol))
+			}
+
+			client, err := NewBareClient(clientHost, cfg, "glab-test")
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, client.Lab().BaseURL().String())
+		})
+	}
 }
 
 func TestRequireAttribution(t *testing.T) {

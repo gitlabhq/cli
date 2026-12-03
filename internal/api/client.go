@@ -341,6 +341,8 @@ type fromConfigOptions struct {
 
 	sameHostRedirectsOnly bool
 
+	apiBaseURL string
+
 	verifyTLS bool
 
 	transports *TransportCache
@@ -395,6 +397,15 @@ func WithFallbackCAFile(path string) FromConfigOption {
 func WithSameHostRedirectsOnly() FromConfigOption {
 	return func(o *fromConfigOptions) {
 		o.sameHostRedirectsOnly = true
+	}
+}
+
+// WithAPIBaseURL makes the client call baseURL instead of the REST endpoint
+// that the host's api_protocol, api_host and subfolder settings give. An empty
+// baseURL keeps those settings. It has no effect on a GraphQL client.
+func WithAPIBaseURL(baseURL string) FromConfigOption {
+	return func(o *fromConfigOptions) {
+		o.apiBaseURL = baseURL
 	}
 }
 
@@ -617,6 +628,9 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 		baseURL = glinstance.GraphQLEndpoint(repoHost, apiProtocol, apiHost, subfolder)
 	} else {
 		baseURL = glinstance.APIEndpoint(repoHost, apiProtocol, apiHost, subfolder)
+		if fromCfg.apiBaseURL != "" {
+			baseURL = fromCfg.apiBaseURL
+		}
 	}
 	options = append(options, WithBaseURL(baseURL))
 

@@ -151,6 +151,7 @@ func ClearJobEnv(t *testing.T) {
 
 // RecordedRequest is a request a JobServer received.
 type RecordedRequest struct {
+	Path   string
 	Header http.Header
 	Body   WireRequest
 }
@@ -208,7 +209,7 @@ func NewJobServer(t *testing.T, idStatus, jobStatus int) *JobServer {
 		var body WireRequest
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.mu.Lock()
-		s.requests = append(s.requests, RecordedRequest{Header: r.Header.Clone(), Body: body})
+		s.requests = append(s.requests, RecordedRequest{Path: r.URL.Path, Header: r.Header.Clone(), Body: body})
 		redirect := s.jobRedirect
 		s.mu.Unlock()
 
