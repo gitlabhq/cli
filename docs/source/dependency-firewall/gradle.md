@@ -22,7 +22,7 @@ The command runs `gradle` from your `PATH`. The Gradle Wrapper (`./gradlew`) is 
 
 Gradle does not download artifacts already cached in `~/.gradle/caches/`, so the firewall does not check them. Clear the cache to check them again.
 
-All arguments are forwarded to `gradle` verbatim.
+All arguments are forwarded to `gradle` verbatim, except `-D` options for `http.proxyHost`, `http.proxyPort`, `https.proxyHost`, `https.proxyPort`, and `http.nonProxyHosts`. glab sets these to route Gradle through the firewall, and uses your HTTPS proxy and `http.nonProxyHosts` values as its outbound proxy settings.
 
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.

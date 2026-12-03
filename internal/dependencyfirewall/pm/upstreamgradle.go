@@ -22,7 +22,7 @@ import (
 // user home or installation inside the project.
 func gradleUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
 	cliProps := map[string]configSetting{}
-	for k, v := range jvmDefines(gradleSystemPropArgs(args)) {
+	for k, v := range gradleArgProperties(args) {
 		cliProps[k] = configSetting{source: "-D" + k, value: v}
 	}
 
@@ -111,39 +111,6 @@ func gradleUserHomeArg(args []string) string {
 		}
 	}
 	return value
-}
-
-// gradleSystemPropArgs returns the -D arguments of a Gradle command line,
-// rewriting "--system-prop k=v" and "-D k=v" as "-Dk=v".
-func gradleSystemPropArgs(args []string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case (a == "-D" || a == "--system-prop") && i+1 < len(args):
-			i++
-			out = append(out, "-D"+args[i])
-		case strings.HasPrefix(a, "--system-prop="):
-			out = append(out, "-D"+a[len("--system-prop="):])
-		case strings.HasPrefix(a, "-D"):
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// jvmDefines returns the system properties set with -D in args, the last one
-// winning as in the JVM.
-func jvmDefines(args []string) map[string]string {
-	props := map[string]string{}
-	for _, a := range args {
-		kv, ok := strings.CutPrefix(a, "-D")
-		if !ok {
-			continue
-		}
-		k, v, _ := strings.Cut(kv, "=")
-		props[k] = v
-	}
-	return props
 }
 
 // readGradleProperties returns the systemProp.* entries of a gradle.properties

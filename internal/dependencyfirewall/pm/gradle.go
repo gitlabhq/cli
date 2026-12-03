@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -13,8 +14,9 @@ import (
 
 // gradleManager runs gradle through the proxy. Unlike Maven's resolver, the
 // Gradle daemon honors the -Dhttp(s).proxyHost/proxyPort JVM system
-// properties, so both routing and the MITM truststore are delivered via
-// GRADLE_OPTS; the user's build files and ~/.gradle are left untouched.
+// properties, so routing is delivered via GRADLE_OPTS and the gradle command
+// line, and the MITM truststore via GRADLE_OPTS; the user's build files and
+// ~/.gradle are left untouched.
 type gradleManager struct {
 	proxyURL string
 }
@@ -30,6 +32,87 @@ func (m *gradleManager) Environment(proxyURL string) []string {
 	return nil
 }
 
+// gradlePinnedProps are the system properties pinnedArgs sets on the gradle
+// command line.
+var gradlePinnedProps = []string{"http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort", "http.nonProxyHosts"}
+
+// pinnedArgs pins the proxy properties with -D, because Gradle applies
+// systemProp.* from gradle.properties over GRADLE_OPTS and only the command
+// line outranks it. An empty http.nonProxyHosts, which the JVM also applies
+// to https, sends every host through the proxy, loopback included.
+func (m *gradleManager) pinnedArgs(proxyURL string) []string {
+	args := gradleProxyArgs(proxyURL)
+	if args == nil {
+		return nil
+	}
+	return append(args, "-Dhttp.nonProxyHosts=")
+}
+
+// rewriteArgs takes out the caller's -D for the properties pinnedArgs sets;
+// resolveUpstreamProxy makes them the inspection proxy's upstream.
+func (m *gradleManager) rewriteArgs(args []string) []string {
+	var out []string
+	next := 0
+	for _, p := range gradleSystemProps(args) {
+		if slices.Contains(gradlePinnedProps, p.key) {
+			out = append(out, args[next:p.start]...)
+			next = p.end
+		}
+	}
+	return append(out, args[next:]...)
+}
+
+// gradleSystemProp is a system property the gradle command line sets, with
+// args[start:end] the arguments that set it.
+type gradleSystemProp struct {
+	key, value string
+	start, end int
+}
+
+// gradleSystemProps returns the system properties args sets with -Dk=v,
+// -D k=v, --system-prop k=v or --system-prop=k=v, in order.
+func gradleSystemProps(args []string) []gradleSystemProp {
+	var props []gradleSystemProp
+	for i := 0; i < len(args); i++ {
+		start := i
+		var kv string
+		switch a := args[i]; {
+		case (a == "-D" || a == "--system-prop") && i+1 < len(args):
+			i++
+			kv = args[i]
+		case strings.HasPrefix(a, "--system-prop="):
+			kv = strings.TrimPrefix(a, "--system-prop=")
+		case strings.HasPrefix(a, "-D") && len(a) > 2:
+			kv = a[2:]
+		default:
+			continue
+		}
+		k, v, _ := strings.Cut(kv, "=")
+		props = append(props, gradleSystemProp{key: k, value: v, start: start, end: i + 1})
+	}
+	return props
+}
+
+// gradleProxyArgs returns the -D arguments that route gradle through
+// proxyURL, or nil if proxyURL has no host and port.
+func gradleProxyArgs(proxyURL string) []string {
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Hostname() == "" || u.Port() == "" {
+		if err != nil {
+			dbg.Debugf("dependency firewall: failed to parse proxy URL %q for gradle: %v", proxyURL, err)
+		} else {
+			dbg.Debugf("dependency firewall: no usable proxy host/port for gradle (%q); not routing gradle through the proxy", proxyURL)
+		}
+		return nil
+	}
+	return []string{
+		"-Dhttp.proxyHost=" + u.Hostname(),
+		"-Dhttp.proxyPort=" + u.Port(),
+		"-Dhttps.proxyHost=" + u.Hostname(),
+		"-Dhttps.proxyPort=" + u.Port(),
+	}
+}
+
 func (m *gradleManager) CATrustEnviron(caPath string) []string {
 	// Proxy routing is a hard requirement: the truststore only makes gradle
 	// trust the proxy CA, it does not route traffic. If routing cannot be
@@ -37,21 +120,9 @@ func (m *gradleManager) CATrustEnviron(caPath string) []string {
 	// proxy while connecting directly to the real repository — a silent
 	// firewall bypass (fail-open). So resolve the proxy first and bail out
 	// entirely if it fails, rather than emitting truststore-only GRADLE_OPTS.
-	u, err := url.Parse(m.proxyURL)
-	if err != nil || u.Hostname() == "" || u.Port() == "" {
-		if err != nil {
-			dbg.Debugf("dependency firewall: failed to parse proxy URL %q for gradle: %v", m.proxyURL, err)
-		} else {
-			dbg.Debugf("dependency firewall: no usable proxy host/port for gradle (%q); not routing gradle through the proxy", m.proxyURL)
-		}
+	args := gradleProxyArgs(m.proxyURL)
+	if args == nil {
 		return nil
-	}
-
-	args := []string{
-		"-Dhttp.proxyHost=" + u.Hostname(),
-		"-Dhttp.proxyPort=" + u.Port(),
-		"-Dhttps.proxyHost=" + u.Hostname(),
-		"-Dhttps.proxyPort=" + u.Port(),
 	}
 
 	if raw, err := os.ReadFile(caPath); err != nil {
@@ -109,25 +180,11 @@ func gradleTrustProps(env []string) map[string]string {
 }
 
 // gradleArgProperties returns the system properties the gradle command line
-// sets with -Dk=v, -D k=v, --system-prop k=v or --system-prop=k=v, the later
-// winning.
+// sets, the later winning.
 func gradleArgProperties(args []string) map[string]string {
 	props := map[string]string{}
-	for i := 0; i < len(args); i++ {
-		var kv string
-		switch a := args[i]; {
-		case (a == "-D" || a == "--system-prop") && i+1 < len(args):
-			i++
-			kv = args[i]
-		case strings.HasPrefix(a, "--system-prop="):
-			kv = strings.TrimPrefix(a, "--system-prop=")
-		case strings.HasPrefix(a, "-D") && len(a) > 2:
-			kv = a[2:]
-		default:
-			continue
-		}
-		k, v, _ := strings.Cut(kv, "=")
-		props[k] = v
+	for _, p := range gradleSystemProps(args) {
+		props[p.key] = p.value
 	}
 	return props
 }
