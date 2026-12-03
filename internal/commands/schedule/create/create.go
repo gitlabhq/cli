@@ -13,8 +13,6 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 )
 
-var variableList []string
-
 func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 	scheduleCreateCmd := &cobra.Command{
 		Use:   "create [flags]",
@@ -63,7 +61,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 			cron, _ := cmd.Flags().GetString("cron")
 			cronTimeZone, _ := cmd.Flags().GetString("cronTimeZone")
 			active, _ := cmd.Flags().GetBool("active")
-			variableList, _ = cmd.Flags().GetStringSlice("variable")
+			variableList, _ := cmd.Flags().GetStringSlice("variable")
 			variables := make([]*gitlab.CreatePipelineScheduleVariableOptions, 0, len(variableList))
 			for _, v := range variableList {
 				key, value, ok := strings.Cut(v, ":")
@@ -104,7 +102,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 	scheduleCreateCmd.Flags().String("cron", "", "Cron interval pattern.")
 	scheduleCreateCmd.Flags().String("cronTimeZone", "UTC", "Cron timezone.")
 	scheduleCreateCmd.Flags().Bool("active", true, "Whether or not the schedule is active.")
-	scheduleCreateCmd.Flags().StringSliceVar(&variableList, "variable", []string{}, "Pass variables to schedule in the format <key>:<value>. Repeat flag for multiple variables.")
+	scheduleCreateCmd.Flags().StringSlice("variable", []string{}, "Pass variables to schedule in the format <key>:<value>. Repeat flag for multiple variables.")
 
 	_ = scheduleCreateCmd.MarkFlagRequired("ref")
 	_ = scheduleCreateCmd.MarkFlagRequired("cron")

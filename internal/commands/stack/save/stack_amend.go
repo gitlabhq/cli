@@ -18,6 +18,7 @@ import (
 )
 
 func NewCmdAmendStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetTextUsingEditor) *cobra.Command {
+	var description string
 	var amendStageAll bool
 	var noVerify bool
 	var reword bool

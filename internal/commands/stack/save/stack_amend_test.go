@@ -132,7 +132,6 @@ func Test_stackAmendCmd(t *testing.T) {
 
 func Test_stackAmendReword(t *testing.T) {
 	t.Run("reword with message flag and clean working tree", func(t *testing.T) {
-		description = ""
 		ios, _, _, _ := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
 		f := cmdtest.NewTestFactory(ios)
 
@@ -168,8 +167,6 @@ func Test_stackAmendReword(t *testing.T) {
 	})
 
 	t.Run("reword with --all is rejected", func(t *testing.T) {
-		description = ""
-
 		getText := getMockEditor("", &[]string{})
 
 		ctrl := gomock.NewController(t)
@@ -187,7 +184,6 @@ func Test_stackAmendReword(t *testing.T) {
 	})
 
 	t.Run("reword with file args is rejected", func(t *testing.T) {
-		description = ""
 		ios, _, _, _ := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
 
 		dir := git.InitGitRepoWithCommit(t)
@@ -215,7 +211,6 @@ func Test_stackAmendReword(t *testing.T) {
 	})
 
 	t.Run("reword without message opens editor with existing description", func(t *testing.T) {
-		description = ""
 		ios, _, _, _ := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
 		f := cmdtest.NewTestFactory(ios)
 
@@ -244,4 +239,40 @@ func Test_stackAmendReword(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Amended diff with description: \"editor reworded message\".\n", output)
 	})
+}
+
+func Test_stackSaveAndAmendDoNotShareDescription(t *testing.T) {
+	dir := git.InitGitRepoWithCommit(t)
+	err := git.SetCurrentStackTitle("cool-test-feature")
+	require.NoError(t, err)
+
+	createTemporaryFiles(t, dir, []string{"initialfile"})
+
+	getText := getMockEditor("amended via editor", &[]string{})
+
+	ctrl := gomock.NewController(t)
+	mockCmd := git_testing.NewMockGitRunner(ctrl)
+
+	ios, _, _, _ := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
+	f := cmdtest.NewTestFactory(ios,
+		cmdtest.WithGitLabClient(cmdtest.NewTestApiClient(t, nil, "", "gitlab.com").Lab()),
+	)
+
+	root := &cobra.Command{Use: "stack"}
+	root.AddCommand(NewCmdSaveStack(f, mockCmd, getText))
+	root.AddCommand(NewCmdAmendStack(f, mockCmd, getText))
+
+	root.SetArgs([]string{"save", "-m", "saved message", "initialfile"})
+	_, err = root.ExecuteC()
+	require.NoError(t, err)
+
+	createTemporaryFiles(t, dir, []string{"secondfile"})
+
+	root.SetArgs([]string{"amend", "secondfile"})
+	_, err = root.ExecuteC()
+	require.NoError(t, err)
+
+	ref, err := git.CurrentStackRefFromCurrentBranch("cool-test-feature")
+	require.NoError(t, err)
+	require.Equal(t, "amended via editor", ref.Description)
 }

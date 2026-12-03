@@ -19,9 +19,8 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/text"
 )
 
-var description string
-
 func NewCmdSaveStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetTextUsingEditor) *cobra.Command {
+	var description string
 	var stageAll bool
 	var noVerify bool
 	stackSaveCmd := &cobra.Command{

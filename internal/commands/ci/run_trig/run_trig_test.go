@@ -107,7 +107,7 @@ func TestCIRunTrig(t *testing.T) {
 }
 
 func TestCIRunTrigWithInputs(t *testing.T) {
-	// NOTE: This test cannot run in parallel because NewCmdRunTrig modifies global pflag state.
+	t.Parallel()
 
 	testClient := gitlabtesting.NewTestClient(t)
 
@@ -146,7 +146,7 @@ func TestCIRunTrigWithInputs(t *testing.T) {
 }
 
 func TestCIRunTrigWithVariables(t *testing.T) {
-	// NOTE: This test cannot run in parallel because NewCmdRunTrig modifies global pflag state.
+	t.Parallel()
 
 	testClient := gitlabtesting.NewTestClient(t)
 
