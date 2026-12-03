@@ -81,6 +81,14 @@ func MatchesGlabCommand(command, args string) bool {
 	return name == "glab" || strings.EqualFold(name, "glab.exe")
 }
 
+// QuoteArg quotes s for a POSIX shell, unless it needs no quoting.
+func QuoteArg(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:@%+=,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // HookEntry mirrors the Claude Code hook entry format.
 type HookEntry struct {
 	Type    string `json:"type"`

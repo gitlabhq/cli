@@ -213,6 +213,15 @@ func TestMatchesGlabCommand(t *testing.T) {
 	}
 }
 
+func TestQuoteArg(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "/usr/local/bin/glab", QuoteArg("/usr/local/bin/glab"))
+	assert.Equal(t, `'/Users/me/My Tools'`, QuoteArg("/Users/me/My Tools"))
+	assert.Equal(t, `'/tmp/it'\''s'`, QuoteArg("/tmp/it's"))
+	assert.Equal(t, `''`, QuoteArg(""))
+}
+
 func TestHooks_UnchangedGroupsKeepTheirKeyOrder(t *testing.T) {
 	foreign := `{"matcher":"","hooks":[{"type":"command","command":"/opt/glab agent hook claude-code"}]}`
 	mixed := `{"matcher":"","hooks":[{"type":"command","command":"echo other"},{"type":"command","command":"glab minder session start"}]}`

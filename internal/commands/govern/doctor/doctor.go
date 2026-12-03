@@ -380,6 +380,7 @@ func checkFallbackSync(ctx context.Context, p *prober, goos string, running api.
 
 	job, err := fallbacksync.ReadInstalled(goos, home)
 	glabPath := job.GlabPath
+	var override *fallbacksync.OverrideError
 	switch {
 	case errors.Is(err, fallbacksync.ErrUnsupportedOS):
 		return checkResult{
@@ -392,6 +393,17 @@ func checkFallbackSync(ctx context.Context, p *prober, goos string, running api.
 			name:    name,
 			ok:      true,
 			message: "not installed; sessions sync only through the hooks. Run 'glab minder setup' to install it",
+		}
+	case errors.As(err, &override):
+		fix := fmt.Sprintf("Remove %s. If the job needs settings from it, put them in %s.d first.", override.Path, override.Unit)
+		if override.Shared {
+			fix = fmt.Sprintf("%s applies to other services too: put what this job needs from it in %s.d, and remove or narrow %s only if nothing else needs it.", override.Path, override.Unit, override.Path)
+		}
+		return checkResult{
+			name:    name,
+			ok:      false,
+			message: fmt.Sprintf("could not read the installed job: %v", err),
+			fix:     fix,
 		}
 	case err != nil:
 		return checkResult{

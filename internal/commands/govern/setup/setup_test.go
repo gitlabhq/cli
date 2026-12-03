@@ -183,28 +183,58 @@ func expectLinuxInstall(t *testing.T, glabPath string) *cmdtest.MockExecutor {
 	return mExec
 }
 
+// Without a user bus, systemd read none of the job's files, so only a
+// previous job may still run.
 func TestRunSetup_FallbackSyncFailureIsAWarning(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-
-	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
-	expectGlabOnPath(mExec, "/usr/bin/glab", "glab 1.121.0 (abc1234)\n")
-	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", gomock.Any(), nil).Return([]byte("Failed to connect to bus"), errors.New("exit status 1"))
-
-	ios, _, stdout, stderr := cmdtest.TestIOStreams()
-	opts := &options{
-		io:                   ios,
-		executor:             mExec,
-		buildInfo:            testBuild,
-		goos:                 "linux",
-		yes:                  true,
-		settingsPathOverride: filepath.Join(dir, ".claude", "settings.json"),
+	tests := []struct {
+		name     string
+		previous bool
+		want     string
+	}{
+		{
+			name: "no previous job",
+			want: "Any previous fallback periodic sync job has been removed.",
+		},
+		{
+			name:     "previous job",
+			previous: true,
+			want:     "The files of any previous fallback periodic sync job have been removed, but glab could not unload it, so it may still run.",
+		},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			if tc.previous {
+				previous, err := fallbacksync.Units("linux", dir, fallbacksync.Job{GlabPath: "/usr/bin/old-glab"})
+				require.NoError(t, err)
+				for _, u := range previous {
+					require.NoError(t, os.MkdirAll(filepath.Dir(u.Path), 0o755))
+					require.NoError(t, os.WriteFile(u.Path, []byte(u.Content), 0o644))
+				}
+			}
 
-	require.NoError(t, runSetup(t.Context(), opts))
-	assert.Contains(t, stderr.String(), "warning: could not install fallback periodic sync")
-	assert.Contains(t, stderr.String(), "Any previous fallback periodic sync job has been removed.")
-	assert.Contains(t, stdout.String(), "Setup complete")
+			mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+			expectGlabOnPath(mExec, "/usr/bin/glab", "glab 1.121.0 (abc1234)\n")
+			// Loading, then disabling and reloading after removing the files, all fail.
+			mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", gomock.Any(), nil).Return([]byte("Failed to connect to bus"), errors.New("exit status 1")).Times(3)
+
+			ios, _, stdout, stderr := cmdtest.TestIOStreams()
+			opts := &options{
+				io:                   ios,
+				executor:             mExec,
+				buildInfo:            testBuild,
+				goos:                 "linux",
+				yes:                  true,
+				settingsPathOverride: filepath.Join(dir, ".claude", "settings.json"),
+			}
+
+			require.NoError(t, runSetup(t.Context(), opts))
+			assert.Contains(t, stderr.String(), "warning: could not install fallback periodic sync")
+			assert.Contains(t, stderr.String(), tc.want)
+			assert.Contains(t, stdout.String(), "Setup complete")
+		})
+	}
 }
 
 // Claude Code resolves a relative CLAUDE_CONFIG_DIR from each session's
@@ -269,6 +299,63 @@ func TestRunUninstall_RelativeClaudeConfigDirRemovesTheRest(t *testing.T) {
 	after, err := os.ReadFile(settings)
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "the Claude Code hooks stay")
+}
+
+// The job reads the Claude Code settings that setup wrote, so it gets
+// CLAUDE_CONFIG_DIR too.
+func TestRunSetup_JobGetsClaudeConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "cc")+"/")
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	opts := &options{
+		io:        ios,
+		executor:  expectLinuxInstall(t, "/usr/local/bin/glab"),
+		buildInfo: testBuild,
+		goos:      "linux",
+		yes:       true,
+	}
+	require.NoError(t, runSetup(t.Context(), opts))
+
+	service, err := os.ReadFile(filepath.Join(dir, ".config", "systemd", "user", "glab-govern-audit-sync.service"))
+	require.NoError(t, err)
+	assert.Contains(t, string(service), `Environment="CLAUDE_CONFIG_DIR=`+filepath.Join(dir, "cc")+`"`)
+	assert.FileExists(t, filepath.Join(dir, "cc", "settings.json"))
+}
+
+func TestRunSetup_InvalidJobValueKeepsThePreviousJob(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab")+"\tx")
+	previous, err := fallbacksync.Units("linux", dir, fallbacksync.Job{GlabPath: "/usr/bin/old-glab"})
+	require.NoError(t, err)
+	for _, u := range previous {
+		require.NoError(t, os.MkdirAll(filepath.Dir(u.Path), 0o755))
+		require.NoError(t, os.WriteFile(u.Path, []byte(u.Content), 0o644))
+	}
+
+	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	expectGlabOnPath(mExec, "/usr/bin/glab", "glab 1.121.0 (abc1234)\n")
+	ios, _, _, stderr := cmdtest.TestIOStreams()
+	opts := &options{
+		io:                   ios,
+		executor:             mExec,
+		buildInfo:            testBuild,
+		goos:                 "linux",
+		yes:                  true,
+		settingsPathOverride: filepath.Join(dir, ".claude", "settings.json"),
+	}
+	require.NoError(t, runSetup(t.Context(), opts))
+	assert.Contains(t, stderr.String(), "contains a control character")
+	assert.Contains(t, stderr.String(), "Any previous fallback periodic sync job is unchanged.")
+	assert.NotContains(t, stderr.String(), "has been removed")
+	for _, u := range previous {
+		data, err := os.ReadFile(u.Path)
+		require.NoError(t, err)
+		assert.Equal(t, u.Content, string(data), "the previous job is unchanged")
+	}
 }
 
 func TestSetup_NoFallbackSync(t *testing.T) {
@@ -381,6 +468,7 @@ func TestRunUninstall(t *testing.T) {
 	require.NoError(t, runSetup(t.Context(), opts))
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	expectNoSystemdShow(mExec)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "disable", "--now", "glab-govern-audit-sync.timer"}, nil).Return(nil, nil)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "daemon-reload"}, nil).Return(nil, nil)
 	opts.executor = mExec
@@ -1031,6 +1119,7 @@ func TestRunUninstall_CorruptAgentList(t *testing.T) {
 	require.NoError(t, os.WriteFile(agentsFile, []byte("{not json"), 0o600))
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	expectNoSystemdShow(mExec)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "disable", "--now", "glab-govern-audit-sync.timer"}, nil).Return(nil, nil)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "daemon-reload"}, nil).Return(nil, nil)
 	opts.executor = mExec
@@ -1713,6 +1802,7 @@ func TestRunUninstall_RemovesWhereCursorSessionsEnd(t *testing.T) {
 	require.FileExists(t, cp)
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	expectNoSystemdShow(mExec)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "disable", "--now", "glab-govern-audit-sync.timer"}, nil).Return(nil, nil)
 	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "daemon-reload"}, nil).Return(nil, nil)
 	opts.executor = mExec
