@@ -325,8 +325,8 @@ github.com/yuin/goldmark/v2 v2.1.16 h1:MXvCVo+Cb2SVJ5cwJUzXetDjI7HECRJCkcqylEQtc
 github.com/yuin/goldmark/v2 v2.1.16/go.mod h1:G6M4/qOFtfn01/o14BU1UR2Lo5N3S9Qo7xCuz/sHjGQ=
 github.com/zalando/go-keyring v0.2.8 h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPccHs=
 github.com/zalando/go-keyring v0.2.8/go.mod h1:tsMo+VpRq5NGyKfxoBVjCuMrG47yj8cmakZDO5QGii0=
-gitlab.com/gitlab-org/api/client-go/v3 v3.59.0 h1:jAcTg2ojh4jgu47IPw0wFXMNuwNTQScxelSZfCSCWeo=
-gitlab.com/gitlab-org/api/client-go/v3 v3.59.0/go.mod h1:Is/6fM43O2TplZsk87yWgTQmu+KtTlDGNyWyZf+3f2k=
+gitlab.com/gitlab-org/api/client-go/v3 v3.60.0 h1:7XlcxyfDAf2gt8VwVjV9/NH7i330/Zh8RWQ5dk5Uy5Q=
+gitlab.com/gitlab-org/api/client-go/v3 v3.60.0/go.mod h1:Is/6fM43O2TplZsk87yWgTQmu+KtTlDGNyWyZf+3f2k=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.18 h1:MzTCtJTJZ0UjrmXKQyh5eQ/vhAJ8TucaQPPd3LXfKmA=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.18/go.mod h1:xPvL1xgmRH7iDJ+DDs9aPWkUu/MFNBi9S2aXi/4CuX8=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10 h1:SDil0T/cwXNyImiYpwiH++6YAinmM/HQTLkFAbloxNM=
