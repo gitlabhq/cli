@@ -95,6 +95,14 @@ type argsRewriter interface {
 	rewriteArgs(args []string) []string
 }
 
+// argsPinner is implemented by managers that route through the inspection
+// proxy at proxyURL with options on their command line. Run puts those
+// options first, and leaves them out of the CI log, which names the command
+// the user ran.
+type argsPinner interface {
+	pinnedArgs(proxyURL string) []string
+}
+
 // warnManager receives the function Run reports warnings through, for managers
 // that can fall back in a way the caller should hear about (Maven, when it
 // can't merge the proxy into the caller's settings file).
@@ -378,9 +386,10 @@ func UpstreamProxyCertificateOptions(certPath, keyPath string, password func() (
 }
 
 // Run executes manager.Binary() with args forwarded verbatim, except the
-// options an argsRewriter takes out, routing HTTPS traffic through a local
-// MITM proxy that policy-checks each artifact/upload coordinate. Blocked
-// packages are recorded and the summary is rendered on exit.
+// options an argsRewriter takes out or an argsPinner adds, routing HTTPS
+// traffic through a local MITM proxy that policy-checks each artifact/upload
+// coordinate. Blocked packages are recorded and the summary is rendered on
+// exit.
 func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -508,7 +517,11 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	// environment, regardless of how the child runtime parses envp.
 	env = dedupEnv(env)
 
-	execErr := opts.Executor.ExecWithIO(ctx, binPath, append(slices.Clone(CommandPrefix(manager)), args...), env, opts.IO.In, opts.IO.StdOut, opts.IO.StdErr)
+	var pinned []string
+	if pinner, ok := manager.(argsPinner); ok {
+		pinned = pinner.pinnedArgs(proxyURL)
+	}
+	execErr := opts.Executor.ExecWithIO(ctx, binPath, slices.Concat(CommandPrefix(manager), pinned, args), env, opts.IO.In, opts.IO.StdOut, opts.IO.StdErr)
 
 	p.Stop() //nolint:contextcheck // proxy shutdown manages its own context internally
 	stopSetup()

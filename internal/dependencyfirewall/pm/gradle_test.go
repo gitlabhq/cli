@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/cilog"
+	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
 // gradleOpts runs Environment then CATrustEnviron and returns the resulting
@@ -66,4 +69,54 @@ func TestGradleCATrustFailsClosedWithoutProxy(t *testing.T) {
 		_, ok := gradleOpts(t, bad, caPath)
 		assert.Falsef(t, ok, "proxy %q must not yield GRADLE_OPTS", bad)
 	}
+}
+
+// Gradle applies systemProp.* from gradle.properties over GRADLE_OPTS, so a
+// proxy or nonProxyHosts there would send gradle around the inspection proxy.
+// Only command-line -D outranks gradle.properties. An empty nonProxyHosts also
+// drops the JVM's default loopback exclusion.
+func TestGradlePinsProxyOnCommandLine(t *testing.T) {
+	t.Parallel()
+	m := Gradle()
+	r, ok := m.(argsRewriter)
+	require.True(t, ok, "gradle must take the caller's proxy options out")
+	pinner, ok := m.(argsPinner)
+	require.True(t, ok, "gradle must pin its proxy on the command line")
+	assert.Equal(t, []string{"build", "-Dfoo=bar", "--info"}, r.rewriteArgs([]string{
+		"-Dhttps.proxyHost=corp", "build", "-D", "http.nonProxyHosts=*.corp",
+		"--system-prop=http.proxyPort=3128", "--system-prop", "https.proxyPort=3128",
+		"-Dhttp.proxyHost=corp", "-Dfoo=bar", "--info",
+	}))
+	assert.Equal(t, []string{
+		"-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=52999",
+		"-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=52999",
+		"-Dhttp.nonProxyHosts=",
+	}, pinner.pinnedArgs("http://127.0.0.1:52999"))
+}
+
+func TestRunGradleLogsTheCommandTheUserRan(t *testing.T) {
+	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	isolateUserConfig(t, t.TempDir())
+	clearProxyEnv(t)
+	dir := t.TempDir()
+	exec := &recordingExecutor{}
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	err := Run(t.Context(), Gradle(), RunOptions{
+		IO:        ios,
+		Executor:  exec,
+		BaseDir:   dir,
+		ProjectID: "group/proj",
+		Args:      []string{"build", "-Dhttp.nonProxyHosts=*.corp", "--info"},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, exec.args, 7)
+	assert.Equal(t, "-Dhttp.proxyHost=127.0.0.1", exec.args[0])
+	assert.Equal(t, "-Dhttp.nonProxyHosts=", exec.args[4])
+	assert.Equal(t, []string{"build", "--info"}, exec.args[5:])
+	log, err := cilog.Load(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "gradle build --info", log.Session.Command)
 }
