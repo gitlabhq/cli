@@ -4,6 +4,7 @@ package status
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/ci/ciutils"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -705,4 +707,259 @@ func TestCiStatus_JSON(t *testing.T) {
 	assert.Contains(t, out.String(), `"status":"success"`)
 	assert.Contains(t, out.String(), `"jobs"`)
 	assert.Empty(t, out.Stderr())
+}
+
+func TestCiStatusCommand_FailOnManual(t *testing.T) {
+	// Intentionally not t.Parallel(): the loop uses uilive, which writes to package-level globals.
+	blockingJob := &gitlab.Job{ID: 1, Name: "deploy", Stage: "deploy", Status: "manual", AllowFailure: false}
+	optionalJob := &gitlab.Job{ID: 2, Name: "qa", Stage: "test", Status: "manual", AllowFailure: true}
+
+	tests := []struct {
+		name           string
+		flags          string
+		pipelineStatus string
+		jobs           []*gitlab.Job
+		wantErr        error
+		wantStderr     []string
+		wantNoStderr   bool
+		wantNoHeader   bool
+	}{
+		{
+			name:           "flag not set, blocking",
+			flags:          "--wait",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{blockingJob},
+			wantNoStderr:   true,
+		},
+		{
+			name:           "blocking, blocking and optional",
+			flags:          "--wait --fail-on-manual blocking",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{optionalJob, blockingJob},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"• deploy [deploy] (blocking)", "• qa [test] (optional)"},
+		},
+		{
+			name:           "blocking, optional only",
+			flags:          "--wait --fail-on-manual blocking",
+			pipelineStatus: "success",
+			jobs:           []*gitlab.Job{optionalJob},
+			wantStderr:     []string{"• qa [test] (optional)"},
+		},
+		{
+			name:           "blocking, none",
+			flags:          "--wait --fail-on-manual blocking",
+			pipelineStatus: "success",
+			jobs:           []*gitlab.Job{{ID: 3, Name: "build", Stage: "build", Status: "success"}},
+			wantNoStderr:   true,
+		},
+		{
+			name:           "all, blocking",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{blockingJob},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"• deploy [deploy] (blocking)"},
+		},
+		{
+			name:           "all, optional only",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "success",
+			jobs:           []*gitlab.Job{optionalJob},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"• qa [test] (optional)"},
+		},
+		{
+			name:           "all, none",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "success",
+			jobs:           []*gitlab.Job{{ID: 3, Name: "build", Stage: "build", Status: "success"}},
+			wantNoStderr:   true,
+		},
+		{
+			name:           "all, canceled",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "canceled",
+			jobs:           []*gitlab.Job{optionalJob},
+			wantNoStderr:   true,
+		},
+		{
+			name:           "all, skipped",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "skipped",
+			jobs:           []*gitlab.Job{optionalJob},
+			wantNoStderr:   true,
+		},
+		{
+			name:           "blocking, manual pipeline without listed blocking job",
+			flags:          "--wait --fail-on-manual blocking",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{optionalJob},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"• qa [test] (optional)", "Pipeline is blocked by an unlisted manual action."},
+		},
+		{
+			name:           "all, manual pipeline without any listed manual job",
+			flags:          "--wait --fail-on-manual all",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{{ID: 3, Name: "build", Stage: "build", Status: "success"}},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"Pipeline is blocked by an unlisted manual action."},
+			wantNoHeader:   true,
+		},
+		{
+			name:           "blocking, one-shot",
+			flags:          "--fail-on-manual blocking",
+			pipelineStatus: "manual",
+			jobs:           []*gitlab.Job{blockingJob},
+			wantErr:        cmdutils.SilentError,
+			wantStderr:     []string{"• deploy [deploy] (blocking)"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := gitlabtesting.NewTestClient(t)
+
+			pipeline := &gitlab.Pipeline{ID: 1, Status: tt.pipelineStatus}
+			calls := []any{
+				tc.MockPipelines.EXPECT().
+					GetLatestPipeline("OWNER/REPO", &gitlab.GetLatestPipelineOptions{Ref: new("main")}, gomock.Any()).
+					Return(pipeline, nil, nil),
+				tc.MockJobs.EXPECT().
+					ListPipelineJobs("OWNER/REPO", int64(1), gomock.Any()).
+					Return([]*gitlab.Job{{ID: 1, Name: "test"}}, nil, nil),
+				tc.MockJobs.EXPECT().
+					ListPipelineJobs("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+					Return(tt.jobs, &gitlab.Response{NextPage: 0}, nil),
+			}
+			if tt.pipelineStatus == "canceled" {
+				calls = append(calls,
+					tc.MockPipelines.EXPECT().
+						GetLatestPipeline("OWNER/REPO", &gitlab.GetLatestPipelineOptions{Ref: new("main")}, gomock.Any()).
+						Return(pipeline, nil, nil),
+					tc.MockJobs.EXPECT().
+						ListPipelineJobs("OWNER/REPO", int64(1), gomock.Any()).
+						Return([]*gitlab.Job{{ID: 1, Name: "test"}}, nil, nil),
+				)
+			}
+			gomock.InOrder(calls...)
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false,
+				cmdtest.WithGitLabClient(tc.Client),
+				cmdtest.WithBranch("main"),
+			)
+
+			out, err := exec(tt.flags)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			if tt.wantNoStderr {
+				assert.Empty(t, out.Stderr())
+				return
+			}
+			if !tt.wantNoHeader {
+				assert.Contains(t, out.Stderr(), "Manual jobs that did not run:")
+			}
+			last := -1
+			for _, want := range tt.wantStderr {
+				idx := strings.Index(out.Stderr(), want)
+				require.GreaterOrEqual(t, idx, 0, "missing %q in %q", want, out.Stderr())
+				assert.Greater(t, idx, last, "%q is out of order", want)
+				last = idx
+			}
+		})
+	}
+}
+
+func setupFailOnManualSuperseded(t *testing.T, finalJobs func(tc *gitlabtesting.TestClient) any) cmdtest.CmdExecFunc {
+	t.Helper()
+
+	tc := gitlabtesting.NewTestClient(t)
+
+	gomock.InOrder(
+		tc.MockPipelines.EXPECT().
+			GetLatestPipeline("OWNER/REPO", &gitlab.GetLatestPipelineOptions{Ref: new("main")}, gomock.Any()).
+			Return(&gitlab.Pipeline{ID: 1, Status: "canceled"}, nil, nil),
+		tc.MockJobs.EXPECT().
+			ListPipelineJobs("OWNER/REPO", int64(1), gomock.Any()).
+			Return([]*gitlab.Job{{ID: 1, Name: "test"}}, nil, nil),
+		tc.MockJobs.EXPECT().
+			ListPipelineJobs("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Job{
+				{ID: 1, Name: "test", Stage: "test", Status: "canceled"},
+			}, &gitlab.Response{NextPage: 0}, nil),
+		tc.MockPipelines.EXPECT().
+			GetLatestPipeline("OWNER/REPO", &gitlab.GetLatestPipelineOptions{Ref: new("main")}, gomock.Any()).
+			Return(&gitlab.Pipeline{ID: 2, Status: "manual"}, nil, nil),
+		tc.MockJobs.EXPECT().
+			ListPipelineJobs("OWNER/REPO", int64(2), gomock.Any()).
+			Return([]*gitlab.Job{{ID: 2, Name: "test"}}, nil, nil),
+		finalJobs(tc),
+	)
+
+	return cmdtest.SetupCmdForTest(t, NewCmdStatus, false,
+		cmdtest.WithGitLabClient(tc.Client),
+		cmdtest.WithBranch("main"),
+	)
+}
+
+func TestCiStatusCommand_FailOnManual_Superseded(t *testing.T) {
+	// Intentionally not t.Parallel(): see TestCiStatusCommand_FailOnManual.
+	exec := setupFailOnManualSuperseded(t, func(tc *gitlabtesting.TestClient) any {
+		return tc.MockJobs.EXPECT().
+			ListPipelineJobs("OWNER/REPO", int64(2), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Job{
+				{ID: 3, Name: "deploy", Stage: "deploy", Status: "manual", AllowFailure: false},
+			}, &gitlab.Response{NextPage: 0}, nil)
+	})
+
+	out, err := exec("--live --fail-on-manual blocking")
+	require.ErrorIs(t, err, cmdutils.SilentError)
+	assert.Contains(t, out.Stderr(), "• deploy [deploy] (blocking)")
+}
+
+func TestCiStatusCommand_FailOnManual_SupersededFetchError(t *testing.T) {
+	// Intentionally not t.Parallel(): see TestCiStatusCommand_FailOnManual.
+	fetchErr := errors.New("boom")
+	exec := setupFailOnManualSuperseded(t, func(tc *gitlabtesting.TestClient) any {
+		return tc.MockJobs.EXPECT().
+			ListPipelineJobs("OWNER/REPO", int64(2), gomock.Any(), gomock.Any()).
+			Return(nil, nil, fetchErr)
+	})
+
+	_, err := exec("--live --fail-on-manual blocking")
+	require.ErrorIs(t, err, fetchErr)
+}
+
+func TestCiStatusCommand_FailOnManual_InvalidValue(t *testing.T) {
+	t.Parallel()
+
+	tc := gitlabtesting.NewTestClient(t)
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false,
+		cmdtest.WithGitLabClient(tc.Client),
+		cmdtest.WithBranch("main"),
+	)
+
+	_, err := exec("--wait --fail-on-manual later")
+	require.ErrorContains(t, err, "must be one of")
+}
+
+func TestCiStatusCommand_FailOnManual_JSON_Error(t *testing.T) {
+	t.Parallel()
+
+	tc := gitlabtesting.NewTestClient(t)
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false,
+		cmdtest.WithGitLabClient(tc.Client),
+		cmdtest.WithBranch("main"),
+	)
+
+	_, err := exec("--output json --fail-on-manual blocking")
+	require.Error(t, err)
+	assert.EqualError(t, err, "--output json cannot be used with --fail-on-manual")
 }

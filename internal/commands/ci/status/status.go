@@ -20,8 +20,16 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/utils"
 )
 
+type manualPolicy string
+
+const (
+	manualBlocking manualPolicy = "blocking"
+	manualAll      manualPolicy = "all"
+)
+
 type options struct {
 	outputFormat string
+	failOnManual manualPolicy
 
 	io           *iostreams.IOStreams
 	gitlabClient func() (*gitlab.Client, error)
@@ -45,6 +53,10 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 			Defaults to the current branch.
 
 			Use %[1]s--live%[1]s for real-time updates. Use %[1]s--compact%[1]s for a condensed view.
+
+			Use %[1]s--fail-on-manual%[1]s to exit 1 when the pipeline stops with manual jobs that did not run. A blocking manual job has %[1]sallow_failure: false%[1]s.
+
+			With %[1]s--fail-on-manual%[1]s, manual trigger (bridge) jobs are not listed. If a manual trigger job blocks the pipeline, the command reports an unlisted manual action and exits 1.
 		`, "`"),
 		Example: heredoc.Doc(`
 			# View the pipeline status in real time
@@ -55,6 +67,12 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 
 			# A more compact view
 			glab ci status --compact
+
+			# Wait for the pipeline, and exit 1 if a blocking manual job did not run
+			glab ci status --wait --fail-on-manual blocking
+
+			# Wait for the pipeline, and exit 1 if any manual job did not run
+			glab ci status --wait --fail-on-manual all
 
 			# Get the pipeline for the main branch
 			glab ci status --branch=main
@@ -82,6 +100,10 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 
 			if opts.outputFormat == "json" && (live || compact || wait) {
 				return fmt.Errorf("--output json cannot be used with --live, --wait, or --compact flags")
+			}
+
+			if opts.outputFormat == "json" && cmd.Flags().Changed("fail-on-manual") {
+				return fmt.Errorf("--output json cannot be used with --fail-on-manual")
 			}
 
 			if wait {
@@ -141,9 +163,18 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 			// start listening for updates and render
 			writer.Start()
 			defer writer.Stop()
+			var jobs []*gitlab.Job
+			applyManualPolicy := func() error {
+				stopped := runningPipeline.Status == string(gitlab.Success) || runningPipeline.Status == string(gitlab.Manual)
+				if opts.failOnManual != "" && stopped && ctx.Err() == nil {
+					writer.Flush()
+					return reportManualJobs(opts.io, opts.failOnManual, runningPipeline.Status, jobs)
+				}
+				return nil
+			}
 		loop:
 			for {
-				jobs, err := gitlab.ScanAndCollect(func(p gitlab.PaginationOptionFunc) ([]*gitlab.Job, *gitlab.Response, error) {
+				jobs, err = gitlab.ScanAndCollect(func(p gitlab.PaginationOptionFunc) ([]*gitlab.Job, *gitlab.Response, error) {
 					return client.Jobs.ListPipelineJobs(repoName, runningPipeline.ID, &gitlab.ListJobsOptions{ListOptions: gitlab.ListOptions{PerPage: 100}}, p, gitlab.WithContext(ctx))
 				})
 				if err != nil {
@@ -198,15 +229,15 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 					if latest, lookupErr := ciutils.GetPipelineWithFallback(ctx, client, repoName, branch, opts.io); lookupErr == nil && latest != nil && latest.ID != runningPipeline.ID {
 						runningPipeline = latest
 						inProgress = isLivePollableStatus(latest.Status)
-						// Skip the redundant refresh below by waiting for the next
-						// tick and restarting the loop, which will re-render jobs
-						// for the new pipeline and then fall into the normal
-						// live-update path.
-						if inProgress {
-							select {
-							case <-ctx.Done():
-								break loop
-							case <-ticker.C:
+						// With --fail-on-manual, always re-render so the jobs
+						// the policy reports belong to the new pipeline.
+						if inProgress || opts.failOnManual != "" {
+							if inProgress {
+								select {
+								case <-ctx.Done():
+									break loop
+								case <-ticker.C:
+								}
 							}
 							continue
 						}
@@ -248,14 +279,17 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 					}
 					switch answer {
 					case "View logs":
-						return ciutils.TraceJob(ctx, &ciutils.JobInputs{
+						if err := ciutils.TraceJob(ctx, &ciutils.JobInputs{
 							Branch: branch,
 						}, &ciutils.JobOptions{
 							Repo:       repo,
 							Client:     client,
 							IO:         opts.io,
 							BranchFunc: opts.branch,
-						})
+						}); err != nil {
+							return err
+						}
+						return applyManualPolicy()
 					case "Retry":
 						_, _, err := client.Pipelines.RetryPipelineBuild(repoName, runningPipeline.ID)
 						if err != nil {
@@ -287,6 +321,9 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 			if ctx.Err() != nil {
 				fmt.Fprintln(writer.Newline(), "Exiting...") //nolint:forbidigo // writer is a uilive live-updating writer, not IOStreams
 			}
+			if err := applyManualPolicy(); err != nil {
+				return err
+			}
 			if runningPipeline.Status == string(gitlab.Failed) {
 				return cmdutils.SilentError
 			}
@@ -298,9 +335,48 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 	pipelineStatusCmd.Flags().BoolP("compact", "c", false, "Show status in compact format.")
 	pipelineStatusCmd.Flags().BoolP("wait", "w", false, "Wait to return until the pipeline is finished, and provide output without a prompt.")
 	pipelineStatusCmd.Flags().StringP("branch", "b", "", "Check pipeline status for a branch. Defaults to the current branch.")
+	pipelineStatusCmd.Flags().Var(
+		cmdutils.NewEnumValue([]manualPolicy{manualBlocking, manualAll}, "", &opts.failOnManual),
+		"fail-on-manual",
+		"Exit 1 when the pipeline stops with manual jobs that did not run: blocking (a blocking manual job did not run), all (any manual job did not run).",
+	)
 	cmdutils.EnableJSONOutput(pipelineStatusCmd, opts.io, &opts.outputFormat, "Format output as: text, json. Note: JSON output is not compatible with --live, --wait, or --compact flags.")
 
 	return pipelineStatusCmd
+}
+
+func reportManualJobs(ios *iostreams.IOStreams, policy manualPolicy, pipelineStatus string, jobs []*gitlab.Job) error {
+	var blocking, optional []*gitlab.Job
+	for _, job := range jobs {
+		switch {
+		case ciutils.IsBlockingManualJob(job):
+			blocking = append(blocking, job)
+		case job.Status == string(gitlab.Manual):
+			optional = append(optional, job)
+		}
+	}
+
+	if len(blocking) > 0 || len(optional) > 0 {
+		ios.LogErrorf("Manual jobs that did not run:\n")
+		for _, job := range blocking {
+			ios.LogErrorf("• %s [%s] (blocking)\n", job.Name, job.Stage)
+		}
+		for _, job := range optional {
+			ios.LogErrorf("• %s [%s] (optional)\n", job.Name, job.Stage)
+		}
+	}
+
+	// ListPipelineJobs omits bridge jobs, so a manual trigger job can hold the
+	// pipeline without appearing in jobs.
+	if pipelineStatus == string(gitlab.Manual) && len(blocking) == 0 && (policy == manualBlocking || len(optional) == 0) {
+		ios.LogErrorf("Pipeline is blocked by an unlisted manual action.\n")
+		return cmdutils.SilentError
+	}
+
+	if (policy == manualBlocking && len(blocking) > 0) || (policy == manualAll && len(blocking)+len(optional) > 0) {
+		return cmdutils.SilentError
+	}
+	return nil
 }
 
 // isLivePollableStatus reports whether a pipeline status represents an
