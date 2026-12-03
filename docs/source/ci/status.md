@@ -18,6 +18,10 @@ Defaults to the current branch.
 
 Use `--live` for real-time updates. Use `--compact` for a condensed view.
 
+Use `--fail-on-manual` to exit 1 when the pipeline stops with manual jobs that did not run. A blocking manual job has `allow_failure: false`.
+
+With `--fail-on-manual`, manual trigger (bridge) jobs are not listed. If a manual trigger job blocks the pipeline, the command reports an unlisted manual action and exits 1.
+
 ```plaintext
 glab ci status [flags]
 ```
@@ -40,6 +44,12 @@ glab ci status --wait
 # A more compact view
 glab ci status --compact
 
+# Wait for the pipeline, and exit 1 if a blocking manual job did not run
+glab ci status --wait --fail-on-manual blocking
+
+# Wait for the pipeline, and exit 1 if any manual job did not run
+glab ci status --wait --fail-on-manual all
+
 # Get the pipeline for the main branch
 glab ci status --branch=main
 
@@ -50,12 +60,13 @@ glab ci status
 ## Options
 
 ```plaintext
-  -b, --branch string   Check pipeline status for a branch. Defaults to the current branch.
-  -c, --compact         Show status in compact format.
-      --jq string       Filter JSON output with a jq expression.
-  -l, --live            Show status in real time until the pipeline ends.
-  -F, --output string   Format output as: text, json. Note: JSON output is not compatible with --live, --wait, or --compact flags. (default "text")
-  -w, --wait            Wait to return until the pipeline is finished, and provide output without a prompt.
+  -b, --branch string           Check pipeline status for a branch. Defaults to the current branch.
+  -c, --compact                 Show status in compact format.
+      --fail-on-manual string   Exit 1 when the pipeline stops with manual jobs that did not run: blocking (a blocking manual job did not run), all (any manual job did not run).
+      --jq string               Filter JSON output with a jq expression.
+  -l, --live                    Show status in real time until the pipeline ends.
+  -F, --output string           Format output as: text, json. Note: JSON output is not compatible with --live, --wait, or --compact flags. (default "text")
+  -w, --wait                    Wait to return until the pipeline is finished, and provide output without a prompt.
 ```
 
 ## Options inherited from parent commands
