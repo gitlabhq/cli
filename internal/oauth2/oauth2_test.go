@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
@@ -52,26 +53,34 @@ func TestClientID(t *testing.T) {
 		})
 	}
 
-	t.Run("self-managed with no client_id configured resolves to empty, not an error", func(t *testing.T) {
-		// oauthClientID only looks up what's already configured; deciding what
-		// to do about an empty result (prompt vs. fail) is resolveClientID's
-		// job, tested separately in prompt_test.go.
+	for name, configured := range map[string]string{"unset": "", "whitespace only": " \t\n "} {
+		t.Run("self-managed with client_id "+name+" falls back to the built-in ID", func(t *testing.T) {
+			cfg := stubConfig{
+				hosts: map[string]map[string]string{
+					"salsa.debian.org": {"client_id": configured},
+				},
+			}
+			clientID, err := oauthClientID(cfg, "salsa.debian.org")
+			require.NoError(t, err)
+			assert.Equal(t, glinstance.DefaultClientID, clientID)
+		})
+	}
+
+	t.Run("self-managed trims a configured client_id", func(t *testing.T) {
 		cfg := stubConfig{
 			hosts: map[string]map[string]string{
-				"salsa.debian.org": {},
+				"salsa.debian.org": {"client_id": "321\r\n"},
 			},
 		}
 		clientID, err := oauthClientID(cfg, "salsa.debian.org")
 		require.NoError(t, err)
-		assert.Empty(t, clientID)
+		assert.Equal(t, "321", clientID)
 	})
 }
 
-// A client_id supplied via GITLAB_CLIENT_ID must resolve like a configured
-// value and never reach the interactive prompt. Uses the real config package
-// rather than stubConfig because the env short-circuit lives in
-// fileConfig.Get, not in this package.
-func TestClientID_GITLAB_CLIENT_ID_ShortCircuitsInteractivePrompt(t *testing.T) {
+// Uses the real config package rather than stubConfig because the env
+// lookup lives in fileConfig.Get, not in this package.
+func TestClientID_GITLAB_CLIENT_ID_OverridesBuiltIn(t *testing.T) {
 	validClientID := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	t.Setenv("GITLAB_CLIENT_ID", validClientID)
 	cfg := config.NewBlankConfig()
@@ -80,12 +89,9 @@ func TestClientID_GITLAB_CLIENT_ID_ShortCircuitsInteractivePrompt(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, validClientID, clientID)
 
-	// A non-interactive io would surface the non-interactive error instead
-	// of the env value if resolveClientID ever reached the prompt.
-	clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
+	clientID, err = resolveClientID(cfg, "salsa.debian.org")
 	require.NoError(t, err)
 	assert.Equal(t, validClientID, clientID)
-	assert.NoError(t, persist(), "an already-resolved value's persist func must be a no-op")
 }
 
 func TestOAuthBaseURL(t *testing.T) {
@@ -172,10 +178,9 @@ func TestResolveClientID_RejectsInvalidConfigClientID(t *testing.T) {
 				},
 			}
 
-			clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
+			clientID, err := resolveClientID(cfg, "salsa.debian.org")
 			require.Error(t, err)
 			assert.Empty(t, clientID)
-			assert.Nil(t, persist)
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
@@ -191,10 +196,9 @@ func TestResolveClientID_RejectsNonHexConfigClientID(t *testing.T) {
 			},
 		}
 
-		clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
+		clientID, err := resolveClientID(cfg, "salsa.debian.org")
 		require.Error(t, err)
 		assert.Empty(t, clientID)
-		assert.Nil(t, persist)
 		assert.Contains(t, err.Error(), "OAuth application ID must be 64 hexadecimal characters")
 	})
 
@@ -202,10 +206,9 @@ func TestResolveClientID_RejectsNonHexConfigClientID(t *testing.T) {
 		t.Setenv("GITLAB_CLIENT_ID", "custom-legacy-id")
 		cfg := config.NewBlankConfig()
 
-		clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
+		clientID, err := resolveClientID(cfg, "salsa.debian.org")
 		require.Error(t, err)
 		assert.Empty(t, clientID)
-		assert.Nil(t, persist)
 		assert.Contains(t, err.Error(), "OAuth application ID must be 64 hexadecimal characters")
 	})
 }
@@ -308,4 +311,114 @@ func hasIAMPrefix(code string) bool {
 		}
 	}
 	return false
+}
+
+func TestStartFlow_BuiltInClientIDRejectedByPreflight(t *testing.T) {
+	var gotClientID string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/token" {
+			http.NotFound(w, r)
+			return
+		}
+		gotClientID = r.PostFormValue("client_id")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+	}))
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "https://")
+	cfg := stubConfig{hosts: map[string]map[string]string{host: {}}}
+
+	token, err := StartFlow(t.Context(), cfg, newNonInteractiveIOStreams(), server.Client(), host)
+
+	assert.Empty(t, token)
+	assert.Equal(t, glinstance.DefaultClientID, gotClientID)
+	require.ErrorIs(t, err, errBuiltInAppMissing)
+	assert.ErrorContains(t, err, "set 'client_id' first")
+}
+
+func TestBuiltInRejection(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "nil", err: nil, want: nil},
+		{name: "client rejected", err: rejectedClientIDErr("gitlab.example.com"), want: errBuiltInAppMissing},
+		{name: "device 404", err: deviceAuthErr(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusNotFound}}, "gitlab.example.com"), want: nil},
+		{name: "device invalid_client", err: deviceAuthErr(&oauth2.RetrieveError{ErrorCode: "invalid_client"}, "gitlab.example.com"), want: errBuiltInAppMissing},
+		{name: "device invalid_scope", err: &oauth2.RetrieveError{ErrorCode: "invalid_scope"}, want: errBuiltInAppScopes},
+		{name: "device access_denied", err: deviceAuthErr(&oauth2.RetrieveError{ErrorCode: "access_denied"}, "gitlab.example.com"), want: nil},
+		{name: "network error", err: errors.New("dial tcp: connection refused"), want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, builtInRejection(tt.err))
+		})
+	}
+}
+
+func TestAuthorizeWithFallback(t *testing.T) {
+	const host = "gitlab.example.com"
+	rejected := rejectedClientIDErr(host)
+
+	t.Run("configured ID rejection is returned without prompting", func(t *testing.T) {
+		var calls []string
+		cfg := stubConfig{hosts: map[string]map[string]string{host: {}}}
+
+		token, _, persist, err := authorizeWithFallback(t.Context(), cfg, newNonInteractiveIOStreams(), host, validTestClientID, func(clientID string) (*oauth2.Token, error) {
+			calls = append(calls, clientID)
+			return nil, rejected
+		})
+
+		require.ErrorIs(t, err, rejected)
+		assert.Nil(t, token)
+		assert.NotNil(t, persist)
+		assert.Equal(t, []string{validTestClientID}, calls)
+	})
+
+	t.Run("built-in ID unrelated error is returned without prompting", func(t *testing.T) {
+		calls := 0
+		dialErr := errors.New("dial tcp: connection refused")
+		cfg := stubConfig{hosts: map[string]map[string]string{host: {}}}
+
+		_, _, _, err := authorizeWithFallback(t.Context(), cfg, newNonInteractiveIOStreams(), host, glinstance.DefaultClientID, func(string) (*oauth2.Token, error) {
+			calls++
+			return nil, dialErr
+		})
+
+		require.ErrorIs(t, err, dialErr)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("built-in ID rejection non-interactive does not retry", func(t *testing.T) {
+		calls := 0
+		cfg := stubConfig{hosts: map[string]map[string]string{host: {}}}
+
+		token, _, persist, err := authorizeWithFallback(t.Context(), cfg, newNonInteractiveIOStreams(), host, glinstance.DefaultClientID, func(string) (*oauth2.Token, error) {
+			calls++
+			return nil, rejected
+		})
+
+		require.ErrorIs(t, err, errBuiltInAppMissing)
+		assert.Nil(t, token)
+		assert.Nil(t, persist)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("built-in ID succeeds without persisting", func(t *testing.T) {
+		writes := 0
+		cfg := stubConfig{hosts: map[string]map[string]string{host: {}}, writes: &writes}
+
+		token, clientID, persist, err := authorizeWithFallback(t.Context(), cfg, newNonInteractiveIOStreams(), host, glinstance.DefaultClientID, func(string) (*oauth2.Token, error) {
+			return &oauth2.Token{AccessToken: "at"}, nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "at", token.AccessToken)
+		assert.Equal(t, glinstance.DefaultClientID, clientID)
+		require.NoError(t, persist())
+		assert.Zero(t, writes)
+	})
 }

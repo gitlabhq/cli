@@ -69,21 +69,13 @@ type configTokenSource struct {
 // environment, such as the Docker credential helper, so a stray environment
 // variable cannot substitute a different identity's access token.
 func NewConfigTokenSource(cfg config.Config, httpClient *http.Client, protocol, hostname string, searchEnvForIdentity bool) (oauth2.TokenSource, error) {
-	// Background token refresh, not an interactive login flow: never prompt.
-	clientID, err := oauthClientID(cfg, hostname)
-	if err != nil {
-		return nil, err
-	}
-	if clientID == "" {
-		return nil, nonInteractiveClientIDErr(hostname)
-	}
-
 	baseURL, err := oauthBaseURL(cfg, hostname, protocol)
 	if err != nil {
 		return nil, err
 	}
 
-	oauth2Config := gitlaboauth2.NewOAuth2Config(baseURL, clientID, redirectURL, scopes)
+	// refreshLocked sets the client ID from the freshest credentials.
+	oauth2Config := gitlaboauth2.NewOAuth2Config(baseURL, "", redirectURL, scopes)
 
 	token, err := unmarshal(hostname, cfg, searchEnvForIdentity)
 	if err != nil {
@@ -188,6 +180,19 @@ func (c *configTokenSource) refreshLocked() (*oauth2.Token, string, error) {
 		return token, "", nil
 	}
 
+	// Read with the credentials: another process may have signed in again with
+	// a different application since this one started.
+	clientID, err := tokenClientID(src, c.hostname)
+	if err != nil {
+		if token.Valid() {
+			dbg.Debugf("oauth2: not refreshing early for %q, the issuing client ID is unknown: %v", c.hostname, err)
+			return token, "", nil
+		}
+		return nil, "", err
+	}
+	oauth2Config := *c.oauth2Config
+	oauth2Config.ClientID = clientID
+
 	// Everything below is irreversible: GitLab spends the single-use refresh
 	// token the moment it answers, so a write that fails afterwards loses the
 	// session, and the invalid_grant that follows surfaces on a later command
@@ -206,12 +211,12 @@ func (c *configTokenSource) refreshLocked() (*oauth2.Token, string, error) {
 	// Refresh using the stored refresh token. Passing the whole token instead
 	// would skip the refresh: x/oauth2 treats it as valid until 10 seconds
 	// before expiry and returns it as is.
-	refreshedToken, err := c.oauth2Config.TokenSource(ctx, &oauth2.Token{RefreshToken: token.RefreshToken}).Token()
+	refreshedToken, err := oauth2Config.TokenSource(ctx, &oauth2.Token{RefreshToken: token.RefreshToken}).Token()
 	if err != nil {
 		return nil, token.RefreshToken, err
 	}
 
-	err = marshal(c.hostname, src, refreshedToken)
+	err = marshal(c.hostname, src, refreshedToken, clientID)
 	if err != nil {
 		return nil, "", err
 	}

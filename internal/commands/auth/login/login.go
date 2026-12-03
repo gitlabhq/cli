@@ -169,8 +169,11 @@ func NewCmdLogin(f cmdutils.Factory) *cobra.Command {
 			glab auth login --hostname $CI_SERVER_FQDN --token $GITLAB_TOKEN --setup-git-credential-helper
 
 			# Sign in with OAuth and configure glab as the Git credential helper (recommended when personal access tokens are disabled)
-			glab config set client_id <CLIENT_ID> --host gitlab.example.com
 			glab auth login --hostname gitlab.example.com --web --setup-git-credential-helper
+
+			# Sign in with OAuth when the instance doesn't have glab's built-in application, or with your own OAuth application
+			glab config set client_id <CLIENT_ID> -g --host gitlab.example.com
+			glab auth login --hostname gitlab.example.com --web
 		`, "`"),
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
@@ -676,10 +679,10 @@ func loginRun(ctx context.Context, opts *LoginOptions) error {
 		}
 
 		// StartFlow / StartDeviceFlow both call marshal() internally, which writes
-		// is_oauth2, token, oauth2_refresh_token, and oauth2_expiry_date.  No
-		// explicit ClearAuthFields is needed: marshal() overwrites every field it
-		// owns, and is_oauth2=true ensures the OAuth auth source wins over any
-		// residual job_token.
+		// is_oauth2, token, oauth2_refresh_token, oauth2_expiry_date, and
+		// oauth2_issuing_client_id. No explicit ClearAuthFields is needed:
+		// marshal() overwrites every field it owns, and is_oauth2=true ensures
+		// the OAuth auth source wins over any residual job_token.
 		if strings.EqualFold(loginType, promptLoginTypeDevice) {
 			token, err = oauth2.StartDeviceFlow(ctx, cfg, opts.IO, client.HTTPClient(), hostname)
 		} else {
