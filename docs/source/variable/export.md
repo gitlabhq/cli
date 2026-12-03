@@ -19,6 +19,12 @@ variables for a group. Use `--output` to set the format:
 `json` (default), `env` (KEY=VALUE pairs), or
 `export` (shell export statements).
 
+In the `env` and `export` formats, a value that contains anything other than ASCII letters, digits, or the characters `_./-` is wrapped in single quotes, so a shell that reads the output sets each variable to its exact stored value without expanding or running anything in it. A key that is not a valid shell variable name, such as one starting with a digit, is refused in these formats.
+
+The `env` format is for sourcing in a shell. It is not an env file for tools such as `docker --env-file` or systemd, which keep any quotes and split multi-line values into separate lines.
+
+Sourced variables take effect in your shell, and some, such as `PATH`, `BASH_ENV`, or `LD_PRELOAD`, change what runs next. Only source variables from projects and groups whose maintainers you trust.
+
 ```plaintext
 glab variable export [flags]
 ```
