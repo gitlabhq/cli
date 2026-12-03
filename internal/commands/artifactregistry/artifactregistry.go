@@ -6,6 +6,7 @@ import (
 
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	getTokenCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactregistry/gettoken"
+	goAuthCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactregistry/goauth"
 	loginCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactregistry/login"
 	statusCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactregistry/status"
 	"gitlab.com/gitlab-org/cli/internal/text"
@@ -27,6 +28,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	cmd.AddCommand(statusCmd.NewCmd(f))
 	cmd.AddCommand(getTokenCmd.NewCmd(f))
 	cmd.AddCommand(loginCmd.NewCmd(f))
+	cmd.AddCommand(goAuthCmd.NewCmd(f))
 
 	return cmd
 }
