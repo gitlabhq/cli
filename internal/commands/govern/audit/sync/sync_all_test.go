@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	gosync "sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1507,8 +1508,23 @@ func fakeOpenCode(t *testing.T, script string) string {
 		t.Skip("needs a POSIX shell")
 	}
 	path := filepath.Join(t.TempDir(), "opencode")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755))
-	return path
+	body := "#!/bin/sh\n[ -n \"$FAKE_OPENCODE_PROBE\" ] && exit 0\n" + script + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o755))
+
+	// A parallel test's fork can inherit the write descriptor until it execs,
+	// so running the script fails with ETXTBSY (golang/go#22315). Probe until
+	// it runs: no later fork can inherit the closed descriptor.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		probe := osexec.Command(path)
+		probe.Env = append(os.Environ(), "FAKE_OPENCODE_PROBE=1")
+		err := probe.Run()
+		if !errors.Is(err, syscall.ETXTBSY) || time.Now().After(deadline) {
+			require.NoError(t, err)
+			return path
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // openCodeV2ExportJSON returns an OpenCode 2 session export, shaped like a
