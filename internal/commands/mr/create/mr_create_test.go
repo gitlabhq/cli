@@ -2633,3 +2633,334 @@ func TestNewCmdCreate_DescriptionFileConflicts(t *testing.T) {
 		})
 	}
 }
+
+func TestNewCmdCreate_RepoOverrideUsesRepoAsSourceWhenLocalNotFork(t *testing.T) {
+	tests := []struct {
+		name               string
+		cliArgs            string
+		envRepo            string
+		envHead            string
+		baseOwner          string
+		baseRepo           string
+		headProject        string
+		headProjectID      int64
+		forkedFromID       int64
+		targetForkedFromID int64
+		expectTargetLookup bool
+		expectedCreateRepo string
+		expectedLog        string
+	}{
+		{
+			name:               "--repo set without --head when local remote is not a fork uses --repo as source",
+			cliArgs:            "--repo group/project-b",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-b",
+			expectedLog:        "Using group/project-b as the source project: group/project-a is not a fork of it.",
+		},
+		{
+			name:               "--repo set without --head when local remote is a direct fork of --repo keeps fork as source",
+			cliArgs:            "--repo group/project-b",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			forkedFromID:       20,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-a",
+		},
+		{
+			name:               "--repo set without --head when local remote is a fork-of-a-fork keeps fork as source",
+			cliArgs:            "--repo group/project-b",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			forkedFromID:       15,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-a",
+		},
+		{
+			name:               "--repo set when target is a fork of source skips redirect",
+			cliArgs:            "--repo group/project-b",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			targetForkedFromID: 10,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-a",
+		},
+		{
+			name:               "--target-project set with --repo skips redirect",
+			cliArgs:            "--repo group/project-b --target-project group/project-b",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-a",
+		},
+		{
+			name:               "GITLAB_REPO env var set without --repo flag uses env var and redirects when not a fork",
+			envRepo:            "group/project-b",
+			cliArgs:            "",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-b",
+			expectedLog:        "Using group/project-b as the source project: group/project-a is not a fork of it.",
+		},
+		{
+			name:               "GITLAB_HEAD_REPO env var set without --head flag marks head as explicit",
+			cliArgs:            "--repo group/project-b",
+			envHead:            "custom/head-repo",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "custom/head-repo",
+			headProjectID:      30,
+			expectTargetLookup: true,
+			expectedCreateRepo: "custom/head-repo",
+		},
+		{
+			name:               "--repo set equal to local remote project",
+			cliArgs:            "--repo group/project-a",
+			baseOwner:          "group",
+			baseRepo:           "project-a",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			expectTargetLookup: false,
+			expectedCreateRepo: "group/project-a",
+		},
+		{
+			name:               "--repo and --head both set uses explicit --head as source",
+			cliArgs:            "--repo group/project-b --head custom/head-repo",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "custom/head-repo",
+			headProjectID:      30,
+			expectTargetLookup: true,
+			expectedCreateRepo: "custom/head-repo",
+		},
+		{
+			name:               "neither --repo nor --head set uses local head remote as source",
+			cliArgs:            "",
+			baseOwner:          "group",
+			baseRepo:           "project-b",
+			headProject:        "group/project-a",
+			headProjectID:      10,
+			expectTargetLookup: true,
+			expectedCreateRepo: "group/project-a",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NO_COLOR", "true")
+			if tt.envRepo != "" {
+				t.Setenv("GITLAB_REPO", tt.envRepo)
+			}
+			if tt.envHead != "" {
+				t.Setenv("GITLAB_HEAD_REPO", tt.envHead)
+			}
+
+			testClient := gitlabtesting.NewTestClient(t)
+
+			var forkParent *gitlab.ForkParent
+			if tt.forkedFromID != 0 {
+				forkParent = &gitlab.ForkParent{ID: tt.forkedFromID}
+			}
+
+			testClient.MockProjects.EXPECT().
+				GetProject(tt.headProject, gomock.Any()).
+				Return(&gitlab.Project{
+					ID:                   tt.headProjectID,
+					DefaultBranch:        "main",
+					WebURL:               "https://gitlab.com/" + tt.headProject,
+					Name:                 "head-proj",
+					Path:                 "head-proj",
+					PathWithNamespace:    tt.headProject,
+					MergeRequestsEnabled: true,
+					ForkedFromProject:    forkParent,
+				}, nil, nil)
+
+			if tt.expectTargetLookup {
+				var targetForkParent *gitlab.ForkParent
+				if tt.targetForkedFromID != 0 {
+					targetForkParent = &gitlab.ForkParent{ID: tt.targetForkedFromID}
+				}
+				testClient.MockProjects.EXPECT().
+					GetProject("group/project-b", gomock.Any()).
+					Return(&gitlab.Project{
+						ID:                   20,
+						DefaultBranch:        "main",
+						WebURL:               "https://gitlab.com/group/project-b",
+						Name:                 "project-b",
+						Path:                 "project-b",
+						PathWithNamespace:    "group/project-b",
+						MergeRequestsEnabled: true,
+						ForkedFromProject:    targetForkParent,
+					}, nil, nil)
+			}
+
+			testClient.MockMergeRequests.EXPECT().
+				CreateMergeRequest(tt.expectedCreateRepo, gomock.Any()).
+				Return(&gitlab.MergeRequest{
+					BasicMergeRequest: gitlab.BasicMergeRequest{
+						ID:           1,
+						IID:          99,
+						ProjectID:    20,
+						Title:        "Test",
+						Description:  "Test",
+						State:        "opened",
+						TargetBranch: "main",
+						SourceBranch: "my-branch",
+						WebURL:       "https://gitlab.com/group/project-b/-/merge_requests/99",
+					},
+				}, nil, nil)
+
+			newCmd := func(f cmdutils.Factory) *cobra.Command {
+				cmd := NewCmdCreate(f)
+				cmdutils.EnableRepoOverride(cmd, f)
+				return cmd
+			}
+
+			pu, _ := url.Parse("https://gitlab.com/group/project-a.git")
+			exec := cmdtest.SetupCmdForTest(t, newCmd, false,
+				cmdtest.WithGitLabClient(testClient.Client),
+				cmdtest.WithBaseRepo(tt.baseOwner, tt.baseRepo, glinstance.DefaultHostname),
+				func(f *cmdtest.Factory) {
+					f.RemotesStub = func() (glrepo.Remotes, error) {
+						return glrepo.Remotes{
+							{
+								Remote: &git.Remote{
+									Name:     "origin",
+									Resolved: "head",
+									PushURL:  pu,
+								},
+								Repo: glrepo.New("group", "project-a", glinstance.DefaultHostname),
+							},
+						}, nil
+					}
+					f.BranchStub = func() (string, error) {
+						return "my-branch", nil
+					}
+				},
+			)
+
+			cmdLine := strings.TrimSpace(tt.cliArgs + " --source-branch my-branch --target-branch main --title Test --description Test --yes")
+			out, err := exec(cmdLine)
+			require.NoError(t, err)
+			assert.Contains(t, out.String(), "https://gitlab.com/group/project-b/-/merge_requests/99")
+			if tt.expectedLog != "" {
+				assert.Contains(t, out.Stderr(), tt.expectedLog)
+				assert.NotContains(t, out.String(), tt.expectedLog)
+			}
+		})
+	}
+}
+
+func TestNewCmdCreate_RepoOverrideWithRecover(t *testing.T) {
+	t.Setenv("NO_COLOR", "true")
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+
+	testClient := gitlabtesting.NewTestClient(t)
+
+	testClient.MockProjects.EXPECT().
+		GetProject("group/project-a", gomock.Any()).
+		Return(&gitlab.Project{
+			ID:                   10,
+			DefaultBranch:        "main",
+			WebURL:               "https://gitlab.com/group/project-a",
+			Name:                 "project-a",
+			Path:                 "project-a",
+			PathWithNamespace:    "group/project-a",
+			MergeRequestsEnabled: true,
+		}, nil, nil)
+
+	testClient.MockProjects.EXPECT().
+		GetProject("group/project-b", gomock.Any()).
+		Return(&gitlab.Project{
+			ID:                   20,
+			DefaultBranch:        "main",
+			WebURL:               "https://gitlab.com/group/project-b",
+			Name:                 "project-b",
+			Path:                 "project-b",
+			PathWithNamespace:    "group/project-b",
+			MergeRequestsEnabled: true,
+		}, nil, nil)
+
+	gomock.InOrder(
+		testClient.MockMergeRequests.EXPECT().
+			CreateMergeRequest("group/project-b", gomock.Any()).
+			Return(nil, nil, errors.New("temporary failure")),
+		testClient.MockMergeRequests.EXPECT().
+			CreateMergeRequest("group/project-b", gomock.Any()).
+			Return(&gitlab.MergeRequest{
+				BasicMergeRequest: gitlab.BasicMergeRequest{
+					ID:           1,
+					IID:          99,
+					ProjectID:    20,
+					Title:        "Test",
+					Description:  "Test",
+					State:        "opened",
+					TargetBranch: "main",
+					SourceBranch: "my-branch",
+					WebURL:       "https://gitlab.com/group/project-b/-/merge_requests/99",
+				},
+			}, nil, nil),
+	)
+
+	newCmd := func(f cmdutils.Factory) *cobra.Command {
+		cmd := NewCmdCreate(f)
+		cmdutils.EnableRepoOverride(cmd, f)
+		return cmd
+	}
+
+	pu, _ := url.Parse("https://gitlab.com/group/project-a.git")
+	repoFactoryOpt := func(f *cmdtest.Factory) {
+		f.RemotesStub = func() (glrepo.Remotes, error) {
+			return glrepo.Remotes{
+				{
+					Remote: &git.Remote{
+						Name:     "origin",
+						Resolved: "head",
+						PushURL:  pu,
+					},
+					Repo: glrepo.New("group", "project-a", glinstance.DefaultHostname),
+				},
+			}, nil
+		}
+		f.BranchStub = func() (string, error) {
+			return "my-branch", nil
+		}
+	}
+
+	exec1 := cmdtest.SetupCmdForTest(t, newCmd, false,
+		cmdtest.WithGitLabClient(testClient.Client),
+		cmdtest.WithBaseRepo("group", "project-b", glinstance.DefaultHostname),
+		repoFactoryOpt,
+	)
+
+	cliArgs := "--repo group/project-b --source-branch my-branch --target-branch main --title Test --description Test --yes"
+
+	out1, err := exec1(cliArgs)
+	require.Error(t, err)
+	assert.Contains(t, out1.Stderr(), "Created recovery file")
+
+	exec2 := cmdtest.SetupCmdForTest(t, newCmd, false,
+		cmdtest.WithGitLabClient(testClient.Client),
+		cmdtest.WithBaseRepo("group", "project-b", glinstance.DefaultHostname),
+		repoFactoryOpt,
+	)
+
+	out2, err := exec2(cliArgs + " --recover")
+	require.NoError(t, err)
+	assert.Contains(t, out2.String(), "Recovered create options from file")
+	assert.Contains(t, out2.String(), "https://gitlab.com/group/project-b/-/merge_requests/99")
+}
