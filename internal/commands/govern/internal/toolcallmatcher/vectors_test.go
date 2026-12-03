@@ -84,14 +84,14 @@ func vectorPaths(tb testing.TB) []string {
 }
 
 // needsNormalisation are the vectors that a call matches only once it is
-// normalised. Command and path normalisation, in the next merge requests of
-// this stack, cover them.
+// normalised. Path normalisation, in the next merge request of this stack,
+// covers them.
 var needsNormalisation = map[string]struct{}{
-	`policy_8_vectors.json: bash -c "npm publish"`:               {},
-	"policy_8_vectors.json: env NODE_ENV=production npm publish": {},
-	"file_policy_3_vectors.json: read ~/.ssh/id_rsa":             {},
+	"file_policy_3_vectors.json: read ~/.ssh/id_rsa": {},
 }
 
+// TestDecide_MatchesTheVectors normalises each vector command as the hook
+// does.
 func TestDecide_MatchesTheVectors(t *testing.T) {
 	t.Parallel()
 
@@ -110,7 +110,7 @@ func TestDecide_MatchesTheVectors(t *testing.T) {
 				}
 				call := Call{
 					Target:        vectors.Target,
-					Commands:      []string{vector.Command},
+					Commands:      CommandForms(vector.Command),
 					FileOperation: vector.Operation,
 					FilePaths:     []string{vector.Path},
 					MCPServer:     vector.Server,
