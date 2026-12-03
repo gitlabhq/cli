@@ -87,12 +87,44 @@ const tokenExpiryMargin = time.Minute
 // NewBareClient builds a client for host that sends no credential of its own
 // and trusts CI_SERVER_TLS_CA_FILE in addition to the system pool. It refuses a
 // redirect to another host.
+//
+// When host is the host of CI_SERVER_URL and the host's api_host setting does
+// not point elsewhere, the client calls CI_SERVER_URL's scheme and path, so an
+// http:// instance or one under a relative URL root works without extra
+// configuration. An api_protocol the user set for host replaces that scheme, so
+// the ID token check against CI_SERVER_URL refuses a mismatch instead of the
+// client following CI_SERVER_URL to plain http.
 func NewBareClient(host string, cfg config.Config, userAgent string) (*api.Client, error) {
 	return api.NewClientFromConfig(host, cfg, false, userAgent,
 		api.WithoutAuthentication(),
 		api.WithFallbackCAFile(os.Getenv(ciServerCAEnv)),
 		api.WithSameHostRedirectsOnly(),
+		api.WithAPIBaseURL(ciServerAPIURL(host, cfg)),
 	)
+}
+
+// ciServerAPIURL returns the API endpoint of the CI_SERVER_URL instance, or ""
+// when host is not that instance's host, CI_SERVER_URL is not an absolute URL,
+// api_host sends the host's API calls elsewhere, or the api_protocol the user
+// set is neither http nor https.
+func ciServerAPIURL(host string, cfg config.Config) string {
+	u, err := url.Parse(os.Getenv(ciServerURLEnv))
+	if err != nil || u.Scheme == "" || u.Host == "" || !strings.EqualFold(u.Host, host) {
+		return ""
+	}
+	if apiHost, _ := cfg.Get(host, "api_host"); apiHost != "" && !strings.EqualFold(apiHost, host) {
+		return ""
+	}
+	scheme := u.Scheme
+	if config.HasExplicitValue(cfg, host, "api_protocol") {
+		scheme, _ = cfg.Get(host, "api_protocol")
+		scheme = strings.ToLower(scheme)
+		if scheme != "http" && scheme != "https" {
+			return ""
+		}
+	}
+	base := url.URL{Scheme: scheme, Host: u.Host, Path: strings.TrimRight(u.Path, "/") + "/api/v4/"}
+	return base.String()
 }
 
 // HasIDToken reports whether the job has a CI/CD ID token for the exchange.
@@ -166,7 +198,7 @@ func TokenFromEnv(host string, cfg config.Config, userAgent string, now time.Tim
 		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
 		return nil, false
 	}
-	if err := checkCIServer(bare); err != nil {
+	if err := checkCIServer(bare, sameServerIgnoringScheme); err != nil {
 		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
 		return nil, false
 	}
@@ -229,21 +261,26 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 	hasEnvToken := os.Getenv(TokenEnv) != ""
 
 	var bare *api.Client
-	var hostErr error
+	var hostErr, envHostErr error
 	if hasEnvToken || idToken != "" {
-		bare, hostErr = presentableClient(o)
+		bare, hostErr = buildBareClient(o)
+		envHostErr = hostErr
+		if hostErr == nil {
+			hostErr = checkCIServer(bare, sameServer)
+			envHostErr = checkCIServer(bare, sameServerIgnoringScheme)
+		}
 	}
 
 	hostWarned := false
 	if hasEnvToken {
-		if hostErr != nil {
+		if envHostErr != nil {
 			if strict {
-				return &Outcome{}, fmt.Errorf("%w: %s is not used: %w", ErrBuildAttributionRequired, TokenEnv, hostErr)
+				return &Outcome{}, fmt.Errorf("%w: %s is not used: %w", ErrBuildAttributionRequired, TokenEnv, envHostErr)
 			}
 			if idToken != "" {
-				warn(o, fmt.Sprintf("%s and %s are not used: %v. Exchanging without them.", TokenEnv, IDTokenEnv, hostErr))
+				warn(o, fmt.Sprintf("%s and %s are not used: %v. Exchanging without them.", TokenEnv, IDTokenEnv, envHostErr))
 			} else {
-				warn(o, fmt.Sprintf("%s is not used: %v.", TokenEnv, hostErr))
+				warn(o, fmt.Sprintf("%s is not used: %v.", TokenEnv, envHostErr))
 			}
 			hostWarned = true
 		} else {
@@ -322,19 +359,20 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 	return out, nil
 }
 
-func presentableClient(o Options) (*api.Client, error) {
+func buildBareClient(o Options) (*api.Client, error) {
 	bare, err := o.BareClient()
 	if err != nil {
 		return nil, fmt.Errorf("could not build the client for the %s instance (%w)", ciServerURLEnv, err)
 	}
-	if err := checkCIServer(bare); err != nil {
-		return nil, err
-	}
 	return bare, nil
 }
 
-func checkCIServer(bare *api.Client) error {
-	if base := bare.Lab().BaseURL(); !sameServer(base, os.Getenv(ciServerURLEnv)) {
+// checkCIServer takes sameServer for the ID token, which is sent in a request
+// to the client's base URL, so the scheme must match. It takes
+// sameServerIgnoringScheme for the TokenEnv token, which is only returned to
+// the caller.
+func checkCIServer(bare *api.Client, same func(*url.URL, string) bool) error {
+	if base := bare.Lab().BaseURL(); !same(base, os.Getenv(ciServerURLEnv)) {
 		return fmt.Errorf("it applies only to the %s instance (this exchange goes to %s)", ciServerURLEnv, base.Redacted())
 	}
 	return nil
@@ -391,11 +429,23 @@ func newEndpoint(u *url.URL) endpoint {
 // sameServer reports whether baseURL is the API endpoint of the instance at
 // ciServerURL.
 func sameServer(baseURL *url.URL, ciServerURL string) bool {
+	have, want, ok := endpointsOf(baseURL, ciServerURL)
+	return ok && have == want
+}
+
+// sameServerIgnoringScheme is sameServer without the scheme comparison.
+func sameServerIgnoringScheme(baseURL *url.URL, ciServerURL string) bool {
+	have, want, ok := endpointsOf(baseURL, ciServerURL)
+	have.scheme, want.scheme = "", ""
+	return ok && have == want
+}
+
+func endpointsOf(baseURL *url.URL, ciServerURL string) (endpoint, endpoint, bool) {
 	u, err := url.Parse(ciServerURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return false
+		return endpoint{}, endpoint{}, false
 	}
 	want := newEndpoint(u)
 	want.path += "/api/v4"
-	return newEndpoint(baseURL) == want
+	return newEndpoint(baseURL), want, true
 }

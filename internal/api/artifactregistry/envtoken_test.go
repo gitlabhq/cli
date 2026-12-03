@@ -132,6 +132,28 @@ func TestTokenFromEnv_Host(t *testing.T) {
 		assert.False(t, ok)
 	})
 
+	t.Run("an api_protocol that differs from the CI_SERVER_URL scheme", func(t *testing.T) {
+		f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+		t.Setenv(TokenEnv, token)
+		require.NoError(t, f.cfg.Set(f.Host, "api_protocol", "https"))
+
+		got, ok := TokenFromEnv(f.Host, f.cfg, "glab-test", now)
+
+		require.True(t, ok)
+		assert.Equal(t, token, got.Token)
+	})
+
+	t.Run("an api_protocol that differs from the CI_SERVER_URL scheme and another port", func(t *testing.T) {
+		f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+		t.Setenv(TokenEnv, token)
+		t.Setenv("CI_SERVER_URL", "http://127.0.0.1:1")
+		require.NoError(t, f.cfg.Set(f.Host, "api_protocol", "https"))
+
+		_, ok := TokenFromEnv(f.Host, f.cfg, "glab-test", now)
+
+		assert.False(t, ok)
+	})
+
 	t.Run("an empty TokenEnv builds no client", func(t *testing.T) {
 		t.Setenv(TokenEnv, "")
 
