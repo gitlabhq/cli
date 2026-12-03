@@ -32,18 +32,17 @@ func promptForCommit(ctx context.Context, f cmdutils.Factory, getText cmdutils.G
 		message = defaultValue + message
 	}
 
-	var cleanedDescription string
 	if !f.IO().IsOutputTTY() {
 		if defaultValue == "" {
 			return "", errors.New("no commit message provided and no TTY; provide one with the --message flag")
 		}
 		return defaultValue, nil
 	}
-	description, err = getText(ctx, editor, "glab-stack-save-description*.gitcommit", message)
+	description, err := getText(ctx, editor, "glab-stack-save-description*.gitcommit", message)
 	if err != nil {
 		return "", err
 	}
-	cleanedDescription = cleanDescription(description)
+	cleanedDescription := cleanDescription(description)
 
 	if cleanedDescription == "" {
 		return "", errors.New("commit message cannot be empty")
