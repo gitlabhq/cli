@@ -57,6 +57,13 @@ func (openCode) canForget(_ transcript, completedAt time.Time) (bool, error) {
 	return time.Since(completedAt) > forgetUnfoundAfter, nil
 }
 
+// resumedSince reports no OpenCode session as resumed. Its plugin records the
+// session after every turn, which clears the completion, and checking the
+// export of every completed session on each run would not be cheap.
+func (openCode) resumedSince(context.Context, transcript, time.Time) (bool, error) {
+	return false, nil
+}
+
 func (openCode) discover(context.Context, func(string) bool) ([]discoveredSession, error) {
 	return nil, nil
 }

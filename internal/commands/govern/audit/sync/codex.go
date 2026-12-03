@@ -67,6 +67,10 @@ func (codex) canForget(src transcript, _ time.Time) (bool, error) {
 	return fileDeleted(t.path)
 }
 
+func (codex) resumedSince(ctx context.Context, src transcript, completedAt time.Time) (bool, error) {
+	return activeSince(ctx, src, completedAt)
+}
+
 func (codex) pausedReason() (string, error) {
 	return discoveryPausedReason("codex")
 }

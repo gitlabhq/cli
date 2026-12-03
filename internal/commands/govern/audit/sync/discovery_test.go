@@ -208,6 +208,30 @@ func TestSyncAll_DiscoversCodexSession(t *testing.T) {
 	assert.Len(t, env.fake.sessionsCreated, 1, "a discovered session is synced once")
 }
 
+func TestSyncAll_SyncsResumedCodexSession(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))
+	path := writeCodexRollout(t, env.home, "th-1", jsonLines(t,
+		codexSessionMetaLine("th-1", "/work", "git@"+testHost+":my-group/my-project.git"),
+		codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_1"}),
+	))
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+	require.NoError(t, markSessionCompleted("th-1", time.Now().Add(-time.Hour)))
+
+	appendLines(t, path,
+		codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_2"}),
+	)
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, env.fake.eventsPosted, "the activity after completion is uploaded")
+	assert.Len(t, env.fake.sessionsCreated, 1)
+	meta, err := readSessionMeta("th-1")
+	require.NoError(t, err)
+	assert.Nil(t, meta.CompletedAt)
+}
+
 func TestDiscoverSessions_KeepsTheRecordOfAHook(t *testing.T) {
 	env := newSyncAllEnv(t, true)
 	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))

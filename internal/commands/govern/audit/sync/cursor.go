@@ -52,6 +52,10 @@ func (cursor) canForget(src transcript, _ time.Time) (bool, error) {
 	return fileDeleted(t.path)
 }
 
+func (cursor) resumedSince(ctx context.Context, src transcript, completedAt time.Time) (bool, error) {
+	return activeSince(ctx, src, completedAt)
+}
+
 func (cursor) pausedReason() (string, error) {
 	return discoveryPausedReason("cursor")
 }

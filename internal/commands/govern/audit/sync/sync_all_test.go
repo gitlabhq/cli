@@ -837,6 +837,185 @@ func TestSyncAll_DoesNotCompleteActiveSession(t *testing.T) {
 	assert.Nil(t, meta.CompletedAt)
 }
 
+func TestSyncAll_SyncsResumedCompletedSession(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	path := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+	require.NoError(t, markSessionCompleted("sess-1", time.Now().Add(-time.Hour)))
+	appendToFile(t, path, claudeTranscriptLines(t, "sess-1", "toolu_2"))
+
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, env.fake.eventsPosted, "the resumed session's new activity is uploaded")
+	assert.Len(t, env.fake.sessionsCreated, 1, "to the GitLab session it already has")
+	assert.Zero(t, env.fake.completed, "an active session is not completed")
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.Nil(t, meta.CompletedAt)
+
+	idle := time.Now().Add(-idleCompleteAfter - time.Hour)
+	require.NoError(t, os.Chtimes(path, idle, idle))
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, env.fake.completed, "the session is completed again once idle, without a SessionEnd hook")
+	meta, err = readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.NotNil(t, meta.CompletedAt)
+}
+
+func TestSyncAll_SkipsCompletedSessionWithoutNewActivity(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+	require.NoError(t, markSessionCompleted("sess-1", time.Now()))
+
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Empty(t, env.fake.sessionsCreated)
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.NotNil(t, meta.CompletedAt)
+}
+
+func TestSyncAll_CompletedSessionTouchedWithoutNewActivity(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	path := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+	require.NoError(t, markSessionCompleted("sess-1", time.Now().Add(-2*time.Hour)))
+	touched := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, touched, touched))
+
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, env.fake.eventsPosted, "nothing new is uploaded")
+	assert.Zero(t, env.fake.completed)
+
+	// GitLab no longer has the session, for example past its retention.
+	env.fake.deleteSession(99)
+	idle := time.Now().Add(-idleCompleteAfter - time.Hour)
+	require.NoError(t, os.Chtimes(path, idle, idle))
+	for range 2 {
+		_, err = env.exec("--all")
+		require.NoError(t, err)
+	}
+
+	assert.Zero(t, env.fake.completed, "a session that posted nothing since it was reopened is completed only locally")
+	assert.Len(t, env.fake.sessionsCreated, 1, "so no empty GitLab session is created again")
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.NotNil(t, meta.CompletedAt)
+	assert.False(t, meta.Reopened)
+}
+
+func TestSyncAll_CompletesReopenedSessionOnGitLabOnceItPosts(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	path := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+	require.NoError(t, markSessionCompleted("sess-1", time.Now().Add(-2*time.Hour)))
+	touched := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, touched, touched))
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	appendToFile(t, path, claudeTranscriptLines(t, "sess-1", "toolu_2"))
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.False(t, meta.Reopened, "the session posted events since it was reopened")
+
+	idle := time.Now().Add(-idleCompleteAfter - time.Hour)
+	require.NoError(t, os.Chtimes(path, idle, idle))
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, env.fake.eventsPosted)
+	assert.Equal(t, 1, env.fake.completed)
+}
+
+func TestSyncAll_DoesNotReopenSessionOfPausedAgent(t *testing.T) {
+	env := newSyncAllEnv(t, false)
+	env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+	completedAt := time.Now().Add(-time.Hour)
+	require.NoError(t, markSessionCompleted("sess-1", completedAt))
+
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Empty(t, env.fake.sessionsCreated)
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	require.NotNil(t, meta.CompletedAt, "it stays completed, so it is still forgotten once the agent cannot resume it")
+	assert.True(t, meta.CompletedAt.Equal(completedAt))
+
+	installClaudeStopHook(t)
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"sess-1"}, env.fake.sessionsCreated, "it is reopened once syncing is no longer paused")
+}
+
+func TestReopenSession_KeepsALaterCompletion(t *testing.T) {
+	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
+	require.NoError(t, writeSessionMeta("sess-1", sessionMeta{AgentType: "claude-code"}))
+	read := time.Now().Add(-time.Hour)
+	later := time.Now()
+	require.NoError(t, markSessionCompleted("sess-1", later))
+
+	reopened, err := reopenSession("sess-1", read)
+	require.NoError(t, err)
+
+	assert.False(t, reopened, "a SessionEnd hook completed the session since it was read")
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	require.NotNil(t, meta.CompletedAt)
+	assert.True(t, meta.CompletedAt.Equal(later))
+	assert.False(t, meta.Reopened)
+
+	reopened, err = reopenSession("sess-1", later)
+	require.NoError(t, err)
+
+	assert.True(t, reopened)
+	meta, err = readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.Nil(t, meta.CompletedAt)
+	assert.True(t, meta.Reopened)
+}
+
+func TestRunSync_HookReopensCompletedSession(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+	writeHookTranscript(t, "toolu_1")
+	_, err := env.exec("-R my-group/my-project --silent --complete")
+	require.NoError(t, err)
+	meta, err := readSessionMeta("sess-1")
+	require.NoError(t, err)
+	require.NotNil(t, meta.CompletedAt)
+
+	writeHookTranscript(t, "toolu_1", "toolu_2")
+	_, err = env.exec("-R my-group/my-project --silent")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, env.fake.eventsPosted)
+	meta, err = readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.Nil(t, meta.CompletedAt, "the Stop hook of a resumed session reopens it, so --all completes it if SessionEnd never runs")
+
+	_, err = env.exec("-R my-group/my-project --silent --complete")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, env.fake.completed)
+	meta, err = readSessionMeta("sess-1")
+	require.NoError(t, err)
+	assert.NotNil(t, meta.CompletedAt)
+}
+
 func TestSyncAll_ForgetsSessionWithDeletedTranscript(t *testing.T) {
 	env := newSyncAllEnv(t, true)
 	path := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
@@ -913,7 +1092,7 @@ func TestSyncAll_KeepsCompletedOpenCodeSession(t *testing.T) {
 		Host:              testHost,
 		Transcript:        "/opencode/that/was/removed",
 	}))
-	require.NoError(t, markSessionCompleted("ses_1", time.Now()))
+	require.NoError(t, markSessionCompleted("ses_1", time.Now().Add(-time.Hour)))
 
 	// The executor has no expectations, so running opencode export fails the test.
 	_, err := env.exec("--all")
@@ -922,6 +1101,7 @@ func TestSyncAll_KeepsCompletedOpenCodeSession(t *testing.T) {
 	meta, err := readSessionMeta("ses_1")
 	require.NoError(t, err)
 	assert.Equal(t, "/opencode/that/was/removed", meta.Transcript)
+	assert.NotNil(t, meta.CompletedAt, "an OpenCode session is never reopened by --all, as its plugin reopens it")
 }
 
 func installClaudeStopHook(t *testing.T) {
