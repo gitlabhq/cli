@@ -113,7 +113,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- Activity in a folder without a GitLab project, such as your home folder, is not uploaded, then or later.
 			- If a project does not accept the session, for example because AI governance is off there, while another project does, the activity in that project is not uploaded, then or later. If no project accepts the session, it is retried, so it uploads once governance is turned on.
 
-			With %[1]s--all%[1]s, syncs every session the hooks have recorded, each to the projects of the folders it worked in. Sessions inactive for 24 hours are marked completed. Sessions from agents that use hooks are skipped while the glab hooks are missing, so removing the hooks pauses them, including an agent session that was already open and still runs them. The fallback periodic sync installed by %[1]sglab minder setup%[1]s runs this, and %[1]sglab minder doctor%[1]s shows the result of its last run.
+			With %[1]s--all%[1]s, syncs every session the hooks have recorded, each to the projects of the folders it worked in. Sessions inactive for 24 hours are marked completed. A completed session that its agent resumes syncs again, and is marked completed again in the same way. Sessions from agents that use hooks are skipped while the glab hooks are missing, so removing the hooks pauses them, including an agent session that was already open and still runs them. The fallback periodic sync installed by %[1]sglab minder setup%[1]s runs this, and %[1]sglab minder doctor%[1]s shows the result of its last run.
 
 			Supports Claude Code, OpenCode, Codex, and Cursor sessions. OpenCode sessions are read with %[1]sopencode session export%[1]s, or %[1]sopencode export%[1]s before OpenCode 2. With %[1]s--all%[1]s, it also finds and syncs the sessions of Codex and Cursor, when they are enabled with %[1]sglab minder setup --agents%[1]s, by scanning their transcripts, for repositories on GitLab hosts glab is logged in to.
 		`, "`") + text.ExperimentalString,
@@ -239,6 +239,8 @@ var errEarlierActivityNotSkipped = errors.New("could not skip activity from befo
 // recordSessionMeta records the session for --all. A session recorded without a
 // project skips its earlier activity before it is recorded with one, so a
 // failed skip leaves it without a project for the next hook call to retry.
+// The record written is not completed, because a hook runs only in a session
+// the agent is running, such as one it resumed. --complete completes it again.
 func recordSessionMeta(ctx context.Context, opts *options, ag agent, sessionID, locator string) error {
 	if opts.baseRepo == nil {
 		return nil
@@ -587,6 +589,9 @@ func (s *syncer) pushSession(ctx context.Context, sessionID, agentType string, s
 			if part.recorded != nil {
 				m.recordPart(*part.recorded)
 			}
+		}
+		if res.eventsPosted() > 0 {
+			m.Reopened = false
 		}
 		if !settled {
 			return
@@ -993,16 +998,14 @@ func syncAllSessions(ctx context.Context, opts *options) error {
 		}
 
 		if meta.CompletedAt != nil {
-			// Local state is kept while the agent can still resume the session.
-			forget, err := ag.canForget(src, *meta.CompletedAt)
+			reopened, err := handleCompleted(ctx, ag, src, sessionID, *meta.CompletedAt, isPaused)
 			if err != nil {
 				recordErr(sessionID, err)
-			} else if forget {
-				if err := forgetSession(sessionID); err != nil {
-					recordErr(sessionID, err)
-				}
 			}
-			continue
+			if !reopened {
+				continue
+			}
+			meta.CompletedAt, meta.Reopened = nil, true
 		}
 
 		if isPaused(ag) {
@@ -1061,6 +1064,14 @@ func syncAllSessions(ctx context.Context, opts *options) error {
 			continue
 		}
 		idle := now.Sub(last) > idleCompleteAfter
+		if p.data.empty() && idle && meta.Reopened {
+			// Completing its GitLab sessions again would recreate, empty, one
+			// that GitLab no longer has.
+			if err := markSessionCompleted(sessionID, now); err != nil {
+				recordErr(sessionID, err)
+			}
+			continue
+		}
 		if p.data.empty() && (!idle || !p.uploadedTo(meta)) {
 			continue
 		}
@@ -1112,6 +1123,25 @@ func syncAllSessions(ctx context.Context, opts *options) error {
 		}
 	}
 	return nil
+}
+
+// handleCompleted handles a session completed locally at completedAt. It
+// forgets the session once the agent can no longer resume it, and otherwise
+// reopens it if the agent has resumed it since, so that it syncs again, unless
+// syncing the agent is paused. It reports whether it reopened the session.
+func handleCompleted(ctx context.Context, ag agent, src transcript, sessionID string, completedAt time.Time, paused func(agent) bool) (bool, error) {
+	forget, err := ag.canForget(src, completedAt)
+	if err != nil {
+		return false, err
+	}
+	if forget {
+		return false, forgetSession(sessionID)
+	}
+	resumed, err := ag.resumedSince(ctx, src, completedAt)
+	if err != nil || !resumed || paused(ag) {
+		return false, err
+	}
+	return reopenSession(sessionID, completedAt)
 }
 
 type targetLookup struct {

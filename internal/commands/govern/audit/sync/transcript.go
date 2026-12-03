@@ -227,6 +227,10 @@ type sessionMeta struct {
 	// Transcript is the agent's locator for the session transcript.
 	Transcript  string     `json:"transcript,omitempty"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// Reopened is set while a session that --all reopened, because its
+	// transcript changed after it was completed, has posted nothing since. Its
+	// GitLab sessions were completed then, and are not completed again.
+	Reopened bool `json:"reopened,omitempty"`
 	// Parts are the GitLab sessions created for the session, one for each
 	// project it worked in. The key is written even when there are none, so
 	// that a record from a glab that created one GitLab session per agent
@@ -687,8 +691,23 @@ func sessionMetaModTime(sessionID string) (time.Time, error) {
 
 func markSessionCompleted(sessionID string, at time.Time) error {
 	return updateSessionMeta(sessionID, func(meta *sessionMeta) {
-		meta.CompletedAt = &at
+		meta.CompletedAt, meta.Reopened = &at, false
 	})
+}
+
+// reopenSession clears the completion of a session completed at completedAt,
+// unless a hook or another run has changed it since, and reports whether it
+// did.
+func reopenSession(sessionID string, completedAt time.Time) (bool, error) {
+	reopened := false
+	err := updateSessionMeta(sessionID, func(meta *sessionMeta) {
+		if meta.CompletedAt == nil || !meta.CompletedAt.Equal(completedAt) {
+			return
+		}
+		meta.CompletedAt, meta.Reopened = nil, true
+		reopened = true
+	})
+	return reopened && err == nil, err
 }
 
 // errTranscriptNotFound is returned when a session's transcript does not exist.
@@ -796,6 +815,19 @@ func (claudeCode) canForget(src transcript, _ time.Time) (bool, error) {
 		return false, fmt.Errorf("unexpected Claude Code transcript type %T", src)
 	}
 	return fileDeleted(t.path)
+}
+
+func (claudeCode) resumedSince(ctx context.Context, src transcript, completedAt time.Time) (bool, error) {
+	return activeSince(ctx, src, completedAt)
+}
+
+// activeSince reports whether src records activity after at.
+func activeSince(ctx context.Context, src transcript, at time.Time) (bool, error) {
+	last, err := src.lastActivity(ctx)
+	if err != nil {
+		return false, err
+	}
+	return last.After(at), nil
 }
 
 func (claudeCode) discover(context.Context, func(string) bool) ([]discoveredSession, error) {

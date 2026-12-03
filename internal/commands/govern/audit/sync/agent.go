@@ -26,6 +26,10 @@ type agent interface {
 	// completedAt can be removed, because the agent can no longer resume it.
 	// It must be cheap, because --all calls it for every completed session.
 	canForget(src transcript, completedAt time.Time) (bool, error)
+	// resumedSince reports whether the agent has resumed a session completed
+	// at completedAt, so that --all syncs it again. Like canForget, it must be
+	// cheap.
+	resumedSince(ctx context.Context, src transcript, completedAt time.Time) (bool, error)
 	// discover finds sessions that no hook records, for the scheduled job to
 	// sync. It skips sessions for which known returns true, because they are
 	// already recorded.
