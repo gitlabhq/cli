@@ -1276,6 +1276,19 @@ func TestMRCreate_PushOutsideGitRepo_PropagatesError(t *testing.T) {
 	assert.NotContains(t, output.String(), "/-/merge_requests/", "should not have created a merge request")
 }
 
+func TestMRCreate_BaseRepoError_SkipsRecoveryFile(t *testing.T) {
+	t.Parallel()
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmdCreate, false,
+		cmdtest.WithBaseRepoError(git.ErrNotAGitRepository),
+	)
+
+	output, err := exec("--fill --yes")
+
+	require.ErrorIs(t, err, git.ErrNotAGitRepository)
+	assert.NotContains(t, output.Stderr(), "recovery file")
+}
+
 func TestMRCreate_RemotesResolverError_PropagatesError(t *testing.T) {
 	t.Parallel()
 
