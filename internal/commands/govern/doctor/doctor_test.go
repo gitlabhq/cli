@@ -301,6 +301,43 @@ func TestCheckFallbackSync_BinaryMissing(t *testing.T) {
 	assert.Equal(t, "Run: glab minder setup", result.fix)
 }
 
+// Setup cannot remove a drop-in that glab does not read, so doctor names it,
+// and does not tell the user to remove one that other services use too.
+func TestCheckFallbackSync_OverrideGlabDoesNotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dir string
+		fix func(dir, unit string) string
+	}{
+		"a drop-in directory for every service": {
+			dir: filepath.Join(".config", "systemd", "user", "service.d"),
+			fix: func(dir, unit string) string {
+				return dir + " applies to other services too: put what this job needs from it in " + unit + ".d, and remove or narrow " + dir + " only if nothing else needs it."
+			},
+		},
+		"the job's drop-in directory in user.control": {
+			dir: filepath.Join(".config", "systemd", "user.control", "glab-govern-audit-sync.service.d"),
+			fix: func(dir, unit string) string {
+				return "Remove " + dir + ". If the job needs settings from it, put them in " + unit + ".d first."
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			installTestJob(t, home, "/usr/bin/glab")
+			dir := filepath.Join(home, tc.dir)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+
+			result := checkFallbackSync(t.Context(), nil, "linux", testBuild, time.Now())
+
+			assert.False(t, result.ok)
+			assert.Contains(t, result.message, dir+" can change the job")
+			unit := filepath.Join(home, ".config", "systemd", "user", "glab-govern-audit-sync.service")
+			assert.Equal(t, tc.fix(dir, unit), result.fix)
+		})
+	}
+}
+
 func TestCheckFallbackSync_NoRunYet(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -1,5 +1,11 @@
 // Package fallbacksync manages the scheduled job that runs
 // `glab minder audit sync --all` when agent hooks fail to sync a session.
+// On Linux, InstalledClaudeConfigDir asks systemctl when it can. Otherwise, and
+// always for ReadInstalled, glab reads only the unit it wrote to
+// ~/.config/systemd/user and that unit's own drop-ins, and returns an
+// *OverrideError when another unit or drop-in under ~/.config/systemd/user or
+// user.control can change the job. It does not check the user manager's
+// environment (user.conf) or aliases of the unit.
 package fallbacksync
 
 import (
@@ -14,9 +20,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
@@ -24,6 +33,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/opencodeplugin"
 	"gitlab.com/gitlab-org/cli/internal/commands/version"
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/systemd"
 )
 
@@ -53,6 +63,9 @@ type Job struct {
 	// custom GLAB_CONFIG_DIR or XDG_CONFIG_HOME would point the job at a
 	// different directory from the hooks.
 	ConfigDir string
+	// ClaudeConfigDir is passed to the job as CLAUDE_CONFIG_DIR when set, so
+	// the job reads the same Claude Code settings that setup wrote.
+	ClaudeConfigDir string
 }
 
 // Supported reports whether the scheduled job can be installed on goos.
@@ -60,8 +73,48 @@ func Supported(goos string) bool {
 	return goos == "darwin" || goos == "linux"
 }
 
+// InvalidJobError is returned for a job value that cannot be saved in the
+// job's files. Install returns it before it changes anything.
+type InvalidJobError struct {
+	Value string
+}
+
+func (e *InvalidJobError) Error() string {
+	return fmt.Sprintf("%q contains a control character or invalid UTF-8, which cannot be saved in the job's files", e.Value)
+}
+
+// RemovedError is returned by Install when it removed the previous job but
+// could not load the new one. Its other errors, except PartlyReplacedError,
+// leave the previous job's files as they were.
+type RemovedError struct {
+	Err error
+	// MayStillRun reports that launchd or systemd may still run the
+	// previous job, as glab could not confirm that it unloaded it.
+	MayStillRun bool
+}
+
+func (e *RemovedError) Error() string { return e.Err.Error() }
+
+func (e *RemovedError) Unwrap() error { return e.Err }
+
+// PartlyReplacedError is returned by Install when moving a new file into
+// place failed after an earlier one was moved, so that the previous job's
+// files are partly replaced.
+type PartlyReplacedError struct {
+	Err error
+}
+
+func (e *PartlyReplacedError) Error() string { return e.Err.Error() }
+
+func (e *PartlyReplacedError) Unwrap() error { return e.Err }
+
 // Units returns the files that define the scheduled job on goos.
 func Units(goos, home string, job Job) ([]Unit, error) {
+	for _, v := range []string{job.GlabPath, job.ConfigDir, job.ClaudeConfigDir} {
+		if strings.ContainsFunc(v, unicode.IsControl) || !utf8.ValidString(v) {
+			return nil, &InvalidJobError{Value: v}
+		}
+	}
 	switch goos {
 	case "darwin":
 		return []Unit{{Path: launchdPlistPath(home), Content: launchdPlist(job)}}, nil
@@ -121,7 +174,7 @@ func launchdPlist(job Job) string {
     <key>EnvironmentVariables</key>
     <dict>
         <key>GLAB_CONFIG_DIR</key>
-        <string>%s</string>
+        <string>%s</string>%s
     </dict>
     <key>StartInterval</key>
     <integer>%d</integer>
@@ -129,9 +182,19 @@ func launchdPlist(job Job) string {
     <false/>
 </dict>
 </plist>
-`, launchdLabel, xmlEscape(job.GlabPath), xmlEscape(job.ConfigDir), int(Interval.Seconds()))
+`, launchdLabel, xmlEscape(job.GlabPath), xmlEscape(job.ConfigDir), launchdClaudeConfigDir(job), int(Interval.Seconds()))
 }
 
+func launchdClaudeConfigDir(job Job) string {
+	if job.ClaudeConfigDir == "" {
+		return ""
+	}
+	return "\n        <key>CLAUDE_CONFIG_DIR</key>\n        <string>" + xmlEscape(job.ClaudeConfigDir) + "</string>"
+}
+
+// systemdService defines the job's service. systemd does not substitute
+// $VAR in the executable, only in the arguments, so its $ is not escaped.
+// It is in argv[0], which glab does not read.
 func systemdService(job Job) string {
 	return fmt.Sprintf(`[Unit]
 Description=GitLab AI agent governance fallback sync
@@ -139,8 +202,15 @@ Description=GitLab AI agent governance fallback sync
 [Service]
 Type=oneshot
 Environment="GLAB_CONFIG_DIR=%s"
-ExecStart="%s" minder audit sync --all --silent
-`, systemd.Quote(job.ConfigDir), systemd.Quote(job.GlabPath))
+%sExecStart="%s" minder audit sync --all --silent
+`, systemd.Quote(job.ConfigDir), systemdClaudeConfigDir(job), systemd.Quote(job.GlabPath))
+}
+
+func systemdClaudeConfigDir(job Job) string {
+	if job.ClaudeConfigDir == "" {
+		return ""
+	}
+	return `Environment="CLAUDE_CONFIG_DIR=` + systemd.Quote(job.ClaudeConfigDir) + "\"\n"
 }
 
 func systemdTimer() string {
@@ -162,39 +232,120 @@ func Install(ctx context.Context, executor cmdutils.Executor, goos, home string,
 	if err != nil {
 		return err
 	}
-	for _, u := range units {
-		if err := os.MkdirAll(filepath.Dir(u.Path), 0o755); err != nil {
-			return fmt.Errorf("could not create %s: %w", filepath.Dir(u.Path), err)
-		}
-		if err := os.WriteFile(u.Path, []byte(u.Content), 0o644); err != nil {
-			return fmt.Errorf("could not write %s: %w", u.Path, err)
-		}
+	previous := previousJobMayExist(goos, home, units)
+	if err := writeUnits(units); err != nil {
+		return err
 	}
 
-	if err := load(ctx, executor, goos, units, uid); err != nil {
+	if reloaded, err := load(ctx, executor, goos, units, uid); err != nil {
 		// Leaving the files would make doctor report a half-installed job,
 		// for example where there is no user launchd domain or systemd bus.
-		for _, u := range units {
-			if rmErr := os.Remove(u.Path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-				err = errors.Join(err, rmErr)
-			}
-		}
-		return err
+		return removeUnloaded(ctx, executor, goos, units, uid, previous || reloaded, err)
 	}
 	return nil
 }
 
-func load(ctx context.Context, executor cmdutils.Executor, goos string, units []Unit, uid int) error {
+// previousJobMayExist reports whether any of the job's files exist, or on
+// systemd the link that enabling its timer leaves, which outlives unit files
+// removed by hand. It reports true when it cannot tell.
+func previousJobMayExist(goos, home string, units []Unit) bool {
+	paths := make([]string, 0, len(units)+1)
+	for _, u := range units {
+		paths = append(paths, u.Path)
+	}
+	if goos != "darwin" {
+		paths = append(paths, filepath.Join(systemdDir(home), "timers.target.wants", systemdTimerName))
+	}
+	return slices.ContainsFunc(paths, func(path string) bool {
+		_, err := os.Lstat(path)
+		return !errors.Is(err, fs.ErrNotExist)
+	})
+}
+
+// writeUnits writes every unit to a temporary file before it replaces any,
+// so that a failed write leaves the previous job's files as they were.
+func writeUnits(units []Unit) error {
+	temps := make([]string, 0, len(units))
+	defer func() {
+		for _, t := range temps {
+			_ = os.Remove(t)
+		}
+	}()
+	for _, u := range units {
+		dir := filepath.Dir(u.Path)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("could not create %s: %w", dir, err)
+		}
+		f, err := os.CreateTemp(dir, "."+filepath.Base(u.Path)+".*")
+		if err != nil {
+			return fmt.Errorf("could not write %s: %w", u.Path, err)
+		}
+		temps = append(temps, f.Name())
+		_, err = f.WriteString(u.Content)
+		err = errors.Join(err, f.Chmod(0o644), f.Close())
+		if err != nil {
+			return fmt.Errorf("could not write %s: %w", u.Path, err)
+		}
+	}
+	for i, u := range units {
+		if err := os.Rename(temps[i], u.Path); err != nil {
+			err = fmt.Errorf("could not write %s: %w", u.Path, err)
+			if i > 0 {
+				return &PartlyReplacedError{Err: err}
+			}
+			return err
+		}
+	}
+	temps = nil
+	return nil
+}
+
+// removeUnloaded removes the files of a job that did not load. systemd
+// keeps running a timer it has loaded until it is disabled and its files
+// are reloaded, so that is done too, and launchd is asked whether it still
+// has the job. mayBeLoaded is false when systemd read none of the job's
+// files, as when there was no previous job and the first reload failed:
+// then nothing of glab's can still run, even if systemd cannot be reached.
+func removeUnloaded(ctx context.Context, executor cmdutils.Executor, goos string, units []Unit, uid int, mayBeLoaded bool, loadErr error) error {
+	removed := &RemovedError{Err: loadErr}
+	if goos != "darwin" {
+		if err := run(ctx, executor, "systemctl", "--user", "disable", "--now", systemdTimerName); err != nil {
+			dbg.Debugf("could not disable the job that did not load: %v", err)
+			removed.MayStillRun = mayBeLoaded
+		}
+	}
+	for _, u := range units {
+		if err := os.Remove(u.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			removed.Err = errors.Join(removed.Err, err)
+		}
+	}
+	switch goos {
+	case "darwin":
+		// launchctl print exits non-zero when the label is not loaded.
+		_, err := executor.ExecWithCombinedOutput(ctx, "launchctl", []string{"print", launchdTarget(uid)}, nil)
+		removed.MayStillRun = removed.MayStillRun || !exited(err)
+	default:
+		if err := run(ctx, executor, "systemctl", "--user", "daemon-reload"); err != nil {
+			dbg.Debugf("could not reload systemd after removing the job: %v", err)
+			removed.MayStillRun = removed.MayStillRun || mayBeLoaded
+		}
+	}
+	return removed
+}
+
+// load loads the job. It reports whether the service manager may have read
+// the job's files, which systemd has not when its first reload fails.
+func load(ctx context.Context, executor cmdutils.Executor, goos string, units []Unit, uid int) (bool, error) {
 	switch goos {
 	case "darwin":
 		// bootstrap fails if the label is already loaded, and bootout fails if it is not.
 		_, _ = executor.ExecWithCombinedOutput(ctx, "launchctl", []string{"bootout", launchdTarget(uid)}, nil)
-		return run(ctx, executor, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), units[0].Path)
+		return true, run(ctx, executor, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), units[0].Path)
 	default:
 		if err := run(ctx, executor, "systemctl", "--user", "daemon-reload"); err != nil {
-			return err
+			return false, err
 		}
-		return run(ctx, executor, "systemctl", "--user", "enable", "--now", systemdTimerName)
+		return true, run(ctx, executor, "systemctl", "--user", "enable", "--now", systemdTimerName)
 	}
 }
 
@@ -264,49 +415,134 @@ type Installed struct {
 	Legacy bool
 }
 
-// ReadInstalled reads the installed job.
+// ReadInstalled reads the installed job. On systemd, it never asks systemctl:
+// it reads the first ExecStart= of the service in ~/.config/systemd/user, after
+// the service's own drop-ins. It returns an *OverrideError when another unit or
+// drop-in under ~/.config/systemd/user or user.control can change the job, and
+// an error for what glab might read differently from systemd.
 func ReadInstalled(goos, home string) (Installed, error) {
-	units, err := Units(goos, home, Job{})
+	data, err := readJob(goos, home)
 	if err != nil {
 		return Installed{}, err
 	}
-	data, err := os.ReadFile(units[0].Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Installed{}, ErrNotInstalled
-	}
-	if err != nil {
-		return Installed{}, err
-	}
-
 	if goos == "darwin" {
 		path, err := plistProgram(data)
 		return Installed{GlabPath: path, Legacy: strings.Contains(string(data), "<string>govern</string>")}, err
 	}
-	for line := range strings.Lines(string(data)) {
-		rest, ok := strings.CutPrefix(line, `ExecStart="`)
-		if !ok {
-			continue
-		}
-		if path, ok := cutQuoted(rest); ok {
-			legacy := strings.HasPrefix(rest[len(path)+1:], " govern audit sync ")
-			return Installed{GlabPath: systemd.Unquote(path), Legacy: legacy}, nil
-		}
-		break
+	files, err := systemdServiceFiles(home)
+	if err != nil {
+		return Installed{}, err
 	}
-	return Installed{}, fmt.Errorf("could not find ExecStart in %s", units[0].Path)
+	settings, err := systemdServiceSettings(files)
+	if err != nil {
+		return Installed{}, err
+	}
+	commands := systemdValues(settings, "ExecStart")
+	if len(commands) == 0 {
+		return Installed{}, fmt.Errorf("could not find ExecStart in %s", filepath.Join(systemdDir(home), systemdServiceName))
+	}
+	path, err := systemdExecPath(commands[0])
+	if err != nil {
+		return Installed{}, fmt.Errorf("could not read ExecStart=%s: %w", commands[0], err)
+	}
+	words, err := systemdWords(commands[0], 4)
+	legacy := err == nil && len(words) == 4 && slices.Equal(words[1:], []string{"govern", "audit", "sync"})
+	return Installed{GlabPath: path, Legacy: legacy}, nil
 }
 
-// cutQuoted returns s up to its first unescaped double quote.
-func cutQuoted(s string) (string, bool) {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++
-		case '"':
-			return s[:i], true
+// InstalledClaudeConfigDir returns the CLAUDE_CONFIG_DIR that the installed
+// job runs with, or "" if it has none. On systemd, it asks systemctl for the
+// loaded service's environment when executor is not nil, which covers every
+// drop-in. Otherwise, or when systemctl cannot tell, it reads only the service
+// in ~/.config/systemd/user and its own drop-ins. It then returns an
+// *OverrideError when another unit or drop-in under ~/.config/systemd/user or
+// user.control can change the job, and an error for what glab might read
+// differently from systemd and for EnvironmentFile=, UnsetEnvironment= or
+// PassEnvironment=. Neither reads the user manager's own environment.
+func InstalledClaudeConfigDir(ctx context.Context, executor cmdutils.Executor, goos, home string) (string, error) {
+	data, err := readJob(goos, home)
+	if err != nil {
+		return "", err
+	}
+	var dir string
+	switch {
+	case goos == "darwin":
+		if dir, err = plistEnv(data, "CLAUDE_CONFIG_DIR"); err != nil {
+			return "", err
+		}
+	case executor != nil:
+		v, ok, err := systemctlEnv(ctx, executor, "CLAUDE_CONFIG_DIR")
+		if err != nil {
+			return "", fmt.Errorf("could not read CLAUDE_CONFIG_DIR: %w", err)
+		}
+		if ok {
+			dir = v
+			break
+		}
+		fallthrough
+	default:
+		files, err := systemdServiceFiles(home)
+		if err != nil {
+			return "", err
+		}
+		if dir, err = systemdEnv(files, "CLAUDE_CONFIG_DIR"); err != nil {
+			return "", fmt.Errorf("could not read CLAUDE_CONFIG_DIR: %w", err)
 		}
 	}
-	return "", false
+	if dir != "" && !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("CLAUDE_CONFIG_DIR is not an absolute path: %q", dir)
+	}
+	return dir, nil
+}
+
+// readJob reads the job's main file: the plist, or the systemd service.
+func readJob(goos, home string) ([]byte, error) {
+	units, err := Units(goos, home, Job{})
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(units[0].Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotInstalled
+	}
+	return data, err
+}
+
+// plistNode is an element of a plist, with its children in order, which a
+// dictionary needs to pair each key with its value.
+type plistNode struct {
+	XMLName xml.Name
+	Text    string      `xml:",chardata"`
+	Nodes   []plistNode `xml:",any"`
+}
+
+// plistEnv returns the value of name in the EnvironmentVariables dictionary
+// of a launchd plist, or "" if it has none.
+func plistEnv(data []byte, name string) (string, error) {
+	var doc struct {
+		Dict plistNode `xml:"dict"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		return "", fmt.Errorf("could not parse plist: %w", err)
+	}
+	env, ok := plistValue(doc.Dict, "EnvironmentVariables")
+	if !ok || env.XMLName.Local != "dict" {
+		return "", nil
+	}
+	if v, ok := plistValue(env, name); ok && v.XMLName.Local == "string" {
+		return v.Text, nil
+	}
+	return "", nil
+}
+
+// plistValue returns the value of key in dict.
+func plistValue(dict plistNode, key string) (plistNode, bool) {
+	for i := 0; i+1 < len(dict.Nodes); i++ {
+		if dict.Nodes[i].XMLName.Local == "key" && dict.Nodes[i].Text == key {
+			return dict.Nodes[i+1], true
+		}
+	}
+	return plistNode{}, false
 }
 
 func plistProgram(data []byte) (string, error) {

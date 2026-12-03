@@ -413,9 +413,19 @@ func runSetup(ctx context.Context, opts *options) error {
 	}
 
 	if !opts.noFallbackSync {
-		if err := installFallbackSync(ctx, opts); err != nil {
+		err := installFallbackSync(ctx, opts)
+		var removed *fallbacksync.RemovedError
+		var partly *fallbacksync.PartlyReplacedError
+		switch {
+		case errors.As(err, &removed) && removed.MayStillRun:
+			io.LogErrorf("warning: could not install fallback periodic sync: %v\nThe files of any previous fallback periodic sync job have been removed, but glab could not unload it, so it may still run. Run 'glab minder setup' again once this is fixed.\n", err)
+		case errors.As(err, &removed):
 			io.LogErrorf("warning: could not install fallback periodic sync: %v\nAny previous fallback periodic sync job has been removed. Run 'glab minder setup' again once this is fixed.\n", err)
-		} else {
+		case errors.As(err, &partly):
+			io.LogErrorf("warning: could not install fallback periodic sync: %v\nSome of the previous fallback periodic sync job's files have been replaced. Run 'glab minder setup' again once this is fixed.\n", err)
+		case err != nil:
+			io.LogErrorf("warning: could not install fallback periodic sync: %v\nAny previous fallback periodic sync job is unchanged. Run 'glab minder setup' again once this is fixed.\n", err)
+		default:
 			io.LogInfof("%s Fallback periodic sync installed: %s.\n", c.GreenCheck(), fallbacksync.Description(opts.goos))
 		}
 	}
@@ -558,6 +568,12 @@ func runUninstall(ctx context.Context, opts *options) error {
 		dbg.Debugf("could not read which agents are synced: %v", err)
 	}
 	jobPresent := jobMayBePresent(ctx, opts, home)
+	// Read this before the job is removed: it names the configuration that
+	// setup was run for, which may not be this one.
+	jobConfigDir, jobConfigKnown := "", false
+	if jobPresent {
+		jobConfigDir, jobConfigKnown = installedJobConfigDir(ctx, opts, home)
+	}
 	// An unreadable settings file must not block removing the rest, but the
 	// user is told before confirming that its hooks will stay.
 	hooksPresent, hooksErr := claudeHooksInstalled(opts)
@@ -626,6 +642,9 @@ func runUninstall(ctx context.Context, opts *options) error {
 			return fmt.Errorf("failed to remove fallback periodic sync: %w", err)
 		case removed:
 			io.LogInfof("%s Fallback periodic sync removed.\n", c.GreenCheck())
+			if jobConfigKnown {
+				warnJobConfigHooks(opts, home, jobConfigDir)
+			}
 		default:
 			io.LogInfo("No fallback periodic sync job found.")
 		}
@@ -713,6 +732,73 @@ func installedOpenCodePlugin() (string, error) {
 	return path, nil
 }
 
+// installedJobConfigDir reads the CLAUDE_CONFIG_DIR that the installed
+// fallback job runs with, "" for ~/.claude. It reports false when it cannot
+// tell.
+func installedJobConfigDir(ctx context.Context, opts *options, home string) (string, bool) {
+	dir, err := fallbacksync.InstalledClaudeConfigDir(ctx, opts.executor, opts.goos, home)
+	if err != nil {
+		dbg.Debugf("could not read which Claude Code configuration the fallback job runs for: %v", err)
+		return "", false
+	}
+	return dir, true
+}
+
+// warnJobConfigHooks warns, after the fallback job is removed, that glab's
+// hooks are still in the Claude Code configuration the job was set up for,
+// when that is not the one this command changed.
+func warnJobConfigHooks(opts *options, home, jobConfigDir string) {
+	current, err := settingsPath(opts)
+	if err != nil {
+		dbg.Debugf("could not tell which Claude Code settings this command changed: %v", err)
+		return
+	}
+	jobSettings := configSettings(home, jobConfigDir)
+	if sameFile(current, jobSettings) {
+		return
+	}
+	present, err := glabHooksIn(jobSettings)
+	if err != nil {
+		dbg.Debugf("could not check %s for glab's hooks: %v", jobSettings, err)
+		return
+	}
+	if !present {
+		return
+	}
+	command := configEnv(jobConfigDir) + " glab minder setup --uninstall"
+	opts.io.LogErrorf("warning: glab's hooks are also in %s, the configuration the fallback periodic sync job was set up for. This command removed the job but not those hooks. To remove them, run: %s\n", claudehooks.DisplayPath(jobSettings), command)
+}
+
+// configSettings is the settings file of the Claude Code configuration in
+// dir, which is "" for ~/.claude.
+func configSettings(home, dir string) string {
+	if dir == "" {
+		return filepath.Join(home, ".claude", "settings.json")
+	}
+	return filepath.Join(dir, "settings.json")
+}
+
+// configEnv is the env command that selects the Claude Code configuration in
+// dir, which is "" for ~/.claude.
+func configEnv(dir string) string {
+	if dir == "" {
+		return "env -u CLAUDE_CONFIG_DIR"
+	}
+	return "env CLAUDE_CONFIG_DIR=" + claudehooks.QuoteArg(dir)
+}
+
+// sameFile reports whether a and b are the same file, also through a
+// symlink or on a case-insensitive file system. When either is missing, it
+// compares the cleaned paths.
+func sameFile(a, b string) bool {
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	if aErr == nil && bErr == nil {
+		return os.SameFile(ai, bi)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func claudeHooksInstalled(opts *options) (bool, error) {
 	// A relative CLAUDE_CONFIG_DIR names no one settings file, so its hooks
 	// are reported as unreadable and the rest is still removed.
@@ -723,6 +809,10 @@ func claudeHooksInstalled(opts *options) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return glabHooksIn(path)
+}
+
+func glabHooksIn(path string) (bool, error) {
 	raw, err := claudehooks.LoadRawSettings(path)
 	if err != nil {
 		return false, err
@@ -854,6 +944,11 @@ func installFallbackSync(ctx context.Context, opts *options) error {
 		return err
 	}
 	job := fallbacksync.Job{GlabPath: glabPath, ConfigDir: config.ConfigDir()}
+	// A relative value is refused when Claude Code is synced, and otherwise
+	// the job has no use for it.
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); filepath.IsAbs(dir) {
+		job.ClaudeConfigDir = filepath.Clean(dir)
+	}
 	return fallbacksync.Install(ctx, opts.executor, opts.goos, home, job, os.Getuid())
 }
 
