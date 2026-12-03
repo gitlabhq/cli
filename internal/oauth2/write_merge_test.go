@@ -54,6 +54,7 @@ func TestWrite_AdoptsFresherCredentialsFromDisk(t *testing.T) {
 	require.NoError(t, seed.Set("gitlab.com", "token", "access-old"))
 	require.NoError(t, seed.Set("gitlab.com", "oauth2_refresh_token", "refresh-old"))
 	require.NoError(t, seed.Set("gitlab.com", "oauth2_expiry_date", past))
+	require.NoError(t, seed.Set("gitlab.com", "oauth2_issuing_client_id", "app-old"))
 	require.NoError(t, seed.Write())
 
 	// A stale reader loads the config...
@@ -66,6 +67,7 @@ func TestWrite_AdoptsFresherCredentialsFromDisk(t *testing.T) {
 	require.NoError(t, winner.Set("gitlab.com", "token", "access-new"))
 	require.NoError(t, winner.Set("gitlab.com", "oauth2_refresh_token", "refresh-new"))
 	require.NoError(t, winner.Set("gitlab.com", "oauth2_expiry_date", future))
+	require.NoError(t, winner.Set("gitlab.com", "oauth2_issuing_client_id", "app-new"))
 	require.NoError(t, winner.Write())
 
 	// The stale reader now writes for an unrelated reason.
@@ -76,6 +78,7 @@ func TestWrite_AdoptsFresherCredentialsFromDisk(t *testing.T) {
 	assert.Equal(t, "access-new", reloadHostValue(t, dir, "gitlab.com", "token"))
 	assert.Equal(t, "refresh-new", reloadHostValue(t, dir, "gitlab.com", "oauth2_refresh_token"))
 	assert.Equal(t, future, reloadHostValue(t, dir, "gitlab.com", "oauth2_expiry_date"))
+	assert.Equal(t, "app-new", reloadHostValue(t, dir, "gitlab.com", "oauth2_issuing_client_id"))
 	assert.Equal(t, future, reloadHostValue(t, dir, "", "last_update_check_timestamp"))
 }
 

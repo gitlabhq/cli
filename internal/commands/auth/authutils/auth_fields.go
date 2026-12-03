@@ -9,6 +9,7 @@ var oauth2FieldsToClear = []string{
 	"is_oauth2",
 	"oauth2_refresh_token",
 	"oauth2_expiry_date",
+	"oauth2_issuing_client_id",
 }
 
 // authFieldsToClear is the set of config keys that hold authentication credentials.

@@ -2,6 +2,7 @@ package oauth2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -19,7 +20,7 @@ import (
 // until the user completes authorization on a separate device, then persists the
 // resulting token using the same on-disk shape as StartFlow.
 func StartDeviceFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStreams, httpClient *http.Client, hostname string) (string, error) {
-	clientID, persistClientID, err := resolveClientID(ctx, cfg, io, hostname)
+	clientID, err := resolveClientID(cfg, hostname)
 	if err != nil {
 		return "", err
 	}
@@ -30,21 +31,11 @@ func StartDeviceFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStr
 		return "", err
 	}
 
-	// RFC 8628 has no redirect; pass "" for redirectURL.
-	oauthCfg := gitlaboauth2.NewOAuth2Config(baseURL, clientID, "", scopes)
-
-	da, err := oauthCfg.DeviceAuth(ctx)
+	token, clientID, persistClientID, err := authorizeWithFallback(ctx, cfg, io, hostname, clientID, func(clientID string) (*oauth2.Token, error) {
+		return authorizeDevice(ctx, io, baseURL, hostname, clientID)
+	})
 	if err != nil {
-		return "", fmt.Errorf("failed to start device authorization: %w", err)
-	}
-
-	io.LogErrorf("\nFirst copy your one-time code: %s\n", da.UserCode)
-	io.LogErrorf("Then open this URL on any device to authorize: %s\n\n", da.VerificationURI)
-	io.LogError("Waiting for authorization...")
-
-	token, err := oauthCfg.DeviceAccessToken(ctx, da)
-	if err != nil {
-		return "", fmt.Errorf("device authorization failed: %w", err)
+		return "", err
 	}
 
 	// clientID just completed a real OAuth round trip, so it's proven now:
@@ -53,9 +44,45 @@ func StartDeviceFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStr
 		return "", err
 	}
 
-	if err := marshal(hostname, cfg, token); err != nil {
+	if err := marshal(hostname, cfg, token, clientID); err != nil {
 		return "", err
 	}
 
 	return token.AccessToken, nil
+}
+
+func authorizeDevice(ctx context.Context, io *iostreams.IOStreams, baseURL, hostname, clientID string) (*oauth2.Token, error) {
+	// RFC 8628 has no redirect; pass "" for redirectURL.
+	oauthCfg := gitlaboauth2.NewOAuth2Config(baseURL, clientID, "", scopes)
+
+	da, err := oauthCfg.DeviceAuth(ctx)
+	if err != nil {
+		return nil, deviceAuthErr(err, hostname)
+	}
+
+	io.LogErrorf("\nFirst copy your one-time code: %s\n", da.UserCode)
+	io.LogErrorf("Then open this URL on any device to authorize: %s\n\n", da.VerificationURI)
+	io.LogError("Waiting for authorization...")
+
+	token, err := oauthCfg.DeviceAccessToken(ctx, da)
+	if err != nil {
+		return nil, fmt.Errorf("device authorization failed: %w", err)
+	}
+	return token, nil
+}
+
+// deviceAuthErr reports a client the device authorization endpoint refused
+// the same way the web preflight does.
+func deviceAuthErr(err error, hostname string) error {
+	if retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+		switch {
+		case retrieveErr.ErrorCode == "invalid_client":
+			return rejectedClientIDErr(hostname)
+		case retrieveErr.ErrorCode == "access_denied":
+			return fmt.Errorf("%w on %s; an administrator can enable it on the application, or you can use --web", errDeviceGrantDisabled, hostname)
+		case retrieveErr.Response != nil && retrieveErr.Response.StatusCode == http.StatusNotFound:
+			return fmt.Errorf("%w on %s (it needs GitLab 17.9 or later); check the hostname and subfolder, or use --web", errNoDeviceEndpoint, hostname)
+		}
+	}
+	return fmt.Errorf("failed to start device authorization: %w", err)
 }

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/glinstance"
 )
 
 const testHost = "gitlab.com"
@@ -40,7 +41,6 @@ func tokenSourceForServer(cfg config.Config, srv *httptest.Server) *configTokenS
 		httpClient: srv.Client(),
 		hostname:   testHost,
 		oauth2Config: &oauth2.Config{
-			ClientID: "test-client",
 			Endpoint: oauth2.Endpoint{TokenURL: srv.URL + "/oauth/token"},
 			Scopes:   scopes,
 		},
@@ -561,6 +561,172 @@ hosts:
 	require.NoError(t, err)
 	assert.Equal(t, "access-renewed", token.AccessToken)
 	assert.EqualValues(t, 1, refreshes.Load())
+}
+
+// A refresh token only refreshes with the application that issued it, so a
+// login made with GITLAB_CLIENT_ID must keep refreshing with that ID after the
+// variable is gone, instead of falling back to the built-in one.
+func TestNewConfigTokenSource_RefreshUsesIssuingClientID(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		issued     string
+		configured string
+		wantSent   string
+	}{
+		{"issuing ID recorded", validTestClientID, "", validTestClientID},
+		{"issuing ID wins over a later client_id", validTestClientID, "other-app", validTestClientID},
+		{"built-in issuing ID recorded", glinstance.DefaultClientID, "", glinstance.DefaultClientID},
+		{"login saved before glab recorded it uses client_id", "", validTestClientID, validTestClientID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent, _, _ = r.BasicAuth()
+				writeTokenResponse(t, w, "access-renewed", "refresh-renewed", 3600)
+			}))
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "http://")
+
+			cfg := config.NewFromString(`
+---
+hosts:
+  "` + host + `":
+    is_oauth2: "true"
+    client_id: "` + tc.configured + `"
+    oauth2_issuing_client_id: "` + tc.issued + `"
+    token: expired-token
+    oauth2_refresh_token: refresh-old
+    oauth2_expiry_date: ` + time.Now().Add(-time.Hour).Format(time.RFC3339) + `
+`)
+
+			ts, err := NewConfigTokenSource(cfg, srv.Client(), "http", host, false)
+			require.NoError(t, err)
+
+			_, err = ts.Token()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSent, sent)
+
+			recorded, err := cfg.Get(host, "oauth2_issuing_client_id")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSent, recorded)
+		})
+	}
+}
+
+// A key missing from a host's section falls back to the top level, so a
+// GitLab.com login saved before glab recorded the issuing ID must not pick a
+// top-level value up.
+func TestTokenClientID_GitLabComIgnoresTopLevelIssuingClientID(t *testing.T) {
+	cfg := config.NewFromString(`
+---
+oauth2_issuing_client_id: other-app
+hosts:
+  gitlab.com:
+    is_oauth2: "true"
+    token: access-old
+`)
+
+	clientID, err := tokenClientID(cfg, "gitlab.com")
+	require.NoError(t, err)
+	assert.Equal(t, glinstance.DefaultClientID, clientID)
+}
+
+// Older versions couldn't refresh a self-managed login without a configured
+// client_id, so an unrecorded login with none was issued to the user's own
+// application. Refreshing it with the built-in ID would get invalid_grant and
+// delete the refresh token. Its access token stays usable until it expires.
+func TestNewConfigTokenSource_UnrecordedLoginWithoutClientIDDoesNotUseBuiltIn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		expiry  time.Time
+		wantErr bool
+	}{
+		{"expired token is not refreshed", time.Now().Add(-time.Hour), true},
+		{"valid token is still used", time.Now().Add(time.Hour), false},
+		{"token inside the grace window is still used", time.Now().Add(4 * time.Minute), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("token endpoint should not be called")
+				writeInvalidGrant(t, w)
+			}))
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "http://")
+
+			cfg := config.NewFromString(`
+---
+hosts:
+  "` + host + `":
+    is_oauth2: "true"
+    token: access-old
+    oauth2_refresh_token: refresh-old
+    oauth2_expiry_date: ` + tc.expiry.Format(time.RFC3339) + `
+`)
+
+			ts, err := NewConfigTokenSource(cfg, srv.Client(), "http", host, false)
+			require.NoError(t, err)
+
+			token, err := ts.Token()
+			if tc.wantErr {
+				require.EqualError(t, err, refreshClientIDErr(host).Error())
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "access-old", token.AccessToken)
+			}
+
+			refresh, err := cfg.Get(host, "oauth2_refresh_token")
+			require.NoError(t, err)
+			assert.Equal(t, "refresh-old", refresh)
+		})
+	}
+}
+
+// A long-lived process must refresh with the application of the freshest
+// credentials. If another process signed in again with a different
+// application, the startup ID would get invalid_grant and forget() would
+// delete the new, valid refresh token.
+func TestToken_RefreshUsesFreshestIssuingClientID(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	dir := t.TempDir()
+	const host = "gitlab.example.com"
+
+	writeIssuedOAuthConfig := func(refreshToken, issuer string) {
+		seed := config.NewBlankConfigInDir(dir)
+		for key, value := range map[string]string{
+			"is_oauth2":                "true",
+			"token":                    "access-expired",
+			"oauth2_refresh_token":     refreshToken,
+			"oauth2_expiry_date":       time.Now().Add(-time.Hour).Format(time.RFC3339),
+			"oauth2_issuing_client_id": issuer,
+		} {
+			require.NoError(t, seed.Set(host, key, value))
+		}
+		require.NoError(t, seed.Write())
+	}
+
+	writeIssuedOAuthConfig("refresh-startup", "app-startup")
+	startup, err := config.ParseConfig(filepath.Join(dir, "config.yml"))
+	require.NoError(t, err)
+
+	writeIssuedOAuthConfig("refresh-relogin", "app-relogin")
+
+	var sentID, sentRefresh string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sentID, _, _ = r.BasicAuth()
+		assert.NoError(t, r.ParseForm())
+		sentRefresh = r.PostForm.Get("refresh_token")
+		writeTokenResponse(t, w, "access-new", "refresh-new", 3600)
+	}))
+	defer srv.Close()
+
+	ts := tokenSourceForServer(startup, srv)
+	ts.hostname = host
+	_, err = ts.Token()
+	require.NoError(t, err)
+	assert.Equal(t, "app-relogin", sentID)
+	assert.Equal(t, "refresh-relogin", sentRefresh)
+	assert.Equal(t, "app-relogin", reloadHostValue(t, dir, host, "oauth2_issuing_client_id"))
 }
 
 // newKeyringConfigInDir is newKeyringConfig with a caller-provided directory, so

@@ -119,15 +119,16 @@ func TestConfig_marshal(t *testing.T) {
 		Expiry:       time.Now().Add(60 * time.Second),
 	}
 
-	err := marshal("gitlab.com", cfg, token)
+	err := marshal("gitlab.com", cfg, token, "issuing-client")
 	require.NoError(t, err)
 
 	require.Equal(t, map[string]map[string]string{
 		"gitlab.com": {
-			"is_oauth2":            "true",
-			"oauth2_refresh_token": "refresh_token",
-			"token":                "access_token",
-			"oauth2_expiry_date":   token.Expiry.Format(time.RFC3339),
+			"is_oauth2":                "true",
+			"oauth2_issuing_client_id": "issuing-client",
+			"oauth2_refresh_token":     "refresh_token",
+			"token":                    "access_token",
+			"oauth2_expiry_date":       token.Expiry.Format(time.RFC3339),
 		},
 	}, cfg.hosts)
 }
@@ -145,7 +146,7 @@ func TestConfig_marshalPreservesKeyringRefreshTokenWhenReauthOmitsIt(t *testing.
 		Expiry:      time.Now().Add(time.Hour),
 	}
 
-	require.NoError(t, marshal("gitlab.com", cfg, token))
+	require.NoError(t, marshal("gitlab.com", cfg, token, "issuing-client"))
 
 	storedRefreshToken, err := keyring.Get("glab:gitlab.com:oauth2_refresh_token", "")
 	require.NoError(t, err)

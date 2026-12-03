@@ -427,7 +427,7 @@ var KeySchema = []KeyDef{
 		Name: "client_id", Scope: ScopePerHost, Type: TypeString,
 		UserSettable: true,
 		EnvVars:      []string{"GITLAB_CLIENT_ID"},
-		Description:  "OAuth application client ID. Required when authenticating with OAuth\nagainst a self-managed GitLab instance.",
+		Description:  "OAuth application client ID for a self-managed or Dedicated instance.\nDefaults to glab's built-in application, if the instance has it.",
 	},
 	{
 		Name: "use_keyring", Scope: ScopePerHost, Type: TypeString,
@@ -516,6 +516,11 @@ var KeySchema = []KeyDef{
 		Name: "oauth2_expiry_date", Scope: ScopePerHost, Type: TypeString,
 		UserSettable: false,
 		Description:  "CLI-managed OAuth token expiry timestamp.",
+	},
+	{
+		Name: "oauth2_issuing_client_id", Scope: ScopePerHost, Type: TypeString,
+		UserSettable: false,
+		Description:  "CLI-managed client ID of the OAuth application that issued the stored token.",
 	},
 	{
 		Name: "refresh_token", Scope: ScopePerHost, Type: TypeString,

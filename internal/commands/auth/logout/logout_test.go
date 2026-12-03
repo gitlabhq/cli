@@ -54,6 +54,7 @@ func Test_NewCmdLogout(t *testing.T) {
 					    is_oauth2: %[1]s
 					    oauth2_refresh_token: %[1]s
 					    oauth2_expiry_date: %[1]s
+					    oauth2_issuing_client_id: %[1]s
 				`,
 				token,
 			), dir)
@@ -91,6 +92,9 @@ func Test_NewCmdLogout(t *testing.T) {
 
 				exampleOauth2ExpiryDate, _ := cfg.Get(tt.hostname, "oauth2_expiry_date")
 				assert.Empty(t, exampleOauth2ExpiryDate)
+
+				exampleIssuingClientID, _ := cfg.Get(tt.hostname, "oauth2_issuing_client_id")
+				assert.Empty(t, exampleIssuingClientID)
 			}
 		})
 	}

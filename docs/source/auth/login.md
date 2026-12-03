@@ -108,8 +108,11 @@ glab auth login --hostname $CI_SERVER_FQDN --job-token $CI_JOB_TOKEN --api-proto
 glab auth login --hostname $CI_SERVER_FQDN --token $GITLAB_TOKEN --setup-git-credential-helper
 
 # Sign in with OAuth and configure glab as the Git credential helper (recommended when personal access tokens are disabled)
-glab config set client_id <CLIENT_ID> --host gitlab.example.com
 glab auth login --hostname gitlab.example.com --web --setup-git-credential-helper
+
+# Sign in with OAuth when the instance doesn't have glab's built-in application, or with your own OAuth application
+glab config set client_id <CLIENT_ID> -g --host gitlab.example.com
+glab auth login --hostname gitlab.example.com --web
 
 ```
 

@@ -25,15 +25,19 @@ import (
 // ErrClientIDRejected indicates the OAuth client ID was rejected by the GitLab instance.
 var ErrClientIDRejected = errors.New("OAuth client ID was rejected by the GitLab instance")
 
-func preflightRejectedClientIDErr(hostname string) error {
+func rejectedClientIDErr(hostname string) error {
 	return fmt.Errorf("%w on %s: the Application ID is unknown, or the application is confidential (glab needs a non-confidential application); update it with `glab config set client_id <client_id> -g --host %s`, clear it with `glab config set client_id \"\" -g --host %s`, or update or unset GITLAB_CLIENT_ID", ErrClientIDRejected, hostname, hostname, hostname)
+}
+
+func pastedClientIDRejectedErr(hostname string) error {
+	return fmt.Errorf("%w on %s: the pasted Application ID is unknown, or the application is confidential (glab needs a non-confidential application)", ErrClientIDRejected, hostname)
 }
 
 // StartFlow performs the OAuth 2.0 Authorization Code flow: it opens a
 // browser (or prints the URL if that fails) and waits for the local
 // callback.
 func StartFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStreams, httpClient *http.Client, hostname string) (string, error) {
-	clientID, persistClientID, err := resolveClientID(ctx, cfg, io, hostname)
+	clientID, err := resolveClientID(cfg, hostname)
 	if err != nil {
 		return "", err
 	}
@@ -44,14 +48,36 @@ func StartFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStreams, 
 		return "", err
 	}
 
+	token, clientID, persistClientID, err := authorizeWithFallback(ctx, cfg, io, hostname, clientID, func(clientID string) (*oauth2.Token, error) {
+		return authorizeInBrowser(ctx, cfg, io, httpClient, baseURL, hostname, clientID)
+	})
+	if err != nil {
+		return "", err
+	}
+
+	// clientID just completed a real OAuth round trip, so it's proven now:
+	// only commit it to config at this point, not on the paste itself.
+	if err := persistClientID(); err != nil {
+		return "", err
+	}
+
+	err = marshal(hostname, cfg, token, clientID)
+	if err != nil {
+		return "", err
+	}
+
+	return token.AccessToken, nil
+}
+
+func authorizeInBrowser(ctx context.Context, cfg config.Config, io *iostreams.IOStreams, httpClient *http.Client, baseURL, hostname, clientID string) (*oauth2.Token, error) {
 	// GitLab.com always uses the built-in ID, so there is nothing to check.
 	if glinstance.IsSelfHosted(hostname) {
 		if err := preflightCheckClientID(ctx, httpClient, baseURL, clientID, hostname); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 
-	token, err := gitlaboauth2.AuthorizationFlow(ctx, baseURL, clientID, redirectURL, scopes, callbackServerListenAddr, func(url string) error {
+	return gitlaboauth2.AuthorizationFlow(ctx, baseURL, clientID, redirectURL, scopes, callbackServerListenAddr, func(url string) error {
 		browser, _ := cfg.Get(hostname, "browser")
 		if err := utils.OpenInBrowser(url, browser); err != nil {
 			io.LogErrorf("Failed opening a browser at %s\n", url)
@@ -65,22 +91,6 @@ func StartFlow(ctx context.Context, cfg config.Config, io *iostreams.IOStreams, 
 
 		return nil
 	})
-	if err != nil {
-		return "", err
-	}
-
-	// clientID just completed a real OAuth round trip, so it's proven now:
-	// only commit it to config at this point, not on the paste itself.
-	if err := persistClientID(); err != nil {
-		return "", err
-	}
-
-	err = marshal(hostname, cfg, token)
-	if err != nil {
-		return "", err
-	}
-
-	return token.AccessToken, nil
 }
 
 // preflightCode is a deliberately invalid authorization code. Workhorse sends
@@ -139,7 +149,7 @@ func preflightCheckClientID(ctx context.Context, httpClient *http.Client, baseUR
 		return nil
 	}
 	if body.Error == "invalid_client" {
-		return preflightRejectedClientIDErr(hostname)
+		return rejectedClientIDErr(hostname)
 	}
 
 	dbg.Debugf("oauth2: preflight check received %q on %s, continuing to browser flow", body.Error, hostname)

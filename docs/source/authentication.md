@@ -37,6 +37,25 @@ and `GITLAB_CLIENT_ID`.
 
 ## OAuth (GitLab Self-Managed, GitLab Dedicated)
 
+GitLab 19.7 and later include a built-in OAuth application for `glab`, so no setup is needed:
+
+1. Start interactive setup with `glab auth login --hostname <HOSTNAME>`.
+1. For the login method, select **Web** to authenticate through your local browser, or
+   **Device** for headless environments where no local browser is available.
+1. Follow the prompts to authorize the application:
+   - For **Web**, complete authorization in the browser window that opens.
+   - For **Device**, copy the displayed one-time code, open the verification URL on any
+     device with a browser, and approve the request.
+1. Complete the authentication process in your terminal, selecting the appropriate options for your needs.
+
+If the instance doesn't have the built-in application, `glab` says so and, in an interactive
+session, prompts you for the ID of an application your administrator created. The
+built-in application may be missing on earlier versions, or if an administrator removed it.
+
+### Use your own OAuth application
+
+To use an application other than the built-in one, for example when the instance doesn't have it:
+
 Prerequisites:
 
 - You've created an OAuth application at the user, group, or instance level, and you
@@ -55,19 +74,11 @@ Prerequisites:
   [device authorization grant flow](https://docs.gitlab.com/api/oauth2/#device-authorization-grant-flow)
   documentation.
 
-To authenticate your installation of `glab` with an OAuth application connected
-to your GitLab Self-Managed or GitLab Dedicated instance:
+To use it:
 
 1. Store the application ID with `glab config set client_id <CLIENT_ID> --host <HOSTNAME>`.
    For `<CLIENT_ID>`, provide your application ID.
-1. Start interactive setup with `glab auth login --hostname <HOSTNAME>`.
-1. For the login method, select **Web** to authenticate through your local browser, or
-   **Device** for headless environments where no local browser is available.
-1. Follow the prompts to authorize the application:
-   - For **Web**, complete authorization in the browser window that opens.
-   - For **Device**, copy the displayed one-time code, open the verification URL on any
-     device with a browser, and approve the request.
-1. Complete the authentication process in your terminal, selecting the appropriate options for your needs.
+1. Sign in with `glab auth login --hostname <HOSTNAME>`, as described previously.
 
 ## Personal access token
 
@@ -105,7 +116,7 @@ Each user then authenticates with a single command and only has to complete the 
 
 Prerequisites:
 
-- An OAuth application for your instance, as described in
+- The built-in OAuth application, or your own OAuth application, on your instance, as described in
   [OAuth (GitLab Self-Managed, GitLab Dedicated)](#oauth-gitlab-self-managed-gitlab-dedicated).
 
 Set these variables on each machine, for example through your configuration
@@ -114,7 +125,7 @@ management tool or a login script:
 | Variable | Example | Purpose |
 |----------|---------|---------|
 | `GITLAB_HOST` | `gitlab.example.com` | The instance to sign in to. Without it, `glab` prompts users to select one of the repository's Git remotes, or `gitlab.com`. |
-| `GITLAB_CLIENT_ID` | `<application ID>` | Your OAuth application ID. Required for GitLab Self-Managed and GitLab Dedicated. |
+| `GITLAB_CLIENT_ID` | `<application ID>` | Your OAuth application ID. Needed only for [your own OAuth application](#use-your-own-oauth-application). |
 | `GITLAB_API_HOST` | `gitlab.example.com` | Skips the API hostname prompt. Set it even when it matches `GITLAB_HOST`. |
 | `GITLAB_SSH_HOST` | `gitlab.example.com` | Skips the SSH hostname prompt. Set it even when it matches `GITLAB_HOST`. |
 | `GLAB_API_PROTOCOL` | `https` | Skips the API protocol prompt. |
@@ -283,8 +294,8 @@ available, such as in a CI/CD job.
 
 On instances where personal access tokens are disabled, use `glab` instead of Git Credential Manager.
 Unlike Git Credential Manager, `glab` needs no OAuth client secret. On GitLab Self-Managed and
-GitLab Dedicated, an administrator sets up one
-[OAuth application](#oauth-gitlab-self-managed-gitlab-dedicated) for all users.
+GitLab Dedicated, `glab` uses the instance's
+[built-in OAuth application](#oauth-gitlab-self-managed-gitlab-dedicated).
 
 To sign in with OAuth and configure the helper, run:
 

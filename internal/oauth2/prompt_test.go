@@ -26,63 +26,46 @@ func newNonInteractiveIOStreams() *iostreams.IOStreams {
 	)
 }
 
-func TestResolveClientID_NonInteractiveSelfManagedFallsBackToError(t *testing.T) {
-	cfg := stubConfig{
-		hosts: map[string]map[string]string{
-			"salsa.debian.org": {},
+func TestPromptAfterBuiltInRejected_NonInteractiveReturnsReasonAndNextStep(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason error
+		want   string
+	}{
+		{
+			name:   "missing application",
+			reason: errBuiltInAppMissing,
+			want:   "the instance doesn't have it yet, or an administrator removed it",
+		},
+		{
+			name:   "narrower scopes",
+			reason: errBuiltInAppScopes,
+			want:   "an administrator can add openid profile read_user write_repository api to it",
 		},
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
-	require.Error(t, err)
-	assert.Empty(t, clientID)
-	assert.Nil(t, persist)
-	assert.ErrorContains(t, err, "set 'client_id' first")
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := stubConfig{
+				hosts: map[string]map[string]string{
+					"salsa.debian.org": {},
+				},
+			}
 
-func TestResolveClientID_WhitespaceOnlyConfigNonInteractiveFallsBackToError(t *testing.T) {
-	cfg := stubConfig{
-		hosts: map[string]map[string]string{
-			"salsa.debian.org": {
-				"client_id": "   \t \n ",
-			},
-		},
+			clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org", tt.reason)
+			require.ErrorIs(t, err, tt.reason)
+			assert.Empty(t, clientID)
+			assert.Nil(t, persist)
+			require.ErrorContains(t, err, "on salsa.debian.org")
+			require.ErrorContains(t, err, tt.want)
+			assert.ErrorContains(t, err, "set 'client_id' first")
+		})
 	}
-
-	clientID, persist, err := resolveClientID(t.Context(), cfg, newNonInteractiveIOStreams(), "salsa.debian.org")
-	require.Error(t, err)
-	assert.Empty(t, clientID)
-	assert.Nil(t, persist)
-	assert.ErrorContains(t, err, "set 'client_id' first")
 }
 
 const validTestClientID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func TestResolveClientID_WhitespaceOnlyConfigFallsThroughToPrompt(t *testing.T) {
-	console := ugh.New(t)
-	console.Expect(ugh.Select("How do you want to continue?")).
-		Do(ugh.SelectIndex(0)) // clientIDChoicePaste
-	console.Expect(ugh.Input("Paste the Application ID here:")).
-		Do(ugh.Type(validTestClientID))
-
-	io, cleanup := consoletest.IOStreamsWithConsole(t, console)
-	t.Cleanup(cleanup)
-
-	cfg := stubConfig{
-		hosts: map[string]map[string]string{
-			"salsa.debian.org": {
-				"client_id": "   \t \n ",
-			},
-		},
-	}
-
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
-	require.NoError(t, err)
-	assert.Equal(t, validTestClientID, clientID)
-	assert.NotNil(t, persist)
-}
-
-func TestResolveClientID_InteractivePasteChoiceDefersPersistUntilCalled(t *testing.T) {
+func TestPromptAfterBuiltInRejected_InteractivePasteChoiceDefersPersistUntilCalled(t *testing.T) {
 	console := ugh.New(t)
 	console.Expect(ugh.Select("How do you want to continue?")).
 		Do(ugh.SelectIndex(0)) // clientIDChoicePaste
@@ -100,7 +83,7 @@ func TestResolveClientID_InteractivePasteChoiceDefersPersistUntilCalled(t *testi
 		writes: &writes,
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
+	clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, io, "salsa.debian.org", errBuiltInAppMissing)
 	require.NoError(t, err)
 	assert.Equal(t, validTestClientID, clientID)
 
@@ -108,7 +91,7 @@ func TestResolveClientID_InteractivePasteChoiceDefersPersistUntilCalled(t *testi
 	// (a completed OAuth round trip) by calling persist.
 	persisted, err := cfg.Get("salsa.debian.org", "client_id")
 	require.NoError(t, err)
-	assert.Empty(t, persisted, "resolveClientID must not persist a pasted value on its own")
+	assert.Empty(t, persisted, "a pasted value must not be persisted on its own")
 	assert.Zero(t, writes)
 
 	require.NoError(t, persist())
@@ -119,7 +102,7 @@ func TestResolveClientID_InteractivePasteChoiceDefersPersistUntilCalled(t *testi
 	assert.Equal(t, 1, writes, "expected persist() to flush the pasted client_id to disk")
 }
 
-func TestResolveClientID_InteractiveShowMeChoiceDoesNotPersist(t *testing.T) {
+func TestPromptAfterBuiltInRejected_InteractiveShowMeChoiceDoesNotPersist(t *testing.T) {
 	console := ugh.New(t)
 	console.Expect(ugh.Select("How do you want to continue?")).
 		Do(ugh.SelectIndex(1)) // clientIDChoiceShow
@@ -135,7 +118,7 @@ func TestResolveClientID_InteractiveShowMeChoiceDoesNotPersist(t *testing.T) {
 		writes: &writes,
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
+	clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, io, "salsa.debian.org", errBuiltInAppMissing)
 	require.ErrorContains(t, err, "set 'client_id' first")
 	assert.Empty(t, clientID)
 	assert.Nil(t, persist)
@@ -146,7 +129,7 @@ func TestResolveClientID_InteractiveShowMeChoiceDoesNotPersist(t *testing.T) {
 	assert.Zero(t, writes)
 }
 
-func TestResolveClientID_InteractiveCancelChoiceReturnsStandardError(t *testing.T) {
+func TestPromptAfterBuiltInRejected_InteractiveCancelChoiceReturnsStandardError(t *testing.T) {
 	console := ugh.New(t)
 	console.Expect(ugh.Select("How do you want to continue?")).
 		Do(ugh.SelectIndex(2)) // clientIDChoiceCancel
@@ -160,14 +143,14 @@ func TestResolveClientID_InteractiveCancelChoiceReturnsStandardError(t *testing.
 		},
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
+	clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, io, "salsa.debian.org", errBuiltInAppMissing)
 	require.Error(t, err)
 	assert.Empty(t, clientID)
 	assert.Nil(t, persist)
 	assert.ErrorContains(t, err, "set 'client_id' first")
 }
 
-func TestResolveClientID_CtrlCDuringChoiceReturnsStandardError(t *testing.T) {
+func TestPromptAfterBuiltInRejected_CtrlCDuringChoiceReturnsStandardError(t *testing.T) {
 	console := ugh.New(t)
 	console.Expect(ugh.Select("How do you want to continue?")).
 		Do(func(r *ugh.Response) { r.Send(ugh.CtrlC) })
@@ -181,7 +164,7 @@ func TestResolveClientID_CtrlCDuringChoiceReturnsStandardError(t *testing.T) {
 		},
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
+	clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, io, "salsa.debian.org", errBuiltInAppMissing)
 	require.Error(t, err)
 	assert.Empty(t, clientID)
 	assert.Nil(t, persist)
@@ -189,7 +172,7 @@ func TestResolveClientID_CtrlCDuringChoiceReturnsStandardError(t *testing.T) {
 		"a cancelled prompt must leave the same next step as a non-interactive session, not a bare 'user cancelled' error")
 }
 
-func TestResolveClientID_CtrlCDuringPasteReturnsStandardError(t *testing.T) {
+func TestPromptAfterBuiltInRejected_CtrlCDuringPasteReturnsStandardError(t *testing.T) {
 	console := ugh.New(t)
 	console.Expect(ugh.Select("How do you want to continue?")).
 		Do(ugh.SelectIndex(0)) // clientIDChoicePaste
@@ -207,7 +190,7 @@ func TestResolveClientID_CtrlCDuringPasteReturnsStandardError(t *testing.T) {
 		writes: &writes,
 	}
 
-	clientID, persist, err := resolveClientID(t.Context(), cfg, io, "salsa.debian.org")
+	clientID, persist, err := promptAfterBuiltInRejected(t.Context(), cfg, io, "salsa.debian.org", errBuiltInAppMissing)
 	require.ErrorContains(t, err, "set 'client_id' first")
 	assert.Empty(t, clientID)
 	assert.Nil(t, persist)
