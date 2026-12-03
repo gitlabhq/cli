@@ -92,6 +92,36 @@ func TestIsStreamable(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "ear by extension streams",
+			opts: respOpts{200, "text/plain", "/com/example/app/1.0/app-1.0.ear", 4096, false},
+			want: true,
+		},
+		{
+			name: "exe by extension streams",
+			opts: respOpts{200, "text/plain", "/com/google/protobuf/protoc/3.25.1/protoc-3.25.1-linux-x86_64.exe", 8850640, false},
+			want: true,
+		},
+		{
+			name: "klib by extension streams",
+			opts: respOpts{200, "text/plain", "/org/jetbrains/kotlinx/kotlinx-coroutines-core-iosarm64/1.8.0/kotlinx-coroutines-core-iosarm64-1.8.0.klib", 834014, false},
+			want: true,
+		},
+		{
+			name: "nar by extension streams",
+			opts: respOpts{200, "text/plain", "/org/apache/nifi/nifi-standard-nar/1.25.0/nifi-standard-nar-1.25.0.nar", 66682080, false},
+			want: true,
+		},
+		{
+			name: "hpi by extension streams",
+			opts: respOpts{200, "text/plain", "/org/jenkins-ci/plugins/git/5.2.1/git-5.2.1.hpi", 606652, false},
+			want: true,
+		},
+		{
+			name: "jpi by extension streams",
+			opts: respOpts{200, "text/plain", "/org/jenkins-ci/plugins/job-dsl/1.18/job-dsl-1.18.jpi", 4096, false},
+			want: true,
+		},
+		{
 			name: "maven central war served application/java-archive streams",
 			opts: respOpts{200, "application/java-archive", "/org/apache/solr/solr/4.10.4/solr-4.10.4.war", 29745860, false},
 			want: true,

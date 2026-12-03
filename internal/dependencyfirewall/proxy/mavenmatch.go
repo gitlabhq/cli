@@ -13,8 +13,8 @@ import (
 // public Maven upstream (repo.maven.apache.org and mirrors). The path shape
 // is ".../<group/path>/<artifact>/<version>/<artifact>-<version>.<ext>",
 // where the group's dots are path segments. Enforcement targets the primary
-// artifacts listed in mavenPrimaryExts (.jar, .pom, .aar, .war); checksum and
-// signature sidecars pass through.
+// artifacts listed in mavenPrimaryExts; checksum and signature
+// sidecars pass through.
 type MavenMatcher struct {
 	// Mirrors, when it knows them, are the mirror URLs Maven downloads
 	// through; without them every prefix a mirror could add is tried.
@@ -23,7 +23,10 @@ type MavenMatcher struct {
 
 // mavenPrimaryExts are the artifact extensions that trigger a policy check.
 // Sidecars (.sha1, .md5, .sha256, .sha512, .asc) are intentionally omitted.
-var mavenPrimaryExts = []string{".jar", ".pom", ".aar", ".war"}
+var mavenPrimaryExts = []string{
+	".jar", ".pom", ".aar", ".war", ".ear", ".zip", ".tar.gz", ".tgz", ".exe",
+	".klib", ".nar", ".hpi", ".jpi",
+}
 
 func (mm MavenMatcher) Match(req *http.Request) Match {
 	if req == nil {

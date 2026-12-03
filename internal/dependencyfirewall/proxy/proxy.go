@@ -795,7 +795,7 @@ func drainAndClose(body io.ReadCloser) {
 // omitted because it is small XML metadata, not an artifact payload.
 var binaryArtifactExts = []string{
 	".whl", ".crate", ".tgz", ".tar.gz", ".tar.bz2", ".zip", ".gem",
-	".jar", ".war", ".aar", ".nupkg",
+	".jar", ".war", ".aar", ".ear", ".exe", ".klib", ".nar", ".hpi", ".jpi", ".nupkg",
 }
 
 // binaryContentTypes are the Content-Type prefixes that identify a binary

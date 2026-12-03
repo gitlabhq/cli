@@ -18,7 +18,7 @@ Run the Maven binary (`mvn`) through the GitLab Dependency Firewall. The command
 
 The command uses your package manager's registry or index configuration, and does not modify it.
 
-The command checks `.jar`, `.pom`, `.aar`, and `.war` files, including timestamped snapshot files. It does not check checksum and signature files (`.md5`, `.sha1`, `.sha256`, `.sha512`, and `.asc`).
+The command checks `.jar`, `.pom`, `.aar`, `.war`, `.ear`, `.zip`, `.tar.gz`, `.tgz`, `.exe`, `.klib`, `.nar`, `.hpi`, and `.jpi` files, including timestamped snapshot files. It does not check checksum and signature files (`.md5`, `.sha1`, `.sha256`, `.sha512`, and `.asc`).
 
 The command runs `mvn` from your `PATH`. The Maven Wrapper (`./mvnw`) is not supported.
 

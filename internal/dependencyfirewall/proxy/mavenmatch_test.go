@@ -171,3 +171,44 @@ func TestMavenFilenameClaimingOtherVersionFailsClosed(t *testing.T) {
 	assert.False(t, m.Pass)
 	assert.Equal(t, "maven", m.Coordinate.Ecosystem)
 }
+
+func TestMavenMatchNonJarArtifactTypes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		path, name, version string
+	}{
+		{"/maven2/com/google/protobuf/protoc/3.25.1/protoc-3.25.1-linux-x86_64.exe", "com.google.protobuf:protoc", "3.25.1"},
+		{"/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip", "org.apache.maven:apache-maven", "3.9.6"},
+		{"/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.tar.gz", "org.apache.maven:apache-maven", "3.9.6"},
+		{"/maven2/com/example/app/1.0/app-1.0.ear", "com.example:app", "1.0"},
+		{"/maven2/com/example/lib/1.0/lib-1.0.klib", "com.example:lib", "1.0"},
+		{"/maven2/org/jenkins-ci/plugins/git/5.2.1/git-5.2.1.hpi", "org.jenkins-ci.plugins:git", "5.2.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			t.Parallel()
+			m := MavenMatcher{}.Match(mvn(http.MethodGet, tt.path))
+			assert.True(t, m.Matched)
+			assert.Equal(t, policy.Coordinate{Ecosystem: "maven", Name: tt.name, Version: tt.version}, m.Coordinate)
+		})
+	}
+}
+
+func TestMavenNonJarSidecarsAreNoMatch(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip.sha1",
+		"/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.tar.gz.asc",
+		"/maven2/com/google/protobuf/protoc/3.25.1/protoc-3.25.1-linux-x86_64.exe.md5",
+	} {
+		assert.False(t, MavenMatcher{}.Match(mvn(http.MethodGet, path)).Matched, path)
+	}
+}
+
+func TestMavenNonJarOtherVersionFailsClosed(t *testing.T) {
+	t.Parallel()
+	m := MavenMatcher{}.Match(mvn(http.MethodGet,
+		"/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.7-bin.zip"))
+	assert.True(t, m.Matched)
+	assert.False(t, m.Pass)
+}
