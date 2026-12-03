@@ -4,7 +4,11 @@ package export
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/google/shlex"
@@ -158,73 +162,73 @@ func Test_exportRun_project(t *testing.T) {
 			scope:          "*",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR1=\"value1\"\nVAR2=\"value2.1\"\nVAR3=\"value3\"\nVAR4=\"value4.1\"\nVAR4=\"value4.2\"\nVAR4=\"value4.3\"\nVAR5=\"value5\"\n",
+			expectedStdout: "VAR1=value1\nVAR2=value2.1\nVAR3=value3\nVAR4=value4.1\nVAR4=value4.2\nVAR4=value4.3\nVAR5=value5\n",
 		},
 		{
 			scope:          "*",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR1=\"value1\"\nexport VAR2=\"value2.1\"\nexport VAR3=\"value3\"\nexport VAR4=\"value4.1\"\nexport VAR4=\"value4.2\"\nexport VAR4=\"value4.3\"\nexport VAR5=\"value5\"\n",
+			expectedStdout: "export VAR1=value1\nexport VAR2=value2.1\nexport VAR3=value3\nexport VAR4=value4.1\nexport VAR4=value4.2\nexport VAR4=value4.3\nexport VAR5=value5\n",
 		},
 		{
 			scope:          "dev",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR1=\"value1\"\nVAR2=\"value2.2\"\n",
+			expectedStdout: "VAR1=value1\nVAR2=value2.2\n",
 		},
 		{
 			scope:          "dev",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR1=\"value1\"\nexport VAR2=\"value2.2\"\n",
+			expectedStdout: "export VAR1=value1\nexport VAR2=value2.2\n",
 		},
 		{
 			scope:          "prod",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR2=\"value2.1\"\n",
+			expectedStdout: "VAR2=value2.1\n",
 		},
 		{
 			scope:          "prod",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR2=\"value2.1\"\n",
+			expectedStdout: "export VAR2=value2.1\n",
 		},
 		{
 			scope:          "dev/a",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR3=\"value3\"\nVAR2=\"value2.2\"\n",
+			expectedStdout: "VAR3=value3\nVAR2=value2.2\n",
 		},
 		{
 			scope:          "dev/a",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR3=\"value3\"\nexport VAR2=\"value2.2\"\n",
+			expectedStdout: "export VAR3=value3\nexport VAR2=value2.2\n",
 		},
 		{
 			scope:          "feature-1",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR4=\"value4.2\"\nVAR2=\"value2.2\"\nVAR5=\"value5\"\n",
+			expectedStdout: "VAR4=value4.2\nVAR2=value2.2\nVAR5=value5\n",
 		},
 		{
 			scope:          "feature-1",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR4=\"value4.2\"\nexport VAR2=\"value2.2\"\nexport VAR5=\"value5\"\n",
+			expectedStdout: "export VAR4=value4.2\nexport VAR2=value2.2\nexport VAR5=value5\n",
 		},
 		{
 			scope:          "feature-2",
 			format:         "env",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "VAR4=\"value4.3\"\nVAR2=\"value2.2\"\nVAR5=\"value5\"\n",
+			expectedStdout: "VAR4=value4.3\nVAR2=value2.2\nVAR5=value5\n",
 		},
 		{
 			scope:          "feature-2",
 			format:         "export",
 			expectedStderr: "Exporting variables from the owner/repo project:\n",
-			expectedStdout: "export VAR4=\"value4.3\"\nexport VAR2=\"value2.2\"\nexport VAR5=\"value5\"\n",
+			expectedStdout: "export VAR4=value4.3\nexport VAR2=value2.2\nexport VAR5=value5\n",
 		},
 	}
 
@@ -318,25 +322,25 @@ func Test_exportRun_group(t *testing.T) {
 			scope:          "*",
 			format:         "env",
 			expectedStderr: "Exporting variables from the group group:\n",
-			expectedStdout: "VAR1=\"value1\"\nVAR2=value2.1\nVAR3=value3\nVAR4=value4.1\nVAR4=value4.2\nVAR4=value4.3\nVAR5=value5\n",
+			expectedStdout: "VAR1='\"value1\"'\nVAR2=value2.1\nVAR3=value3\nVAR4=value4.1\nVAR4=value4.2\nVAR4=value4.3\nVAR5=value5\n",
 		},
 		{
 			scope:          "*",
 			format:         "export",
 			expectedStderr: "Exporting variables from the group group:\n",
-			expectedStdout: "export VAR1=\"value1\"\nexport VAR2=value2.1\nexport VAR3=value3\nexport VAR4=value4.1\nexport VAR4=value4.2\nexport VAR4=value4.3\nexport VAR5=value5\n",
+			expectedStdout: "export VAR1='\"value1\"'\nexport VAR2=value2.1\nexport VAR3=value3\nexport VAR4=value4.1\nexport VAR4=value4.2\nexport VAR4=value4.3\nexport VAR5=value5\n",
 		},
 		{
 			scope:          "dev",
 			format:         "env",
 			expectedStderr: "Exporting variables from the group group:\n",
-			expectedStdout: "VAR1=\"value1\"\nVAR2=value2.2\n",
+			expectedStdout: "VAR1='\"value1\"'\nVAR2=value2.2\n",
 		},
 		{
 			scope:          "dev",
 			format:         "export",
 			expectedStderr: "Exporting variables from the group group:\n",
-			expectedStdout: "export VAR1=\"value1\"\nexport VAR2=value2.2\n",
+			expectedStdout: "export VAR1='\"value1\"'\nexport VAR2=value2.2\n",
 		},
 		{
 			scope:          "prod",
@@ -410,4 +414,167 @@ func Test_exportRun_group(t *testing.T) {
 			assert.Equal(t, test.expectedStdout, out.OutBuf.String())
 		})
 	}
+}
+
+func Test_exportRun_sourcedValuesAreLiteral(t *testing.T) {
+	// fish has no KEY=VALUE assignment, so it only reads the export format.
+	shells := []struct {
+		name    string
+		formats []string
+	}{
+		{"sh", []string{"env", "export"}},
+		{"fish", []string{"export"}},
+	}
+
+	values := []struct{ key, value string }{
+		{"SPACES", "a b"},
+		{"DQUOTE", `say "hi"`},
+		{"SQUOTE", "it's"},
+		{"DOLLAR", "p$$w$HOME"},
+		{"SUBST", "x$(touch marker_subst)"},
+		{"BACKTICK", "x`touch marker_backtick`"},
+		{"SEMI", "x;touch marker_semi"},
+		{"BACKSLASH", `a\b\`},
+		{"BACKSLASH_QUOTE", `\'; touch marker_fish; #`},
+		{"NEWLINE", "line1\nline2"},
+		{"EMPTY", ""},
+	}
+
+	projectVariables := make([]*gitlab.ProjectVariable, 0, len(values))
+	groupVariables := make([]*gitlab.GroupVariable, 0, len(values))
+	for _, v := range values {
+		projectVariables = append(projectVariables, &gitlab.ProjectVariable{Key: v.key, Value: v.value, EnvironmentScope: "*"})
+		groupVariables = append(groupVariables, &gitlab.GroupVariable{Key: v.key, Value: v.value, EnvironmentScope: "*"})
+	}
+
+	for _, shell := range shells {
+		path, err := exec.LookPath(shell.name)
+		if err != nil {
+			t.Run(shell.name, func(t *testing.T) { t.Skipf("%s not available", shell.name) })
+			continue
+		}
+		for _, source := range []string{"project", "group"} {
+			for _, format := range shell.formats {
+				t.Run(shell.name+"_"+source+"_"+format, func(t *testing.T) {
+					tc := gitlabtesting.NewTestClient(t)
+					args := "--output " + format
+					if source == "group" {
+						args += " --group group"
+						tc.MockGroupVariables.EXPECT().ListVariables("group", gomock.Any(), gomock.Any()).Return(groupVariables, nil, nil)
+					} else {
+						tc.MockProjectVariables.EXPECT().ListVariables("owner/repo", gomock.Any(), gomock.Any()).Return(projectVariables, nil, nil)
+					}
+
+					run := cmdtest.SetupCmdForTest(
+						t,
+						func(f cmdutils.Factory) *cobra.Command {
+							return NewCmdExport(f, nil)
+						},
+						false,
+						cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "testtoken", "gitlab.example.com", api.WithGitLabClient(tc.Client))),
+						cmdtest.WithBaseRepo("owner", "repo", glinstance.DefaultHostname),
+					)
+
+					out, err := run(args)
+					require.NoError(t, err)
+
+					script := out.OutBuf.String()
+					for _, v := range values {
+						script += fmt.Sprintf("printf '%%s\\0' \"$%s\"\n", v.key)
+					}
+
+					dir := t.TempDir()
+					cmd := exec.Command(path, "-c", script)
+					cmd.Dir = dir
+					got, err := cmd.Output()
+					require.NoError(t, err)
+
+					gotValues := strings.Split(strings.TrimSuffix(string(got), "\x00"), "\x00")
+					require.Len(t, gotValues, len(values))
+					for i, v := range values {
+						assert.Equal(t, v.value, gotValues[i], v.key)
+					}
+
+					entries, err := os.ReadDir(dir)
+					require.NoError(t, err)
+					assert.Empty(t, entries, "sourcing the output ran a command")
+				})
+			}
+		}
+	}
+}
+
+// A key that is not a shell name fails before anything is printed.
+func Test_exportRun_rejectsKeysThatAreNotShellNames(t *testing.T) {
+	keys := []string{
+		"A;touch marker_key;B",
+		"A$(touch marker_key)",
+		"A B",
+		"1LEADING_DIGIT",
+		"",
+	}
+
+	for _, key := range keys {
+		for _, source := range []string{"project", "group"} {
+			for _, format := range []string{"env", "export"} {
+				t.Run(fmt.Sprintf("%s_%s_%q", source, format, key), func(t *testing.T) {
+					tc := gitlabtesting.NewTestClient(t)
+					args := "--output " + format
+					if source == "group" {
+						args += " --group group"
+						tc.MockGroupVariables.EXPECT().ListVariables("group", gomock.Any(), gomock.Any()).Return([]*gitlab.GroupVariable{
+							{Key: "SAFE", Value: "v", EnvironmentScope: "*"},
+							{Key: key, Value: "v", EnvironmentScope: "*"},
+						}, nil, nil)
+					} else {
+						tc.MockProjectVariables.EXPECT().ListVariables("owner/repo", gomock.Any(), gomock.Any()).Return([]*gitlab.ProjectVariable{
+							{Key: "SAFE", Value: "v", EnvironmentScope: "*"},
+							{Key: key, Value: "v", EnvironmentScope: "*"},
+						}, nil, nil)
+					}
+
+					run := cmdtest.SetupCmdForTest(
+						t,
+						func(f cmdutils.Factory) *cobra.Command {
+							return NewCmdExport(f, nil)
+						},
+						false,
+						cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "testtoken", "gitlab.example.com", api.WithGitLabClient(tc.Client))),
+						cmdtest.WithBaseRepo("owner", "repo", glinstance.DefaultHostname),
+					)
+
+					out, err := run(args)
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), fmt.Sprintf("%q", key))
+					assert.Empty(t, out.OutBuf.String(), "no partial output may be left for a shell to source")
+				})
+			}
+		}
+	}
+}
+
+func Test_exportRun_jsonKeepsKeysThatAreNotShellNames(t *testing.T) {
+	tc := gitlabtesting.NewTestClient(t)
+	tc.MockProjectVariables.EXPECT().ListVariables("owner/repo", gomock.Any(), gomock.Any()).Return([]*gitlab.ProjectVariable{
+		{Key: "1LEADING_DIGIT", Value: "v", EnvironmentScope: "*"},
+	}, nil, nil)
+
+	run := cmdtest.SetupCmdForTest(
+		t,
+		func(f cmdutils.Factory) *cobra.Command {
+			return NewCmdExport(f, nil)
+		},
+		false,
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "testtoken", "gitlab.example.com", api.WithGitLabClient(tc.Client))),
+		cmdtest.WithBaseRepo("owner", "repo", glinstance.DefaultHostname),
+	)
+
+	out, err := run("--output json")
+	require.NoError(t, err)
+
+	var got []gitlab.ProjectVariable
+	require.NoError(t, json.Unmarshal(out.OutBuf.Bytes(), &got))
+	require.Len(t, got, 1)
+	assert.Equal(t, "1LEADING_DIGIT", got[0].Key)
+	assert.Equal(t, "v", got[0].Value)
 }
