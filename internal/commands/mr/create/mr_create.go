@@ -76,15 +76,16 @@ type options struct {
 	// come from that project rather than the local checkout.
 	templateProject string
 
-	io              *iostreams.IOStreams             `json:"-"`
-	branch          func() (string, error)           `json:"-"`
-	remotes         func() (glrepo.Remotes, error)   `json:"-"`
-	gitlabClient    func() (*gitlab.Client, error)   `json:"-"`
-	config          func() config.Config             `json:"-"`
-	baseRepo        func() (glrepo.Interface, error) `json:"-"`
-	headRepo        func() (glrepo.Interface, error) `json:"-"`
-	apiClient       func(repoHost string) (*api.Client, error)
-	defaultHostname string
+	io               *iostreams.IOStreams             `json:"-"`
+	branch           func() (string, error)           `json:"-"`
+	remotes          func() (glrepo.Remotes, error)   `json:"-"`
+	gitlabClient     func() (*gitlab.Client, error)   `json:"-"`
+	config           func() config.Config             `json:"-"`
+	baseRepo         func() (glrepo.Interface, error) `json:"-"`
+	headRepo         func() (glrepo.Interface, error) `json:"-"`
+	headRepoExplicit bool
+	apiClient        func(repoHost string) (*api.Client, error)
+	defaultHostname  string
 
 	// SourceProject is the Project we create the merge request in and where we push our branch
 	// it is the project we have permission to push so most likely one's fork
@@ -173,6 +174,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 				repoOverride = repoFromEnv
 			}
 			if repoOverride != "" {
+				opts.headRepoExplicit = true
 				headRepoOverride(opts, repoOverride)
 				return
 			}
@@ -469,6 +471,26 @@ func (o *options) run(ctx context.Context) error {
 					return err
 				}
 			}
+		}
+	}
+
+	if !o.headRepoExplicit && o.repoOverridden && o.MRCreateTargetProject == "" {
+		if o.SourceProject.ID != o.TargetProject.ID {
+			isTargetForkOfSource := o.TargetProject.ForkedFromProject != nil && o.TargetProject.ForkedFromProject.ID == o.SourceProject.ID
+			if o.SourceProject.ForkedFromProject == nil && !isTargetForkOfSource {
+				// When --repo/GITLAB_REPO is set without --head, only redirect when the local
+				// remote is not itself a fork (ForkedFromProject == nil) and --repo is not a
+				// fork of it. GitLab's project API only exposes the direct parent, so skipping
+				// forks avoids misdirecting multi-level or sibling forks (where --push would
+				// push to --repo instead of the user's fork).
+				o.io.LogErrorf("Using %s as the source project: %s is not a fork of it.\n", o.TargetProject.PathWithNamespace, o.SourceProject.PathWithNamespace)
+				o.SourceProject = o.TargetProject
+				headRepo = baseRepo
+			}
+		} else if headRepo.FullName() != baseRepo.FullName() {
+			// On a --recover rerun after a previous redirect, SourceProject and TargetProject
+			// were both saved as baseRepo while headRepo still points to the local git remote.
+			headRepo = baseRepo
 		}
 	}
 
