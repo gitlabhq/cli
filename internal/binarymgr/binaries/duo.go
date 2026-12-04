@@ -39,7 +39,7 @@ func duoNormalizeArchFor(goos, goarch string, linuxX64Variant func() string) (st
 	switch goarch {
 	case "amd64":
 		switch goos {
-		case "windows":
+		case "windows", "darwin":
 			return "x64-baseline", nil
 		case "linux":
 			return linuxX64Variant(), nil
