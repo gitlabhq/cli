@@ -168,5 +168,26 @@ func NewCmdRoot(f cmdutils.Factory) *cobra.Command {
 	cmdutils.AddGlobalRepoOverride(rootCmd, f)
 
 	rootCmd.Flags().BoolP("version", "v", false, "Show glab version information.")
+	registerBoolFlagCompletions(rootCmd)
 	return rootCmd
+}
+
+// boolCompletions provides shell completions for boolean flags.
+func boolCompletions(_ *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	return []cobra.Completion{"true", "false"}, cobra.ShellCompDirectiveNoFileComp
+}
+
+func registerBoolFlagCompletions(cmd *cobra.Command) {
+	cmd.LocalFlags().VisitAll(func(flag *pflag.Flag) {
+		if flag.Value.Type() != "bool" {
+			return
+		}
+		if _, ok := cmd.GetFlagCompletionFunc(flag.Name); ok {
+			return
+		}
+		cobra.CheckErr(cmd.RegisterFlagCompletionFunc(flag.Name, boolCompletions))
+	})
+	for _, sub := range cmd.Commands() {
+		registerBoolFlagCompletions(sub)
+	}
 }
