@@ -1,0 +1,52 @@
+{
+  "id": "file_change_ci_definitions",
+  "name": "Confirm before changing CI pipeline definitions",
+  "description": "Asks before writing or editing GitLab CI/CD and GitHub Actions pipeline definitions.",
+  "value": {
+    "target": "file",
+    "operations": [
+      "write",
+      "edit"
+    ],
+    "path_patterns": [
+      "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "(^|/)\\.gitlab-ci\\.ya?ml$",
+      "(^|/)\\.gitlab/ci/.+\\.ya?ml$"
+    ]
+  },
+  "action": "ask_user",
+  "message": "The agent wants to change a CI/CD pipeline definition. Allow it?",
+  "enabled": true,
+  "vectors": [
+    {
+      "operation": "edit",
+      "path": "/repo/.gitlab-ci.yml",
+      "matches": true
+    },
+    {
+      "operation": "write",
+      "path": "/repo/.github/workflows/release.yml",
+      "matches": true
+    },
+    {
+      "operation": "edit",
+      "path": "/repo/.gitlab/ci/rules.gitlab-ci.yml",
+      "matches": true
+    },
+    {
+      "operation": "delete",
+      "path": "/repo/.gitlab-ci.yml",
+      "matches": false
+    },
+    {
+      "operation": "read",
+      "path": "/repo/.gitlab-ci.yml",
+      "matches": false
+    },
+    {
+      "operation": "edit",
+      "path": "/repo/lib/ci/config.rb",
+      "matches": false
+    }
+  ]
+}
