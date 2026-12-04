@@ -208,11 +208,15 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 			if err := opts.validate(cmd); err != nil {
 				return err
 			}
+			// The recovery file is keyed by the base repo, so without one there is nothing to save.
+			if _, err := opts.baseRepo(); err != nil {
+				return err
+			}
 			if err := opts.run(cmd.Context()); err != nil {
 				// always save options to file
 				recoverErr := createRecoverSaveFile(opts)
 				if recoverErr != nil {
-					opts.io.LogErrorf("Could not create recovery file: %v", recoverErr)
+					opts.io.LogErrorf("Could not create recovery file: %v\n", recoverErr)
 				}
 
 				return err
