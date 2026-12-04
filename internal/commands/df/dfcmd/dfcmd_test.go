@@ -481,3 +481,149 @@ func TestRunAppliesUnreachableFallbackWhenGitLabReturns502(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, status, "a warn fallback lets the package through")
 }
+
+// wrapperFetchingExecutor records the executable it was asked to run and GETs
+// each url through the inspection proxy, as a build does for its downloads.
+type wrapperFetchingExecutor struct {
+	fakeExecutor
+	urls     []string
+	statuses []int
+}
+
+func (f *wrapperFetchingExecutor) ExecWithIO(ctx context.Context, name string, args, env []string, _ io.Reader, _, _ io.Writer) error {
+	f.gotName, f.gotArgs, f.gotEnv = name, args, env
+	proxyURL, err := url.Parse(strings.TrimPrefix(envValue(env, "HTTPS_PROXY="), "HTTPS_PROXY="))
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:           http.ProxyURL(proxyURL),
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // child -> inspection proxy hop only
+	}}
+	for _, u := range f.urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		f.statuses = append(f.statuses, resp.StatusCode)
+	}
+	return nil
+}
+
+func gradleSpec() ProxySpec {
+	return ProxySpec{Manager: pm.Gradle, Use: "gradle <gradle args>", Entrypoints: []Entrypoint{{Name: "gradlew", Manager: pm.Gradlew}}}
+}
+
+// underRoot mounts the command built from spec under a root, as in the binary,
+// so the name the user typed reaches cobra's CalledAs.
+func underRoot(spec ProxySpec) func(cmdutils.Factory) *cobra.Command {
+	return func(f cmdutils.Factory) *cobra.Command {
+		root := &cobra.Command{Use: "glab", SilenceErrors: true, SilenceUsage: true}
+		root.AddCommand(NewProxyCmd(f, spec))
+		return root
+	}
+}
+
+// runWrapperAgainstRegistry runs spec's command as name in a project whose
+// wrapper script is name, through a registry that serves a blocked jar, an
+// allowed jar and the wrapper's distribution zip. It returns the executor and
+// the command's output.
+func runWrapperAgainstRegistry(t *testing.T, spec ProxySpec, name string) (*wrapperFetchingExecutor, string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GITLAB_CI", "")
+	t.Setenv("GLAB_DF_FAKE_BLOCK", "maven:org.acme:bad@1.0")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755))
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(upstream.Close)
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}), 0o600))
+	cfg := config.NewFromString(heredoc.Docf(`
+		hosts:
+		  gitlab.example.com:
+		    ca_cert: %s
+	`, caPath))
+
+	fe := &wrapperFetchingExecutor{urls: []string{
+		upstream.URL + "/org/acme/bad/1.0/bad-1.0.jar",
+		upstream.URL + "/org/acme/good/1.0/good-1.0.jar",
+		upstream.URL + "/distributions/gradle-8.14.3-bin.zip",
+	}}
+	run := cmdtest.SetupCmdForTest(
+		t,
+		underRoot(spec),
+		false,
+		cmdtest.WithExecutor(fe),
+		cmdtest.WithConfig(cfg),
+		cmdtest.WithBaseRepo("g", "p", "gitlab.example.com"),
+	)
+	result, err := run(name + " verify -DskipTests")
+	if err != nil {
+		require.NoError(t, err)
+	}
+	return fe, result.ErrBuf.String() + result.OutBuf.String()
+}
+
+func TestWrapperCommandsRunTheScriptInTheWorkingDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    ProxySpec
+		envVars []string
+	}{
+		{"gradlew", gradleSpec(), []string{"GRADLE_OPTS="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fe, _ := runWrapperAgainstRegistry(t, tc.spec, tc.name)
+			wd, err := os.Getwd()
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(wd, tc.name), fe.gotName, "the wrapper in the working directory must run, not one from PATH")
+			require.GreaterOrEqual(t, len(fe.gotArgs), 2)
+			assert.Equal(t, []string{"verify", "-DskipTests"}, fe.gotArgs[len(fe.gotArgs)-2:], "the user's arguments come after any options glab pins")
+			for _, v := range tc.envVars {
+				assert.NotEmpty(t, envValue(fe.gotEnv, v), "child env must set %s", v)
+			}
+			assert.Equal(t, []int{http.StatusForbidden, http.StatusOK, http.StatusOK}, fe.statuses,
+				"a blocked jar is refused; an allowed jar and the distribution zip pass")
+		})
+	}
+}
+
+func TestWrapperMissingFromWorkingDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec ProxySpec
+	}{
+		{"gradlew", gradleSpec()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("GITLAB_CI", "")
+			t.Setenv("GLAB_DF_FAKE_BLOCK", "maven:x:y")
+			fe := &fakeExecutor{}
+			run := cmdtest.SetupCmdForTest(
+				t,
+				underRoot(tc.spec),
+				false,
+				cmdtest.WithExecutor(fe),
+				cmdtest.WithBaseRepo("g", "p", "gitlab.com"),
+			)
+			_, err := run(tc.name + " build")
+			require.ErrorContains(t, err, tc.name+" not found in ")
+			var ee *cmdutils.ExitError
+			require.ErrorAs(t, err, &ee)
+			assert.Equal(t, 1, ee.Code)
+			assert.Empty(t, fe.gotName, "the child must not run")
+		})
+	}
+}

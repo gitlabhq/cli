@@ -19,6 +19,9 @@ import (
 // ~/.gradle are left untouched.
 type gradleManager struct {
 	proxyURL string
+	// wrapper reads the installation's gradle.properties from the
+	// distribution the project's wrapper pins.
+	wrapper bool
 }
 
 // Gradle returns a fresh gradle package manager.
@@ -26,6 +29,20 @@ func Gradle() PackageManager { return &gradleManager{} }
 
 func (m *gradleManager) Name() string   { return "gradle" }
 func (m *gradleManager) Binary() string { return "gradle" }
+
+// gradlewManager is gradleManager running the gradlew script in the working
+// directory, never one on PATH.
+type gradlewManager struct{ *gradleManager }
+
+// Gradlew returns the package manager for the Gradle Wrapper.
+func Gradlew() PackageManager { return gradlewManager{&gradleManager{wrapper: true}} }
+
+func (gradlewManager) Name() string   { return "gradlew" }
+func (gradlewManager) Binary() string { return "gradlew" }
+
+func (gradlewManager) ResolveBinary(dir string) (string, error) {
+	return resolveWrapperScript(dir, "gradlew", "gradlew.bat")
+}
 
 func (m *gradleManager) Environment(proxyURL string) []string {
 	m.proxyURL = proxyURL

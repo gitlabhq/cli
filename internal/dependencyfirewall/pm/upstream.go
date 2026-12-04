@@ -401,7 +401,7 @@ func (*mavenManager) resolveUpstreamProxy(environ []string, dir string, args []s
 func (*gradleManager) proxyVariables() []string { return nil }
 
 func (*gradleManager) proxyConfigFiles() []string {
-	return []string{"$GRADLE_USER_HOME/gradle.properties", "the Gradle installation's gradle.properties"}
+	return []string{"$GRADLE_USER_HOME/gradle.properties", "the gradle.properties of the Gradle installation or of the distribution the Gradle Wrapper pins"}
 }
 
 func (*gradleManager) proxyHelpNote() string {
@@ -410,6 +410,6 @@ func (*gradleManager) proxyHelpNote() string {
 
 // resolveUpstreamProxy for Gradle: the https.proxyHost system properties from
 // the command line and the user and installation gradle.properties.
-func (*gradleManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
-	return gradleUpstreamProxy(environ, dir, args)
+func (m *gradleManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+	return gradleUpstreamProxyFor(environ, dir, args, m.wrapper)
 }

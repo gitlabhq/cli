@@ -5,11 +5,9 @@ package dfcmd
 import (
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/pm"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -26,19 +24,14 @@ func pipSpec() ProxySpec {
 	}
 }
 
-// runPip mounts the pip command under a root, as in the binary, so the name
-// the user typed reaches cobra's CalledAs.
+// runPip runs cli through the pip command, mounted as in the binary.
 func runPip(t *testing.T, cli string) (*fakeExecutor, error) {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	fe := &fakeExecutor{}
 	run := cmdtest.SetupCmdForTest(
 		t,
-		func(f cmdutils.Factory) *cobra.Command {
-			root := &cobra.Command{Use: "glab", SilenceErrors: true, SilenceUsage: true}
-			root.AddCommand(NewProxyCmd(f, pipSpec()))
-			return root
-		},
+		underRoot(pipSpec()),
 		false,
 		cmdtest.WithExecutor(fe),
 		cmdtest.WithBaseRepo("g", "p", "gitlab.com"),

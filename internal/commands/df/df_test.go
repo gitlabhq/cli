@@ -94,7 +94,7 @@ func TestBareCommandShowsHelpWithoutError(t *testing.T) {
 }
 
 func TestOtherNamesResolveToTheirCommand(t *testing.T) {
-	for name, want := range map[string]string{"pip3": "pip", "python": "pip", "python3": "pip", "bundler": "bundle"} {
+	for name, want := range map[string]string{"pip3": "pip", "python": "pip", "python3": "pip", "bundler": "bundle", "gradlew": "gradle"} {
 		t.Run(name, func(t *testing.T) {
 			ios, _, _, _ := cmdtest.TestIOStreams()
 			cmd := NewCmd(cmdtest.NewTestFactory(ios))

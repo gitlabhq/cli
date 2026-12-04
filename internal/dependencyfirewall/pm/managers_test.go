@@ -139,6 +139,7 @@ func TestManagerExistingBundleVars(t *testing.T) {
 		// through a generated JVM truststore, not an env-named CA file.
 		{Maven(), nil, nil},
 		{Gradle(), nil, nil},
+		{Gradlew(), nil, nil},
 		{Cargo(), []string{"CARGO_HTTP_CAINFO"}, nil},
 		{Golang(), []string{"SSL_CERT_FILE"}, nil},
 	}
@@ -366,7 +367,7 @@ func TestCleanupCAFilesNoOpForEnvProxyManagers(t *testing.T) {
 	t.Parallel()
 	caPath := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(caPath, []byte("x"), 0o600))
-	for _, m := range []PackageManager{NPM(), Pnpm(), Yarn(), Pip(), Pipenv(), Uv(), Poetry(), Twine(), Gem(), Bundle(), Cargo(), Golang()} {
+	for _, m := range []PackageManager{NPM(), Pnpm(), Yarn(), Pip(), Pipenv(), Uv(), Poetry(), Twine(), Gem(), Bundle(), Cargo(), Golang(), Gradlew()} {
 		m.CleanupCAFiles(caPath)
 	}
 	_, err := os.Stat(caPath)

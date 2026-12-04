@@ -12,7 +12,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
-// gradleUpstreamProxy follows how Gradle sets the JVM proxy properties
+// gradleUpstreamProxyFor follows how Gradle sets the JVM proxy properties
 // (verified against Gradle 9.8.2). Each of https.proxyHost, proxyPort,
 // proxyUser, proxyPassword and http.nonProxyHosts, which the JVM also applies
 // to https, comes from the first of: -D on the command line, then
@@ -20,7 +20,10 @@ import (
 // installation. An empty https.proxyHost means a direct connection. The JVM
 // ignores HTTPS_PROXY. It doesn't read the project's gradle.properties, or a
 // user home or installation inside the project.
-func gradleUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+//
+// With wrapper set, the installation is the distribution the project's wrapper
+// pins, not the gradle on PATH.
+func gradleUpstreamProxyFor(environ []string, dir string, args []string, wrapper bool) (upstreamProxy, bool, error) {
 	cliProps := map[string]configSetting{}
 	for k, v := range gradleArgProperties(args) {
 		cliProps[k] = configSetting{source: "-D" + k, value: v}
@@ -28,7 +31,7 @@ func gradleUpstreamProxy(environ []string, dir string, args []string) (upstreamP
 
 	files := newConfigFiles(dir)
 	layers := configLayers{cliProps}
-	for _, file := range gradlePropertiesFiles(environ, dir, args, cliProps) {
+	for _, file := range gradlePropertiesFiles(environ, dir, args, cliProps, wrapper) {
 		layer, err := readGradleProperties(files, file)
 		if err != nil {
 			return upstreamProxy{}, false, err
@@ -64,8 +67,9 @@ func gradleUpstreamProxy(environ []string, dir string, args []string) (upstreamP
 }
 
 // gradlePropertiesFiles lists the gradle.properties files of the Gradle user
-// home and installation, highest precedence first.
-func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps map[string]configSetting) []string {
+// home and installation, highest precedence first. With wrapper set, the
+// installation is the distribution the wrapper in dir pins.
+func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps map[string]configSetting, wrapper bool) []string {
 	userHome := gradleUserHomeArg(args)
 	if userHome == "" {
 		var set bool
@@ -84,6 +88,14 @@ func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps
 		}
 	}
 	files := []string{jvmJoin(userHome, "gradle.properties")}
+	if wrapper {
+		install, err := gradleWrapperInstall(userHome, dir)
+		if err != nil {
+			dbg.Debugf("dependency firewall: not reading the gradle installation's gradle.properties: %v", err)
+			return files
+		}
+		return append(files, filepath.Join(install, "gradle.properties"))
+	}
 	bin, ok := lookPathIn(environ, "gradle")
 	if !ok {
 		dbg.Debugf("dependency firewall: not reading the gradle installation's gradle.properties, as no gradle is on PATH")
