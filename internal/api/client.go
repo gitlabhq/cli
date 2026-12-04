@@ -146,6 +146,10 @@ func NewClient(newAuthSource newAuthSource, options ...ClientOption) (*Client, e
 		gitlab.WithUserAgent(client.userAgent),
 		// A retried POST can duplicate a resource the server already created.
 		gitlab.WithOnlyIdempotentRetries(),
+		// GitLab's endpoint rate limits set Retry-After to the whole window,
+		// so a quick retry gets another 429. Fail at once; the error says how
+		// long to wait. A 429 with Ratelimit-Reset is still retried.
+		gitlab.WithRetryAfterMax(0),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize GitLab client: %w", err)
@@ -277,6 +281,15 @@ func safeRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool,
 	// The same request meets the same refusal.
 	if errors.Is(err, errCrossHostRedirect) {
 		return false, err
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	// WithRequestRetry bypasses gitlab.WithRetryAfterMax, so apply it here.
+	if resp != nil && resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get("Ratelimit-Reset") == "" {
+		if wait, ok := RetryAfter(resp.Header, time.Now()); ok && wait > 0 {
+			return false, nil
+		}
 	}
 	return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 }

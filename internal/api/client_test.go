@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -932,4 +934,86 @@ func TestWithSafeRetries_DoesNotRetryUnknownHost(t *testing.T) {
 	_, _, err = client.Lab().Issues.CreateIssue("group/project", &gitlab.CreateIssueOptions{Title: new("title")}, WithSafeRetries())
 	require.Error(t, err)
 	assert.Equal(t, int32(1), dials.Load())
+}
+
+func rateLimitServer(t *testing.T, header http.Header) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if requests.Add(1) == 1 {
+			maps.Copy(w.Header(), header)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"iid": 1}`)
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+func TestNewClientFromConfig_RateLimit(t *testing.T) {
+	tests := []struct {
+		name         string
+		header       http.Header
+		safeRetries  bool
+		wantRequests int32
+	}{
+		{
+			name:         "Retry-After is not retried",
+			header:       http.Header{"Retry-After": {"60"}},
+			wantRequests: 1,
+		},
+		{
+			name:         "Retry-After is not retried with WithSafeRetries",
+			header:       http.Header{"Retry-After": {"60"}},
+			safeRetries:  true,
+			wantRequests: 1,
+		},
+		{
+			name:         "Ratelimit-Reset is retried",
+			header:       http.Header{"Retry-After": {"60"}, "Ratelimit-Reset": {strconv.FormatInt(time.Now().Unix(), 10)}},
+			wantRequests: 2,
+		},
+		{
+			name:         "Ratelimit-Reset is retried with WithSafeRetries",
+			header:       http.Header{"Retry-After": {"60"}, "Ratelimit-Reset": {strconv.FormatInt(time.Now().Unix(), 10)}},
+			safeRetries:  true,
+			wantRequests: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GITLAB_TOKEN", "test-pat")
+			server, requests := rateLimitServer(t, tt.header)
+
+			hostname := strings.TrimPrefix(server.URL, "http://")
+			cfg := config.NewFromString(fmt.Sprintf("hosts:\n  %q:\n    api_protocol: http\n", hostname))
+			client, err := NewClientFromConfig(hostname, cfg, false, "test-agent")
+			require.NoError(t, err)
+
+			var opts []gitlab.RequestOptionFunc
+			if tt.safeRetries {
+				opts = append(opts, WithSafeRetries())
+			}
+			_, _, err = client.Lab().Issues.CreateIssue("group/project", &gitlab.CreateIssueOptions{Title: new("title")}, opts...)
+			if tt.wantRequests == 1 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantRequests, requests.Load())
+		})
+	}
+}
+
+func TestSafeRetryPolicy_CanceledContextOnRateLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}}
+
+	retry, err := safeRetryPolicy(ctx, resp, nil)
+	assert.False(t, retry)
+	assert.ErrorIs(t, err, context.Canceled)
 }

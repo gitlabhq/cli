@@ -1409,9 +1409,9 @@ const (
 	maxRateLimitWaitPerRun = 20 * time.Minute
 )
 
-// postBatch posts events in one request. The API client gives up on GitLab's
-// rate limit after a few seconds because it ignores Retry-After, so a sync
-// other than a hook, which must finish quickly, waits as GitLab asks.
+// postBatch posts events in one request. The API client returns GitLab's
+// rate limit without waiting, so a sync other than a hook, which must finish
+// quickly, waits as GitLab asks.
 func (p auditEventPoster) postBatch(ctx context.Context, events []auditEventRequest) error {
 	for waits := 0; ; waits++ {
 		err := p.postBatchOnce(ctx, events)
