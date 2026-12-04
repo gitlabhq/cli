@@ -73,6 +73,13 @@ type PackageManager interface {
 	Matcher() proxy.Matcher
 }
 
+// binaryResolver lets a manager choose the executable itself, in place of a
+// PATH lookup of Binary. Run calls it with the working directory, and fails
+// the run without starting the child when it errors.
+type binaryResolver interface {
+	ResolveBinary(dir string) (string, error)
+}
+
 // setupManager lets a manager prepare the run. Run fails the run without
 // starting the child when Setup errors, and calls stop exactly once, after
 // the child and the MITM proxy stop and before it reads verdicts.
@@ -469,8 +476,12 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 		}()
 	}
 
-	binPath, err := opts.Executor.LookPath(manager.Binary())
-	if err != nil {
+	var binPath string
+	if r, ok := manager.(binaryResolver); ok {
+		if binPath, err = r.ResolveBinary(opts.BaseDir); err != nil {
+			return err
+		}
+	} else if binPath, err = opts.Executor.LookPath(manager.Binary()); err != nil {
 		return fmt.Errorf("%s not found on PATH: %w", manager.Binary(), err)
 	}
 

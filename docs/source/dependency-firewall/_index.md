@@ -73,7 +73,7 @@ Package manager commands exit with the following codes:
 | Exit code | Meaning |
 |-----------|---------|
 | The package manager exit code | The package manager ran and exited. |
-| `1` | The package manager was not found on your `PATH` or could not start. |
+| `1` | The package manager was not found on your `PATH`, or the wrapper script was not found in the working directory, or it could not start. |
 | `130` | The run was interrupted or stopped, for example, with Control+C or when a CI/CD job is canceled. |
 
 This feature is in beta and might not be ready for production use.

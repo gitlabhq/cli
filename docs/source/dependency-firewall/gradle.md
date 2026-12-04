@@ -18,11 +18,13 @@ Run the Gradle binary through the GitLab Dependency Firewall. The command checks
 
 The command uses your package manager's registry or index configuration, and does not modify it.
 
-The command runs `gradle` from your `PATH`. The Gradle Wrapper (`./gradlew`) is not supported.
+The command runs `gradle` from your `PATH`. To run the Gradle Wrapper, use `gradlew` instead of `gradle`, for example `glab dependency-firewall gradlew build`. It runs the `gradlew` script (`gradlew.bat` on Windows) in the current directory, and never looks for the script on your `PATH` or in a parent directory, so run it from the directory that holds the script.
+
+The Gradle Wrapper downloads the Gradle distribution it pins on its first run. The firewall routes that download through the proxy but does not check it, because it is not a package file.
 
 Gradle does not download artifacts already cached in `~/.gradle/caches/`, so the firewall does not check them. Clear the cache to check them again.
 
-All arguments are forwarded to `gradle` verbatim, except `-D` options for `http.proxyHost`, `http.proxyPort`, `https.proxyHost`, `https.proxyPort`, and `http.nonProxyHosts`. glab sets these to route Gradle through the firewall, and uses your HTTPS proxy and `http.nonProxyHosts` values as its outbound proxy settings.
+All arguments are forwarded to `gradle` or `gradlew` verbatim, except `-D` options for `http.proxyHost`, `http.proxyPort`, `https.proxyHost`, `https.proxyPort`, and `http.nonProxyHosts`. glab sets these to route Gradle through the firewall, and uses your HTTPS proxy and `http.nonProxyHosts` values as its outbound proxy settings.
 
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
@@ -31,6 +33,12 @@ For more information, see
 
 ```plaintext
 glab dependency-firewall gradle <gradle args> [flags]
+```
+
+## Aliases
+
+```plaintext
+gradlew
 ```
 
 ## Examples
@@ -42,6 +50,9 @@ glab dependency-firewall gradle build
 # List dependencies through the Dependency Firewall
 glab dependency-firewall gradle dependencies
 
+# Build a project with the Gradle Wrapper through the Dependency Firewall
+glab dependency-firewall gradlew build
+
 ```
 
 ## Environment variables
@@ -50,7 +61,7 @@ glab dependency-firewall gradle dependencies
 HTTPS_PROXY: outbound proxy glab uses to reach package registries. Credentials in the URL are sent to the proxy.
 HTTP_PROXY: outbound proxy for plain-HTTP registries. When it's unset, glab uses HTTPS_PROXY.
 NO_PROXY: hosts glab reaches directly instead of through an outbound proxy.
-glab reads the proxy settings for gradle from your user and global config files first ($GRADLE_USER_HOME/gradle.properties, the Gradle installation's gradle.properties), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab also reads them from -D options on the gradle command line.
+glab reads the proxy settings for gradle from your user and global config files first ($GRADLE_USER_HOME/gradle.properties, the gradle.properties of the Gradle installation or of the distribution the Gradle Wrapper pins), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab also reads them from -D options on the gradle command line.
 ```
 
 ## Options inherited from parent commands

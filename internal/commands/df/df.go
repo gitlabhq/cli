@@ -93,7 +93,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			| Exit code | Meaning |
 			|-----------|---------|
 			| The package manager exit code | The package manager ran and exited. |
-			| %[1]s1%[1]s | The package manager was not found on your %[1]sPATH%[1]s or could not start. |
+			| %[1]s1%[1]s | The package manager was not found on your %[1]sPATH%[1]s, or the wrapper script was not found in the working directory, or it could not start. |
 			| %[1]s130%[1]s | The run was interrupted or stopped, for example, with Control+C or when a CI/CD job is canceled. |
 		`, "`") + text.BetaString,
 		Args: cobra.ArbitraryArgs,
