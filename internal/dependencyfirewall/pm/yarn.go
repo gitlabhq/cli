@@ -45,7 +45,7 @@ func (yarnManager) Environment(proxyURL string) []string {
 	//     no-proxy handling is the NO_PROXY/no_proxy env vars, which the engine
 	//     already strips — so the npm_config family is pinned mainly to keep a
 	//     committed ".npmrc" proxy/https-proxy line from winning. The
-	//     npm_config_noproxy pin (non-empty "localhost" sentinel, since an
+	//     npm_config_noproxy pin (non-empty npmNoProxySentinel, since an
 	//     empty value is treated as unset) is harmless over-coverage that
 	//     matches the npm manager rather than a Classic-specific hole.
 	//
@@ -56,7 +56,7 @@ func (yarnManager) Environment(proxyURL string) []string {
 		"YARN_HTTP_PROXY=" + proxyURL,
 		"npm_config_proxy=" + proxyURL,
 		"npm_config_https_proxy=" + proxyURL,
-		"npm_config_noproxy=localhost",
+		"npm_config_noproxy=" + npmNoProxySentinel,
 	}
 }
 
