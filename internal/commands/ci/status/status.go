@@ -1,6 +1,7 @@
 package status
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -157,6 +158,9 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 			getPipeline := func() (*gitlab.Pipeline, error) {
 				if pipelineID != 0 {
 					pipeline, _, err := client.Pipelines.GetPipeline(repoName, pipelineID, gitlab.WithContext(cmd.Context()))
+					if errors.Is(err, gitlab.ErrNotFound) {
+						return nil, fmt.Errorf("pipeline %d not found in %s", pipelineID, repoName)
+					}
 					return pipeline, err
 				}
 				return ciutils.GetPipelineWithFallback(cmd.Context(), client, repoName, branch, opts.io)
@@ -164,10 +168,6 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 
 			runningPipeline, err := getPipeline()
 			if err != nil {
-				if opts.outputFormat != "json" {
-					redCheck := c.Red("✘")
-					opts.io.LogInfof("%s %v\n", redCheck, err)
-				}
 				return err
 			}
 
