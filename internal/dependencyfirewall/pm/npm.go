@@ -25,6 +25,12 @@ func Pnpx() PackageManager { return npmManager{name: "pnpm", binary: "pnpx"} }
 func (m npmManager) Name() string   { return m.name }
 func (m npmManager) Binary() string { return m.binary }
 
+// npmNoProxySentinel overrides any inherited or .npmrc noproxy setting with a
+// host under the RFC 6761 reserved .invalid TLD, so it can never match a real
+// registry. "localhost" was not safe: a local registry such as Verdaccio on
+// http://localhost:4873/ would bypass the inspection proxy.
+const npmNoProxySentinel = "glab-dependency-firewall.invalid"
+
 func (m npmManager) Environment(proxyURL string) []string {
 	// npm resolves each config key independently, with npm_config_* env vars
 	// ranking above every .npmrc file. Pinning only https-proxy leaves the
@@ -34,17 +40,15 @@ func (m npmManager) Environment(proxyURL string) []string {
 	// Pin the whole family from the env tier so every routing key resolves to
 	// the inspection proxy.
 	//
-	// NPM_CONFIG_NOPROXY is deliberately set to "localhost" rather than empty:
-	// npm treats an empty env value as unset and lets a project .npmrc win
-	// (verified against npm 10: an empty value shows "overridden by project"),
-	// which would reopen the bypass. A non-empty value wins over .npmrc, and
-	// "localhost" never matches a real registry host, so the registry is still
-	// proxied while any committed noproxy= line is neutralized.
+	// NPM_CONFIG_NOPROXY is deliberately non-empty: npm treats an empty env
+	// value as unset and lets a project .npmrc win (verified against npm 10: an
+	// empty value shows "overridden by project"), which would reopen the bypass.
+	// The value is npmNoProxySentinel, see its doc.
 	return []string{
 		"HTTPS_PROXY=" + proxyURL,
 		"NPM_CONFIG_PROXY=" + proxyURL,
 		"NPM_CONFIG_HTTPS_PROXY=" + proxyURL,
-		"NPM_CONFIG_NOPROXY=localhost",
+		"NPM_CONFIG_NOPROXY=" + npmNoProxySentinel,
 		"NPM_CONFIG_CA=",
 	}
 }

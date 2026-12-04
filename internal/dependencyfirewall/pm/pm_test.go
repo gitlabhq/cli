@@ -144,7 +144,7 @@ func TestNPMEnvironRoutesThroughProxy(t *testing.T) {
 	// noproxy must be pinned to a non-empty sentinel that never matches a real
 	// registry: npm treats an empty env value as unset and lets a project
 	// .npmrc "noproxy=" line win, which would reopen the proxy bypass.
-	assert.Contains(t, env, "NPM_CONFIG_NOPROXY=localhost")
+	assert.Contains(t, env, "NPM_CONFIG_NOPROXY=glab-dependency-firewall.invalid")
 	assert.NotContains(t, env, "NPM_CONFIG_NOPROXY=", "empty NOPROXY is overridden by .npmrc; must be a non-empty sentinel")
 }
 

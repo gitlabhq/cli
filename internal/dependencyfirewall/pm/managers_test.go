@@ -35,7 +35,7 @@ func TestManagerEnvironAndCATrust(t *testing.T) {
 		assert.Contains(t, env, "YARN_HTTP_PROXY="+proxyURL)
 		assert.Contains(t, env, "npm_config_proxy="+proxyURL)
 		assert.Contains(t, env, "npm_config_https_proxy="+proxyURL)
-		assert.Contains(t, env, "npm_config_noproxy=localhost")
+		assert.Contains(t, env, "npm_config_noproxy=glab-dependency-firewall.invalid")
 		assert.NotContains(t, env, "npm_config_noproxy=", "empty noproxy is overridden by .npmrc; must be a non-empty sentinel")
 		assert.Equal(t, []string{
 			"NODE_EXTRA_CA_CERTS=" + caPath,
