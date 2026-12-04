@@ -307,9 +307,10 @@ func Test_telemetryRequestOptions_boundsTheRequest(t *testing.T) {
 }
 
 func Test_sendTelemetryData_skipsMachineInvokedCommands(t *testing.T) {
-	// These run from shell startup files and from git. A blocking network call
-	// there is exactly what ShouldSkipUpdate already avoids.
-	for _, path := range []string{"completion", "auth git-credential", "auth credential-helper"} {
+	// These run from shell startup files, from git, and from the go command. A
+	// blocking network call there is exactly what ShouldSkipUpdate already
+	// avoids.
+	for _, path := range []string{"completion", "auth git-credential", "auth credential-helper", "artifact-registry go-auth"} {
 		t.Run(path, func(t *testing.T) {
 			f, sent := telemetryServer(t)
 
