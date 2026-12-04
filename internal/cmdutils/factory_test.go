@@ -222,6 +222,20 @@ func TestFactory_CIHostOverridesRemote(t *testing.T) {
 	require.ErrorContains(t, err, "CI_SERVER_FQDN is currently set to gitlab.example.com")
 }
 
+func TestFactory_BaseRepoOutsideGitRepoSuggestsRepoFlag(t *testing.T) {
+	isolateHost(t)
+	t.Chdir(t.TempDir())
+	f := NewFactory(nil, false, config.NewBlankConfig(), api.BuildInfo{})
+
+	_, err := f.BaseRepo()
+	require.ErrorIs(t, err, git.ErrNotAGitRepository)
+	require.ErrorContains(t, err, notAGitRepositoryHint)
+
+	_, err = f.Remotes()
+	require.ErrorIs(t, err, git.ErrNotAGitRepository)
+	assert.NotContains(t, err.Error(), notAGitRepositoryHint, "commands that need a local repository must not suggest -R")
+}
+
 // isolateHost keeps the developer's environment and the glab checkout's own
 // remotes out of host resolution.
 func isolateHost(t *testing.T) {

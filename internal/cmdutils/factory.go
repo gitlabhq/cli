@@ -2,6 +2,7 @@ package cmdutils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -200,6 +201,9 @@ func (f *DefaultFactory) GitLabClient() (*gitlab.Client, error) {
 	return c.Lab(), nil
 }
 
+// No final period: fang adds one when stderr is a terminal.
+const notAGitRepositoryHint = "Run this command inside a Git repository, or use -R <group/project> to select a project"
+
 func (f *DefaultFactory) BaseRepo() (glrepo.Interface, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -210,6 +214,10 @@ func (f *DefaultFactory) BaseRepo() (glrepo.Interface, error) {
 	}
 
 	baseRepo, err := f.resolveBaseRepoFromRemotes(context.Background())
+	// -R caches the base repo in RepoOverride, so this point is only reached without it.
+	if errors.Is(err, git.ErrNotAGitRepository) {
+		return nil, fmt.Errorf("%w\n\n%s", err, notAGitRepositoryHint)
+	}
 	if err != nil {
 		return nil, err
 	}
