@@ -315,6 +315,17 @@ func TestCiStatus_ExplicitPipeline_LookupError(t *testing.T) {
 	require.ErrorIs(t, err, wantErr)
 }
 
+func TestCiStatus_ExplicitPipeline_NotFound(t *testing.T) {
+	t.Parallel()
+	client := gitlabtesting.NewTestClient(t)
+	client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).Return(nil, nil, gitlab.ErrNotFound)
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false, cmdtest.WithGitLabClient(client.Client))
+	out, err := exec("--pipeline-id 42")
+	require.EqualError(t, err, "pipeline 42 not found in OWNER/REPO")
+	assert.Empty(t, out.String())
+	assert.Empty(t, out.Stderr())
+}
+
 func TestCiStatus_ExplicitPipeline_RefreshError(t *testing.T) {
 	// uilive uses process-wide state, so live tests must run serially.
 	client := gitlabtesting.NewTestClient(t)
