@@ -127,3 +127,11 @@ func TestStandardGitRunner_LatestCommitPreservesSubjectSpaces(t *testing.T) {
 	assert.Equal(t, "fix multiple words", commit.Title)
 	assert.NotEmpty(t, commit.Sha)
 }
+
+func TestCmdError_UnwrapMatchesErrNotFound(t *testing.T) {
+	err := run.PrepareCmd(exec.Command("glab-missing-binary-for-test")).Run()
+
+	var cmdErr *run.CmdError
+	require.ErrorAs(t, err, &cmdErr)
+	assert.ErrorIs(t, err, exec.ErrNotFound)
+}
