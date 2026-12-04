@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"charm.land/fang/v2"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 )
@@ -313,6 +316,61 @@ func TestNewGitLabErrorHandler_KeepsErrorTextAsWritten(t *testing.T) {
 			)
 			require.EqualError(t, err, tc.errMsg)
 			assert.Contains(t, fangOut.String(), tc.wantText)
+		})
+	}
+}
+
+func rateLimitError(t *testing.T, status int, header http.Header) error {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, "https://gitlab.com/api/v4/search", http.NoBody)
+	require.NoError(t, err)
+	return &gitlab.ErrorResponse{
+		Response:   &http.Response{StatusCode: status, Header: header, Request: req},
+		StatusCode: status,
+		Message:    "429 Too Many Requests",
+	}
+}
+
+func TestNewGitLabErrorHandler_RateLimitHint(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantHint bool
+	}{
+		{
+			name:     "429 with Retry-After",
+			err:      rateLimitError(t, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}, "Ratelimit-Name": {"search_rate_limit"}}),
+			wantHint: true,
+		},
+		{
+			name:     "wrapped 429",
+			err:      fmt.Errorf("searching: %w", rateLimitError(t, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}, "Ratelimit-Name": {"search_rate_limit"}})),
+			wantHint: true,
+		},
+		{
+			name: "429 without a wait",
+			err:  rateLimitError(t, http.StatusTooManyRequests, http.Header{}),
+		},
+		{
+			name: "other status",
+			err:  rateLimitError(t, http.StatusServiceUnavailable, http.Header{"Retry-After": {"60"}}),
+		},
+	}
+
+	const hint = "(rate limited by search_rate_limit, retry after 1m0s)"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ios, stdout, fangOut := errorHandlerHarness(t)
+			ios.SetOutputFormat("json")
+
+			NewGitLabErrorHandler(ios)(fangOut, fang.Styles{}, tt.err)
+
+			if tt.wantHint {
+				assert.Contains(t, fangOut.String(), hint)
+				assert.Contains(t, jsonErrorOf(t, stdout), hint)
+			} else {
+				assert.NotContains(t, fangOut.String(), "retry after")
+			}
 		})
 	}
 }

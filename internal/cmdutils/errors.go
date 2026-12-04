@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"charm.land/fang/v2"
 
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
+	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 )
 
@@ -47,6 +51,13 @@ func NewGitLabErrorHandler(streams *iostreams.IOStreams) fang.ErrorHandler {
 		case errors.Is(err, SilentError):
 			// Ignore SilentError - it should not produce any output
 			return
+		}
+
+		var errResp *gitlab.ErrorResponse
+		if errors.As(err, &errResp) {
+			if hint := api.RateLimitHint(errResp.Response, time.Now()); hint != "" {
+				err = fmt.Errorf("%w (%s)", err, hint)
+			}
 		}
 
 		if streams.IsJSONOutput() {
