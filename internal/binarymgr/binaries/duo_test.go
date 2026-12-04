@@ -40,7 +40,7 @@ func TestDuoNormalizeArch(t *testing.T) {
 		want        string
 		expectError bool
 	}{
-		{name: "amd64 darwin", goos: "darwin", goarch: "amd64", linuxX64: baseline, want: "x64"},
+		{name: "amd64 darwin", goos: "darwin", goarch: "amd64", linuxX64: baseline, want: "x64-baseline"},
 		{name: "amd64 linux baseline (no AVX2)", goos: "linux", goarch: "amd64", linuxX64: baseline, want: "x64"},
 		{name: "amd64 linux modern (AVX2)", goos: "linux", goarch: "amd64", linuxX64: modern, want: "x64-modern"},
 		{name: "amd64 windows", goos: "windows", goarch: "amd64", linuxX64: baseline, want: "x64-baseline"},
@@ -78,6 +78,7 @@ func TestDuoAssetName(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "duo-darwin-arm64", duoAssetName("darwin", "arm64"))
+	assert.Equal(t, "duo-darwin-x64-baseline", duoAssetName("darwin", "x64-baseline"))
 	assert.Equal(t, "duo-linux-x64", duoAssetName("linux", "x64"))
 	assert.Equal(t, "duo-linux-x64-modern", duoAssetName("linux", "x64-modern"))
 	assert.Equal(t, "duo-windows-x64-baseline.exe", duoAssetName("windows", "x64-baseline"))
