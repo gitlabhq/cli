@@ -46,11 +46,13 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 	}
 
 	pipelineStatusCmd := &cobra.Command{
-		Use:     "status [flags]",
+		Use:     "status [<pipeline-url>] [flags]",
 		Short:   `View CI/CD pipeline status.`,
 		Aliases: []string{"stats"},
 		Long: heredoc.Docf(`
 			Defaults to the current branch.
+
+			Use %[1]s--pipeline-id%[1]s to select a specific pipeline, or pass its URL to select its project and GitLab instance as well. An explicitly selected pipeline stays selected even if a newer pipeline starts on the same branch.
 
 			Use %[1]s--live%[1]s for real-time updates. Use %[1]s--compact%[1]s for a condensed view.
 
@@ -64,6 +66,12 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 
 			# Wait to return until the pipeline is finished, and provide output without a prompt.
 			glab ci status --wait
+
+			# Wait for a specific pipeline in another project
+			glab ci status --wait --pipeline-id 12345 -R mygroup/myproject
+
+			# Wait for a pipeline using its URL
+			glab ci status --wait https://gitlab.example.com/mygroup/myproject/-/pipelines/12345
 
 			# A more compact view
 			glab ci status --compact
@@ -79,7 +87,7 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 
 			# Get the pipeline for the current branch
 			glab ci status`),
-		Args:              cobra.NoArgs,
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Safe: "true",
@@ -88,9 +96,37 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 			var err error
 			c := opts.io.Color()
 
-			client, err := opts.gitlabClient()
-			if err != nil {
-				return err
+			pipelineID, _ := cmd.Flags().GetInt64("pipeline-id")
+			if cmd.Flags().Changed("pipeline-id") && pipelineID <= 0 {
+				return fmt.Errorf("--pipeline-id must be a positive integer")
+			}
+
+			var repo glrepo.Interface
+			var client *gitlab.Client
+			if len(args) > 0 {
+				if cmd.Flags().Changed("branch") || cmd.Flags().Changed("pipeline-id") {
+					return fmt.Errorf("a pipeline URL cannot be used with --branch or --pipeline-id")
+				}
+				urlPipelineID, urlRepo := cmdutils.ParsePipelineFromURL(args[0], f.DefaultHostname(), f.Config())
+				if urlPipelineID == 0 {
+					return fmt.Errorf("invalid pipeline URL: %s", args[0])
+				}
+				repo = urlRepo
+				pipelineID = int64(urlPipelineID)
+				apiClient, err := f.ApiClient(repo.RepoHost())
+				if err != nil {
+					return fmt.Errorf("failed to connect to GitLab instance %s from URL (%s): %w", repo.RepoHost(), args[0], err)
+				}
+				client = apiClient.Lab()
+			} else {
+				client, err = opts.gitlabClient()
+				if err != nil {
+					return err
+				}
+				repo, err = opts.baseRepo()
+				if err != nil {
+					return err
+				}
 			}
 
 			branch, _ := cmd.Flags().GetString("branch")
@@ -111,21 +147,22 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 				opts.io.SetPrompt("true")
 			}
 
-			repo, err := opts.baseRepo()
-			if err != nil {
-				return err
-			}
 			repoName := repo.FullName()
 			dbg.Debug("Repository:", repoName)
 
-			// Get the correct branch name using the utility function
-			branch = ciutils.GetBranch(branch, func() (string, error) {
-				return opts.branch()
-			}, repo, client)
-			dbg.Debug("Using branch:", branch)
+			if pipelineID == 0 {
+				branch = ciutils.GetBranch(branch, opts.branch, repo, client)
+				dbg.Debug("Using branch:", branch)
+			}
+			getPipeline := func() (*gitlab.Pipeline, error) {
+				if pipelineID != 0 {
+					pipeline, _, err := client.Pipelines.GetPipeline(repoName, pipelineID, gitlab.WithContext(cmd.Context()))
+					return pipeline, err
+				}
+				return ciutils.GetPipelineWithFallback(cmd.Context(), client, repoName, branch, opts.io)
+			}
 
-			// Use fallback logic for robust pipeline lookup
-			runningPipeline, err := ciutils.GetPipelineWithFallback(cmd.Context(), client, repoName, branch, opts.io)
+			runningPipeline, err := getPipeline()
 			if err != nil {
 				if opts.outputFormat != "json" {
 					redCheck := c.Red("✘")
@@ -225,7 +262,7 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 				// When the current pipeline is canceled (e.g. auto-canceled because a
 				// rebase triggered a new pipeline), check whether a newer pipeline now
 				// exists for the branch and continue monitoring it instead of exiting.
-				if !inProgress && runningPipeline.Status == string(gitlab.Canceled) && live {
+				if pipelineID == 0 && !inProgress && runningPipeline.Status == string(gitlab.Canceled) && live {
 					if latest, lookupErr := ciutils.GetPipelineWithFallback(ctx, client, repoName, branch, opts.io); lookupErr == nil && latest != nil && latest.ID != runningPipeline.ID {
 						runningPipeline = latest
 						inProgress = isLivePollableStatus(latest.Status)
@@ -280,7 +317,7 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 					switch answer {
 					case "View logs":
 						if err := ciutils.TraceJob(ctx, &ciutils.JobInputs{
-							Branch: branch,
+							PipelineId: int(runningPipeline.ID),
 						}, &ciutils.JobOptions{
 							Repo:       repo,
 							Client:     client,
@@ -291,23 +328,23 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 						}
 						return applyManualPolicy()
 					case "Retry":
-						_, _, err := client.Pipelines.RetryPipelineBuild(repoName, runningPipeline.ID)
+						_, _, err := client.Pipelines.RetryPipelineBuild(repoName, runningPipeline.ID, gitlab.WithContext(ctx))
 						if err != nil {
 							if ctx.Err() != nil {
 								break loop
 							}
 							return err
 						}
-						updatedPipeline, err := ciutils.GetPipelineWithFallback(ctx, client, repoName, branch, opts.io)
-						if err != nil {
+						updatedPipeline, err := getPipeline()
+						if err != nil && pipelineID == 0 {
 							// Fallback: refresh by pipeline ID if MR lookup fails
 							updatedPipeline, _, err = client.Pipelines.GetPipeline(repoName, runningPipeline.ID, gitlab.WithContext(ctx))
-							if err != nil {
-								if ctx.Err() != nil {
-									break loop
-								}
-								return err
+						}
+						if err != nil {
+							if ctx.Err() != nil {
+								break loop
 							}
+							return err
 						}
 						runningPipeline = updatedPipeline
 					default:
@@ -335,6 +372,8 @@ func NewCmdStatus(f cmdutils.Factory) *cobra.Command {
 	pipelineStatusCmd.Flags().BoolP("compact", "c", false, "Show status in compact format.")
 	pipelineStatusCmd.Flags().BoolP("wait", "w", false, "Wait to return until the pipeline is finished, and provide output without a prompt.")
 	pipelineStatusCmd.Flags().StringP("branch", "b", "", "Check pipeline status for a branch. Defaults to the current branch.")
+	pipelineStatusCmd.Flags().Int64P("pipeline-id", "p", 0, "Check status for a specific pipeline <id>.")
+	pipelineStatusCmd.MarkFlagsMutuallyExclusive("branch", "pipeline-id")
 	pipelineStatusCmd.Flags().Var(
 		cmdutils.NewEnumValue([]manualPolicy{manualBlocking, manualAll}, "", &opts.failOnManual),
 		"fail-on-manual",

@@ -18,8 +18,10 @@ Streams the job log to the terminal. The output updates in real time
 while the job runs. Without a job argument, you can select one
 interactively.
 
+Pass a job URL to select its project and GitLab instance. A job URL cannot be used with `--branch` or `--pipeline-id`. Branch and pipeline filters apply only when selecting jobs interactively or by name.
+
 ```plaintext
-glab ci trace [<job-id>|<job-name>] [flags]
+glab ci trace [<job-id>|<job-name>|<job-url>] [flags]
 ```
 
 ## Examples
@@ -33,6 +35,9 @@ glab ci trace 224356863
 
 # Trace job with the name 'lint'
 glab ci trace lint
+
+# Trace a job using its URL
+glab ci trace https://gitlab.example.com/mygroup/myproject/-/jobs/224356863
 ```
 
 ## Options

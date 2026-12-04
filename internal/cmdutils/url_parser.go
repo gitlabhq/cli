@@ -4,6 +4,8 @@
 // Supported URL formats:
 // - Merge Requests: https://gitlab.com/group/project/-/merge_requests/123
 // - Issues: https://gitlab.com/group/project/-/issues/456
+// - Pipelines: https://gitlab.com/group/project/-/pipelines/789
+// - Jobs: https://gitlab.com/group/project/-/jobs/1011
 // - Self-managed instances: https://invent.kde.org/kde/project/-/merge_requests/42
 // - Deep subgroups: https://gitlab.com/group/sub1/sub2/project/-/merge_requests/123
 // - URL fragments and query parameters are automatically stripped
@@ -27,6 +29,12 @@ const (
 
 	// GitLabResourceIssue represents an issue resource
 	GitLabResourceIssue GitLabResourceType = "issue"
+
+	// GitLabResourcePipeline represents a pipeline resource
+	GitLabResourcePipeline GitLabResourceType = "pipeline"
+
+	// GitLabResourceJob represents a CI/CD job resource
+	GitLabResourceJob GitLabResourceType = "job"
 )
 
 // GitLabResourceMetadata contains the parsed metadata from a GitLab URL
@@ -78,6 +86,17 @@ var issueURLPathRE = regexp.MustCompile(`^(/(?:[^-/][^/]*/){2,})+(?:-/)?(?:issue
 //	groups/GROUP/SUBGROUP/-/work_items/id
 var groupWorkItemURLPathRE = regexp.MustCompile(`^/groups/(.+?)/(?:-/)?(?:work_items|epics)/(\d+)(?:/.*)?$`)
 
+// ciURLPathRE is a regex which matches the following patterns:
+//
+//	OWNER/REPO/-/pipelines/id
+//	OWNER/REPO/-/jobs/id
+//	OWNER/REPO/pipelines/id (legacy, without -/)
+//	OWNER/REPO/jobs/id (legacy, without -/)
+//	including nested subgroups:
+//	GROUP/SUBGROUP/../../REPO/-/pipelines/id
+//	GROUP/SUBGROUP/../../REPO/-/jobs/id
+var ciURLPathRE = regexp.MustCompile(`^(/(?:[^/-][^/]*/){2,})(?:-/)?(pipelines|jobs)/(\d+)(?:/.*)?$`)
+
 // ParseGitLabURL returns nil when urlStr is not a merge request or issue URL.
 // URLs without a scheme are accepted.
 func ParseGitLabURL(urlStr, defaultHostname string, cfg config.Config) *GitLabResourceMetadata {
@@ -103,6 +122,38 @@ func ParseMergeRequestFromURL(urlStr, defaultHostname string, cfg config.Config)
 		return metadata.ID, metadata.Repo
 	}
 	return 0, nil
+}
+
+// ParsePipelineFromURL returns 0 and nil if urlStr is not a pipeline URL.
+func ParsePipelineFromURL(urlStr, defaultHostname string, cfg config.Config) (int, glrepo.Interface) {
+	return parseCIURL(urlStr, "pipelines", GitLabResourcePipeline, defaultHostname, cfg)
+}
+
+// ParseJobFromURL returns 0 and nil if urlStr is not a job URL.
+func ParseJobFromURL(urlStr, defaultHostname string, cfg config.Config) (int, glrepo.Interface) {
+	return parseCIURL(urlStr, "jobs", GitLabResourceJob, defaultHostname, cfg)
+}
+
+// parseCIURL matches pipelines and jobs with one pattern so that a jobs/<n>
+// namespace segment in a pipeline URL can't be taken for a job, or vice versa.
+func parseCIURL(urlStr, segment string, resourceType GitLabResourceType, defaultHostname string, cfg config.Config) (int, glrepo.Interface) {
+	u := parseResourceURL(urlStr)
+	if u == nil {
+		return 0, nil
+	}
+
+	m := ciURLPathRE.FindStringSubmatch(u.Path)
+	if m == nil {
+		return 0, nil
+	}
+	if m[2] != segment {
+		return 0, nil
+	}
+	metadata := resourceFromMatch(*u, []string{m[0], m[1], m[3]}, resourceType, defaultHostname, cfg)
+	if metadata == nil || metadata.ID == 0 {
+		return 0, nil
+	}
+	return metadata.ID, metadata.Repo
 }
 
 // ParseIssueFromURL returns 0 and nil if urlStr is not an issue, incident, or work item URL.
@@ -156,8 +207,7 @@ func parseResourceURL(urlStr string) *url.URL {
 	return u
 }
 
-// resourceFromMatch expects m to be a submatch of mergeRequestURLPathRE or
-// issueURLPathRE, where m[1] is the project path and m[2] is the resource ID.
+// resourceFromMatch expects m[1] to be the project path and m[2] the resource ID.
 func resourceFromMatch(u url.URL, m []string, resourceType GitLabResourceType, defaultHostname string, cfg config.Config) *GitLabResourceMetadata {
 	resourceID, err := strconv.Atoi(m[2])
 	if err != nil {
