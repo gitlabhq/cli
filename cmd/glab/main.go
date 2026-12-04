@@ -236,8 +236,8 @@ func ranFromAgentHook(rootCmd *cobra.Command, args []string) bool {
 }
 
 // machineInvoked reports whether the command in args is one that telemetry
-// skips because shells, Git, or glab itself run it, so the update check and
-// the minder setup offer must not follow it either.
+// skips because shells, Git, the go command, or glab itself run it, so the
+// update check and the minder setup offer must not follow it either.
 func machineInvoked(rootCmd *cobra.Command, args []string) bool {
 	cmd, _, err := rootCmd.Find(args)
 	if err != nil {

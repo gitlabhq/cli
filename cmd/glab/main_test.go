@@ -19,6 +19,7 @@ import (
 	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 
+	"gitlab.com/gitlab-org/cli/internal/commands"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -563,8 +564,10 @@ func Test_machineInvoked(t *testing.T) {
 		auth := &cobra.Command{Use: "auth"}
 		mr := &cobra.Command{Use: "mr"}
 		minder := &cobra.Command{Use: "minder"}
-		root.AddCommand(auth, mr, minder, &cobra.Command{Use: "completion"})
+		ar := &cobra.Command{Use: "artifact-registry", Aliases: []string{"ar"}}
+		root.AddCommand(auth, mr, minder, ar, &cobra.Command{Use: "completion"})
 		auth.AddCommand(&cobra.Command{Use: "git-credential"}, &cobra.Command{Use: "credential-helper"}, &cobra.Command{Use: "login"})
+		ar.AddCommand(&cobra.Command{Use: "go-auth"}, &cobra.Command{Use: "get-token"})
 		mr.AddCommand(&cobra.Command{Use: "list"})
 		minder.AddCommand(&cobra.Command{Use: "setup-prompt-check"}, &cobra.Command{Use: "setup"})
 		return root
@@ -577,6 +580,9 @@ func Test_machineInvoked(t *testing.T) {
 		{args: []string{"auth", "credential-helper"}, want: true},
 		{args: []string{"completion", "-s", "zsh"}, want: true},
 		{args: []string{"minder", "setup-prompt-check", "/work"}, want: true},
+		{args: []string{"artifact-registry", "go-auth", "--registry", "https://ar.example.com"}, want: true},
+		{args: []string{"ar", "go-auth", "--registry", "https://ar.example.com"}, want: true},
+		{args: []string{"ar", "get-token"}},
 		{args: []string{"minder", "setup"}},
 		{args: []string{"auth", "login"}},
 		{args: []string{"mr", "list"}},
@@ -585,6 +591,32 @@ func Test_machineInvoked(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			assert.Equal(t, tt.want, machineInvoked(newRoot(), tt.args))
+		})
+	}
+}
+
+// Test_machineInvoked_goAuth mounts the real command tree, so renaming the
+// group fails here until telemetrySkippedCommands follows the new path.
+func Test_machineInvoked_goAuth(t *testing.T) {
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	root := commands.NewCmdRoot(cmdtest.NewTestFactory(ios))
+
+	var paths []string
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if cmd.Name() == "go-auth" {
+			paths = append(paths, cmd.CommandPath())
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(root)
+	require.NotEmpty(t, paths)
+
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assert.True(t, machineInvoked(root, strings.Fields(path)[1:]))
 		})
 	}
 }
