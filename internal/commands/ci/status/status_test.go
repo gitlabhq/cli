@@ -3,10 +3,13 @@
 package status
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"git.sr.ht/~timofurrer/ugh"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -14,6 +17,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/ci/ciutils"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -176,6 +180,227 @@ func Test_getPipelineWithFallback(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantPipeline.ID, pipeline.ID)
 			assert.Equal(t, tt.wantPipeline.Status, pipeline.Status)
+		})
+	}
+}
+
+func TestCiStatus_PipelineID_JSON(t *testing.T) {
+	t.Parallel()
+
+	for _, flag := range []string{"--pipeline-id", "-p"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			tc := gitlabtesting.NewTestClient(t)
+			tc.MockPipelines.EXPECT().GetPipeline("other/project", int64(42), gomock.Any()).
+				Return(&gitlab.Pipeline{ID: 42, Status: "success"}, nil, nil)
+			tc.MockJobs.EXPECT().ListPipelineJobs("other/project", int64(42), gomock.Any(), gomock.Any()).
+				Return([]*gitlab.Job{{ID: 100, Name: "test"}}, &gitlab.Response{}, nil)
+			exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+				cmd := NewCmdStatus(f)
+				cmdutils.EnableRepoOverride(cmd, f)
+				return cmd
+			}, false, cmdtest.WithGitLabClient(tc.Client), cmdtest.WithBranchError(errors.New("detached HEAD")))
+
+			out, err := exec(flag + " 42 --output json -R other/project")
+			require.NoError(t, err)
+			var result struct {
+				Pipeline gitlab.Pipeline `json:"pipeline"`
+				Jobs     []gitlab.Job    `json:"jobs"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out.String()), &result))
+			assert.Equal(t, int64(42), result.Pipeline.ID)
+			require.Len(t, result.Jobs, 1)
+			assert.Equal(t, int64(100), result.Jobs[0].ID)
+			assert.Empty(t, out.Stderr())
+		})
+	}
+}
+
+func TestCiStatus_PipelineURL_JSON(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []struct {
+		host string
+		args string
+	}{
+		{host: "gitlab.com"},
+		{host: "gitlab.example.com:8443"},
+		{host: "gitlab.example.com", args: " -R other/project"},
+	} {
+		t.Run(target.host, func(t *testing.T) {
+			t.Parallel()
+			tc := gitlabtesting.NewTestClient(t)
+			tc.MockPipelines.EXPECT().GetPipeline("group/subgroup/project", int64(42), gomock.Any()).
+				Return(&gitlab.Pipeline{ID: 42, Status: "success"}, nil, nil)
+			tc.MockJobs.EXPECT().ListPipelineJobs("group/subgroup/project", int64(42), gomock.Any(), gomock.Any()).
+				Return([]*gitlab.Job{}, &gitlab.Response{}, nil)
+			exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+				cmd := NewCmdStatus(f)
+				cmdutils.EnableRepoOverride(cmd, f)
+				return cmd
+			}, false,
+				cmdtest.WithBaseRepoError(errors.New("not a git repository")),
+				cmdtest.WithGitLabClientError(errors.New("wrong host")),
+				cmdtest.WithBranchError(errors.New("detached HEAD")),
+				cmdtest.WithApiClientFunc(func(gotHost string) (*api.Client, error) {
+					require.Equal(t, target.host, gotHost)
+					return cmdtest.NewTestApiClient(t, nil, "", target.host, api.WithGitLabClient(tc.Client)), nil
+				}),
+			)
+			out, err := exec("https://" + target.host + "/group/subgroup/project/-/pipelines/42?tab=jobs#details --output json" + target.args)
+			require.NoError(t, err)
+			var result struct {
+				Pipeline gitlab.Pipeline `json:"pipeline"`
+				Jobs     []gitlab.Job    `json:"jobs"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out.String()), &result))
+			assert.Equal(t, int64(42), result.Pipeline.ID)
+			assert.Empty(t, result.Jobs)
+			assert.Empty(t, out.Stderr())
+		})
+	}
+}
+
+func TestCiStatus_ExplicitPipeline_Wait(t *testing.T) {
+	// uilive uses process-wide state, so live tests must run serially.
+	for _, tc := range []struct {
+		name    string
+		args    string
+		status  string
+		wantErr error
+	}{
+		{name: "success", status: "success"},
+		{name: "failure", status: "failed", wantErr: cmdutils.SilentError},
+		{name: "cancellation", status: "canceled"},
+		{name: "URL", args: "https://gitlab.com/OWNER/REPO/-/pipelines/42", status: "success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := gitlabtesting.NewTestClient(t)
+			gomock.InOrder(
+				client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).
+					Return(&gitlab.Pipeline{ID: 42, Status: "running"}, nil, nil),
+				client.MockJobs.EXPECT().ListPipelineJobs("OWNER/REPO", int64(42), gomock.Any(), gomock.Any()).
+					Return([]*gitlab.Job{}, &gitlab.Response{}, nil),
+				client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).
+					Return(&gitlab.Pipeline{ID: 42, Status: tc.status}, nil, nil),
+				client.MockJobs.EXPECT().ListPipelineJobs("OWNER/REPO", int64(42), gomock.Any(), gomock.Any()).
+					Return([]*gitlab.Job{}, &gitlab.Response{}, nil),
+			)
+			exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, true,
+				cmdtest.WithGitLabClient(client.Client),
+				cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "gitlab.com", api.WithGitLabClient(client.Client))),
+				cmdtest.WithBranchError(errors.New("branch lookup must not run")),
+			)
+			args := tc.args
+			if args == "" {
+				args = "--pipeline-id 42"
+			}
+			_, err := exec(args + " --wait")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCiStatus_ExplicitPipeline_LookupError(t *testing.T) {
+	t.Parallel()
+	client := gitlabtesting.NewTestClient(t)
+	wantErr := errors.New("pipeline not found")
+	client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).Return(nil, nil, wantErr)
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false, cmdtest.WithGitLabClient(client.Client))
+	_, err := exec("--pipeline-id 42 --output json")
+	require.ErrorIs(t, err, wantErr)
+}
+
+func TestCiStatus_ExplicitPipeline_RefreshError(t *testing.T) {
+	// uilive uses process-wide state, so live tests must run serially.
+	client := gitlabtesting.NewTestClient(t)
+	wantErr := errors.New("pipeline no longer accessible")
+	gomock.InOrder(
+		client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).
+			Return(&gitlab.Pipeline{ID: 42, Status: "running"}, nil, nil),
+		client.MockJobs.EXPECT().ListPipelineJobs("OWNER/REPO", int64(42), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Job{}, &gitlab.Response{}, nil),
+		client.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).Return(nil, nil, wantErr),
+	)
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false, cmdtest.WithGitLabClient(client.Client))
+	_, err := exec("--pipeline-id 42 --wait")
+	require.ErrorIs(t, err, wantErr)
+}
+
+func TestCiStatus_PipelineURL_ClientError(t *testing.T) {
+	t.Parallel()
+	wantErr := errors.New("cannot connect to URL host")
+	exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false,
+		cmdtest.WithApiClientFunc(func(string) (*api.Client, error) { return nil, wantErr }),
+	)
+	_, err := exec("https://gitlab.example.com/group/project/-/pipelines/42")
+	require.ErrorIs(t, err, wantErr)
+	require.EqualError(t, err, "failed to connect to GitLab instance gitlab.example.com from URL (https://gitlab.example.com/group/project/-/pipelines/42): cannot connect to URL host")
+}
+
+func TestCiStatus_InvalidTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args    string
+		wantErr string
+	}{
+		{args: "--pipeline-id 0", wantErr: "must be a positive integer"},
+		{args: "--pipeline-id -1", wantErr: "must be a positive integer"},
+		{args: "-p 0", wantErr: "must be a positive integer"},
+		{args: "-p -1", wantErr: "must be a positive integer"},
+		{args: "--pipeline-id 42 --branch main", wantErr: "none of the others can be"},
+		{args: "https://gitlab.com/group/project/-/pipelines/42 --pipeline-id 42", wantErr: "cannot be used with"},
+		{args: "https://gitlab.com/group/project/-/pipelines/42 --branch main", wantErr: "cannot be used with"},
+		{args: "https://gitlab.com/group/project/-/jobs/42", wantErr: "invalid pipeline URL"},
+		{args: "not-a-url", wantErr: "invalid pipeline URL"},
+		{args: "https://gitlab.com/group/project/-/pipelines/42 https://gitlab.com/group/project/-/pipelines/43", wantErr: "accepts at most 1 arg"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			t.Parallel()
+			exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, false)
+			_, err := exec(tc.args)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestCiStatus_ExplicitPipeline_Actions(t *testing.T) {
+	// uilive uses process-wide state, so live tests must run serially.
+	for _, action := range []string{"View logs", "Retry"} {
+		t.Run(action, func(t *testing.T) {
+			tc := gitlabtesting.NewTestClient(t)
+			pipeline := &gitlab.Pipeline{ID: 42, Status: "success"}
+			jobs := []*gitlab.Job{{ID: 100, Name: "test", Status: "success"}}
+			wantErr := errors.New("stop after selected action")
+			calls := []any{
+				tc.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).Return(pipeline, nil, nil),
+				tc.MockJobs.EXPECT().ListPipelineJobs("OWNER/REPO", int64(42), gomock.Any(), gomock.Any()).Return(jobs, &gitlab.Response{}, nil),
+			}
+			console := ugh.New(t)
+			if action == "View logs" {
+				console.Expect(ugh.Select("Choose an action:")).Do(ugh.SelectIndex(0))
+				calls = append(calls,
+					tc.MockJobs.EXPECT().ListPipelineJobs("OWNER/REPO", int64(42), gomock.Any(), gomock.Any()).Return(nil, nil, wantErr),
+				)
+			} else {
+				console.Expect(ugh.Select("Choose an action:")).Do(ugh.SelectIndex(1))
+				calls = append(calls,
+					tc.MockPipelines.EXPECT().RetryPipelineBuild("OWNER/REPO", int64(42), gomock.Any()).Return(pipeline, nil, nil),
+					tc.MockPipelines.EXPECT().GetPipeline("OWNER/REPO", int64(42), gomock.Any()).Return(nil, nil, wantErr),
+				)
+			}
+			gomock.InOrder(calls...)
+			exec := cmdtest.SetupCmdForTest(t, NewCmdStatus, true,
+				cmdtest.WithGitLabClient(tc.Client),
+				cmdtest.WithBranchError(errors.New("branch lookup must not run")),
+				cmdtest.WithConsole(t, console),
+			)
+			_, err := exec("--pipeline-id 42")
+			require.ErrorIs(t, err, wantErr)
 		})
 	}
 }

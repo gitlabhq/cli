@@ -4,6 +4,7 @@ package trace
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -198,4 +200,78 @@ func TestCiTrace(t *testing.T) {
 			assert.Empty(t, output.Stderr())
 		})
 	}
+}
+
+func TestCiTrace_JobURL(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{"gitlab.com", "gitlab.example.com:8443"} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			tc := gitlabtesting.NewTestClient(t)
+			gomock.InOrder(
+				tc.MockJobs.EXPECT().GetJob("group/subgroup/project", int64(1122), gomock.Any()).
+					Return(&gitlab.Job{ID: 1122, Name: "lint", Status: "success"}, nil, nil),
+				tc.MockJobs.EXPECT().GetTraceFile("group/subgroup/project", int64(1122), gomock.Any()).
+					Return(bytes.NewReader([]byte("job output")), nil, nil),
+			)
+			exec := cmdtest.SetupCmdForTest(t, NewCmdTrace, false,
+				cmdtest.WithBaseRepoError(errors.New("not a git repository")),
+				cmdtest.WithGitLabClientError(errors.New("wrong host")),
+				cmdtest.WithBranchError(errors.New("detached HEAD")),
+				cmdtest.WithApiClientFunc(func(gotHost string) (*api.Client, error) {
+					require.Equal(t, host, gotHost)
+					return cmdtest.NewTestApiClient(t, nil, "", host, api.WithGitLabClient(tc.Client)), nil
+				}),
+			)
+			out, err := exec("https://" + host + "/group/subgroup/project/-/jobs/1122?tab=trace#L10")
+			require.NoError(t, err)
+			assert.Equal(t, "\nGetting job trace...\nShowing logs for lint job #1122.\njob output", out.String())
+			assert.Empty(t, out.Stderr())
+		})
+	}
+}
+
+func TestCiTrace_InvalidJobURL(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{
+		"https://gitlab.com/group/project/-/pipelines/42",
+		"https://gitlab.com/group/project/-/jobs/0",
+		"https://gitlab.com/group/project/-/jobs/",
+		"ftp://gitlab.com/group/project/-/jobs/42",
+		"//gitlab.com/group/project/-/jobs/",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			t.Parallel()
+			exec := cmdtest.SetupCmdForTest(t, NewCmdTrace, false)
+			_, err := exec(arg)
+			require.ErrorContains(t, err, "invalid job URL")
+		})
+	}
+}
+
+func TestCiTrace_JobURL_ConflictingFlags(t *testing.T) {
+	t.Parallel()
+	for _, args := range []string{
+		"https://gitlab.com/group/project/-/jobs/42 --pipeline-id 42",
+		"https://gitlab.com/group/project/-/jobs/42 --branch main",
+	} {
+		t.Run(args, func(t *testing.T) {
+			t.Parallel()
+			exec := cmdtest.SetupCmdForTest(t, NewCmdTrace, false)
+			_, err := exec(args)
+			require.ErrorContains(t, err, "cannot be used with")
+		})
+	}
+}
+
+func TestCiTrace_JobURL_ClientError(t *testing.T) {
+	t.Parallel()
+	wantErr := errors.New("cannot connect to URL host")
+	exec := cmdtest.SetupCmdForTest(t, NewCmdTrace, false,
+		cmdtest.WithApiClientFunc(func(string) (*api.Client, error) { return nil, wantErr }),
+	)
+	_, err := exec("https://gitlab.example.com/group/project/-/jobs/42")
+	require.ErrorIs(t, err, wantErr)
+	require.EqualError(t, err, "failed to connect to GitLab instance gitlab.example.com from URL (https://gitlab.example.com/group/project/-/jobs/42): cannot connect to URL host")
 }

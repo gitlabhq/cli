@@ -427,3 +427,60 @@ func TestParseGroupWorkItemFromURL(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCIFromURL(t *testing.T) {
+	t.Parallel()
+
+	for _, resource := range []struct {
+		path  string
+		other string
+		parse func(string, string, config.Config) (int, glrepo.Interface)
+	}{
+		{path: "pipelines", other: "jobs", parse: ParsePipelineFromURL},
+		{path: "jobs", other: "pipelines", parse: ParseJobFromURL},
+	} {
+		t.Run(resource.path, func(t *testing.T) {
+			t.Parallel()
+
+			for _, tc := range []struct {
+				name string
+				url  string
+				repo string
+				host string
+			}{
+				{name: "standard", url: "https://gitlab.com/group/project/-/" + resource.path + "/42", repo: "group/project", host: "gitlab.com"},
+				{name: "legacy", url: "https://gitlab.com/group/project/" + resource.path + "/42", repo: "group/project", host: "gitlab.com"},
+				{name: "nested namespace and port", url: "https://gitlab.example.com:8443/group/subgroup/project/-/" + resource.path + "/42/?tab=jobs#details", repo: "group/subgroup/project", host: "gitlab.example.com:8443"},
+				{name: "short names", url: "https://gitlab.com/g/p/-/" + resource.path + "/42", repo: "g/p", host: "gitlab.com"},
+				{name: "issue path in namespace", url: "https://gitlab.com/group/subgroup/issues/123/project/-/" + resource.path + "/42", repo: "group/subgroup/issues/123/project", host: "gitlab.com"},
+				{name: "MR path in namespace", url: "https://gitlab.com/group/subgroup/merge_requests/123/project/-/" + resource.path + "/42", repo: "group/subgroup/merge_requests/123/project", host: "gitlab.com"},
+				{name: "job path in namespace", url: "https://gitlab.com/org/sub/jobs/5/project/-/" + resource.path + "/42", repo: "org/sub/jobs/5/project", host: "gitlab.com"},
+				{name: "pipeline path in namespace", url: "https://gitlab.com/org/sub/pipelines/5/project/-/" + resource.path + "/42", repo: "org/sub/pipelines/5/project", host: "gitlab.com"},
+				{name: "http", url: "http://gitlab.example.com/group/project/-/" + resource.path + "/42", repo: "group/project", host: "gitlab.example.com"},
+				{name: "scheme-less", url: "//gitlab.example.com/group/project/-/" + resource.path + "/42", repo: "group/project", host: "gitlab.example.com"},
+				{name: "missing namespace", url: "https://gitlab.com/project/-/" + resource.path + "/42"},
+				{name: "missing host", url: "/group/project/-/" + resource.path + "/42"},
+				{name: "missing ID", url: "https://gitlab.com/group/project/-/" + resource.path + "/"},
+				{name: "zero ID", url: "https://gitlab.com/group/project/-/" + resource.path + "/0"},
+				{name: "negative ID", url: "https://gitlab.com/group/project/-/" + resource.path + "/-1"},
+				{name: "overflowing ID", url: "https://gitlab.com/group/project/-/" + resource.path + "/99999999999999999999"},
+				{name: "invalid scheme", url: "ftp://gitlab.com/group/project/-/" + resource.path + "/42"},
+				{name: "other type", url: "https://gitlab.com/group/project/-/" + resource.other + "/42"},
+				{name: "other type with this type in namespace", url: "https://gitlab.com/org/sub/" + resource.path + "/5/project/-/" + resource.other + "/42"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					id, repo := resource.parse(tc.url, glinstance.DefaultHostname, config.NewBlankConfig())
+					if tc.repo == "" {
+						require.Zero(t, id)
+						require.Nil(t, repo)
+						return
+					}
+					require.Equal(t, 42, id)
+					require.Equal(t, tc.repo, repo.FullName())
+					require.Equal(t, tc.host, repo.RepoHost())
+				})
+			}
+		})
+	}
+}

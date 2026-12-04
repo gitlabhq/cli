@@ -16,6 +16,8 @@ View CI/CD pipeline status.
 
 Defaults to the current branch.
 
+Use `--pipeline-id` to select a specific pipeline, or pass its URL to select its project and GitLab instance as well. An explicitly selected pipeline stays selected even if a newer pipeline starts on the same branch.
+
 Use `--live` for real-time updates. Use `--compact` for a condensed view.
 
 Use `--fail-on-manual` to exit 1 when the pipeline stops with manual jobs that did not run. A blocking manual job has `allow_failure: false`.
@@ -23,7 +25,7 @@ Use `--fail-on-manual` to exit 1 when the pipeline stops with manual jobs that d
 With `--fail-on-manual`, manual trigger (bridge) jobs are not listed. If a manual trigger job blocks the pipeline, the command reports an unlisted manual action and exits 1.
 
 ```plaintext
-glab ci status [flags]
+glab ci status [<pipeline-url>] [flags]
 ```
 
 ## Aliases
@@ -40,6 +42,12 @@ glab ci status --live
 
 # Wait to return until the pipeline is finished, and provide output without a prompt.
 glab ci status --wait
+
+# Wait for a specific pipeline in another project
+glab ci status --wait --pipeline-id 12345 -R mygroup/myproject
+
+# Wait for a pipeline using its URL
+glab ci status --wait https://gitlab.example.com/mygroup/myproject/-/pipelines/12345
 
 # A more compact view
 glab ci status --compact
@@ -66,6 +74,7 @@ glab ci status
       --jq string               Filter JSON output with a jq expression.
   -l, --live                    Show status in real time until the pipeline ends.
   -F, --output string           Format output as: text, json. Note: JSON output is not compatible with --live, --wait, or --compact flags. (default "text")
+  -p, --pipeline-id int         Check status for a specific pipeline <id>.
   -w, --wait                    Wait to return until the pipeline is finished, and provide output without a prompt.
 ```
 
