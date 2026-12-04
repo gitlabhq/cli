@@ -875,7 +875,7 @@ func TestMavenSettingsPathExpressions(t *testing.T) {
 		assertProxyAndUserContent(t, r.settings, "52999")
 	})
 
-	t.Run("when -s uses ${env.NAME} that is set but empty", func(t *testing.T) {
+	t.Run("when -s uses an env variable that is set but empty", func(t *testing.T) {
 		// Maven expands it to "", where an unset variable stays as written.
 		t.Setenv("MAVEN_ARGS", "")
 		t.Setenv("DF_TEST_EMPTY_VARIABLE", "")
