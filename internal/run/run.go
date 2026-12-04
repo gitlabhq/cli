@@ -81,3 +81,7 @@ func (e CmdError) Error() string {
 	}
 	return fmt.Sprintf("%s%s: %s", msg, e.Args[0], e.Err)
 }
+
+func (e CmdError) Unwrap() error {
+	return e.Err
+}
