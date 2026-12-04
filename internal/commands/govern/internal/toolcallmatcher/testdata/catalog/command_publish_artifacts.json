@@ -1,0 +1,127 @@
+{
+  "id": "command_publish_artifacts",
+  "name": "Prevent publishing artifacts from a developer machine",
+  "description": "Blocks commands that publish packages or images, such as npm publish, cargo publish, gem push, twine upload, docker push and helm push.",
+  "value": {
+    "target": "command",
+    "blocked_patterns": [
+      "^(npm|yarn|pnpm)(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+publish(\\s|$)",
+      "^yarn(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+npm\\s+publish(\\s|$)",
+      "^cargo\\s+publish(\\s|$)",
+      "^gem\\s+push(\\s|$)",
+      "^twine\\s+upload(\\s|$)",
+      "^docker\\s+push(\\s|$)",
+      "^docker\\s+buildx\\s+build\\s.*--push(\\s|$)",
+      "^helm\\s+push(\\s|$)"
+    ]
+  },
+  "action": "block",
+  "message": "Publishing artifacts from a developer machine is blocked. Publish from a CI/CD pipeline instead.",
+  "enabled": true,
+  "vectors": [
+    {
+      "command": "npm publish",
+      "matches": true
+    },
+    {
+      "command": "npm publish --dry-run",
+      "matches": true
+    },
+    {
+      "command": "cd packages/ui && pnpm publish",
+      "matches": true,
+      "raw_matches": false
+    },
+    {
+      "command": "npm test; yarn publish",
+      "matches": true,
+      "raw_matches": false
+    },
+    {
+      "command": "pnpm -r publish",
+      "matches": true
+    },
+    {
+      "command": "npm -w ui publish",
+      "matches": true
+    },
+    {
+      "command": "pnpm --filter ui publish",
+      "matches": true
+    },
+    {
+      "command": "yarn npm publish",
+      "matches": true
+    },
+    {
+      "command": "yarn npm publish --access public",
+      "matches": true
+    },
+    {
+      "command": "cargo publish",
+      "matches": true
+    },
+    {
+      "command": "gem push pkg-1.0.0.gem",
+      "matches": true
+    },
+    {
+      "command": "twine upload dist/*",
+      "matches": true
+    },
+    {
+      "command": "docker push registry.example.com/app:1",
+      "matches": true
+    },
+    {
+      "command": "docker buildx build . --push",
+      "matches": true
+    },
+    {
+      "command": "helm push chart.tgz oci://registry.example.com/charts",
+      "matches": true
+    },
+    {
+      "command": "npm install",
+      "matches": false
+    },
+    {
+      "command": "yarn npm info react",
+      "matches": false
+    },
+    {
+      "command": "npm run publish-docs",
+      "matches": false
+    },
+    {
+      "command": "git commit -m \"bump; npm publish next\"",
+      "matches": false
+    },
+    {
+      "command": "echo npm publishing",
+      "matches": false
+    },
+    {
+      "command": "docker pull registry.example.com/app:1",
+      "matches": false
+    },
+    {
+      "command": "git push origin main",
+      "matches": false
+    },
+    {
+      "command": "NPM PUBLISH",
+      "matches": false
+    },
+    {
+      "command": "bash -c \"npm publish\"",
+      "matches": true,
+      "raw_matches": false
+    },
+    {
+      "command": "env NODE_ENV=production npm publish",
+      "matches": true,
+      "raw_matches": false
+    }
+  ]
+}

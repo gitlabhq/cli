@@ -83,15 +83,13 @@ func vectorPaths(tb testing.TB) []string {
 	return paths
 }
 
-// needsNormalisation are the vectors that a call matches only once it is
-// normalised. Path normalisation, in the next merge request of this stack,
-// covers them.
+// needsNormalisation are the vectors that a call matches only once its file
+// path is normalised, which glab does not do yet.
 var needsNormalisation = map[string]struct{}{
-	"file_policy_3_vectors.json: read ~/.ssh/id_rsa": {},
+	"file_policy_3_vectors.json: read ~/.ssh/id_rsa":                   {},
+	"catalog/file_ssh_keys_and_configuration.json: read ~/.ssh/id_rsa": {},
 }
 
-// TestDecide_MatchesTheVectors normalises each vector command as the hook
-// does.
 func TestDecide_MatchesTheVectors(t *testing.T) {
 	t.Parallel()
 
@@ -100,27 +98,68 @@ func TestDecide_MatchesTheVectors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			vectors := readVectors(t, path)
-			matcher, skipped := Compile(snapshotWith(policyWith("Vectors", "enforce", "block", "Blocked", vectors.rule())))
-			require.Empty(t, skipped)
-
-			for _, vector := range vectors.Vectors {
-				key := name + ": " + vector.subject()
-				if _, skip := needsNormalisation[key]; skip {
-					continue
-				}
-				call := Call{
-					Target:        vectors.Target,
-					Commands:      CommandForms(vector.Command),
-					FileOperation: vector.Operation,
-					FilePaths:     []string{vector.Path},
-					MCPServer:     vector.Server,
-					MCPTool:       vector.Tool,
-					MCPInput:      vector.Input,
-				}
-				denied := matcher.Decide(call).Decision == DecisionDeny
-				assert.Equal(t, vector.Matches, denied, key)
-			}
+			assertVectors(t, name, policyWith("Vectors", "enforce", "block", "Blocked", vectors.rule()), DecisionDeny, vectors.Target, vectors.Vectors)
 		})
+	}
+}
+
+// catalogEntry is a preset of the tool call policy catalog. testdata/catalog
+// is a copy of gems/gitlab-policy-store/lib/gitlab/policy_store/tool_call_catalog
+// in gitlab-org/gitlab, where each vector's matches is what glab enforces.
+type catalogEntry struct {
+	ID      string         `json:"id"`
+	Value   policyVectors  `json:"value"`
+	Action  string         `json:"action"`
+	Message string         `json:"message"`
+	Vectors []policyVector `json:"vectors"`
+}
+
+func TestDecide_MatchesTheCatalogVectors(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob("testdata/catalog/*.json")
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+
+	for _, path := range paths {
+		name := "catalog/" + filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var entry catalogEntry
+			readJSON(t, path, &entry)
+			require.NotEmpty(t, entry.Vectors)
+			decision, ok := map[string]string{"block": DecisionDeny, "ask_user": DecisionAsk}[entry.Action]
+			require.True(t, ok, "unknown action %q", entry.Action)
+			assertVectors(t, name, policyWith(entry.ID, "enforce", entry.Action, entry.Message, entry.Value.rule()), decision, entry.Value.Target, entry.Vectors)
+		})
+	}
+}
+
+// assertVectors normalises each vector's command as the hook does, and expects
+// decision for the vectors that match and allow for the rest.
+func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, decision, target string, vectors []policyVector) {
+	t.Helper()
+	matcher, skipped := Compile(snapshotWith(policy))
+	require.Empty(t, skipped)
+
+	for _, vector := range vectors {
+		key := name + ": " + vector.subject()
+		if _, skip := needsNormalisation[key]; skip {
+			continue
+		}
+		call := Call{
+			Target:        target,
+			Commands:      CommandForms(vector.Command),
+			FileOperation: vector.Operation,
+			FilePaths:     []string{vector.Path},
+			MCPServer:     vector.Server,
+			MCPTool:       vector.Tool,
+			MCPInput:      vector.Input,
+		}
+		want := DecisionAllow
+		if vector.Matches {
+			want = decision
+		}
+		assert.Equal(t, want, matcher.Decide(call).Decision, key)
 	}
 }
 
