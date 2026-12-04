@@ -50,7 +50,7 @@ func (m *gradleManager) pinnedArgs(proxyURL string) []string {
 
 // rewriteArgs takes out the caller's -D for the properties pinnedArgs sets;
 // resolveUpstreamProxy makes them the inspection proxy's upstream.
-func (m *gradleManager) rewriteArgs(args []string) []string {
+func (m *gradleManager) rewriteArgs(args []string, _, _ string) []string {
 	var out []string
 	next := 0
 	for _, p := range gradleSystemProps(args) {
