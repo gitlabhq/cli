@@ -350,8 +350,9 @@ func (m pyPIManager) proxyHelpNote() string {
 // resolveUpstreamProxy for pip and pipenv, as pip 26.0 reads its settings:
 // pip's --proxy option, then PIP_PROXY, then a proxy in its config files. Any
 // of these makes pip ignore HTTPS_PROXY and NO_PROXY, except that an empty
-// --proxy clears the other two and leaves pip on HTTPS_PROXY. pip 26.3 reads
-// an empty --proxy as a direct connection instead; glab keeps HTTPS_PROXY.
+// --proxy clears the other two and leaves pip on HTTPS_PROXY. pip 26.2 and
+// later read an empty --proxy as a direct connection
+// (https://pip.pypa.io/en/stable/news/#v26-2); glab keeps HTTPS_PROXY.
 func (m pyPIManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
 	command, venvBinary := "", ""
 	if m.pip {

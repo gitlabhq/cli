@@ -26,7 +26,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			Package names are normalized as described in PEP 503, so %[1]sFlask_Login%[1]s and %[1]sflask-login%[1]s are treated as the same package.
 
-			All arguments are forwarded to %[1]spip%[1]s verbatim, except %[1]s--proxy%[1]s, whose value glab uses as its outbound proxy.
+			All arguments are forwarded to %[1]spip%[1]s verbatim, except %[1]s--proxy%[1]s, whose value glab uses as its outbound proxy. With %[1]s--isolated%[1]s, which makes pip skip %[1]sPIP_PROXY%[1]s, glab passes its own proxy and CA to pip as %[1]s--proxy%[1]s and %[1]s--cert%[1]s, in place of yours.
 
 			To run pip as %[1]spip3%[1]s, %[1]spython -m pip%[1]s, or %[1]spython3 -m pip%[1]s, use that name instead of %[1]spip%[1]s, for example %[1]sglab dependency-firewall python3 -m pip install requests%[1]s. The %[1]spython%[1]s and %[1]spython3%[1]s names run only %[1]s-m pip%[1]s.
 		`, "`"),

@@ -20,7 +20,7 @@ The command uses your package manager's registry or index configuration, and doe
 
 Package names are normalized as described in PEP 503, so `Flask_Login` and `flask-login` are treated as the same package.
 
-All arguments are forwarded to `pip` verbatim, except `--proxy`, whose value glab uses as its outbound proxy.
+All arguments are forwarded to `pip` verbatim, except `--proxy`, whose value glab uses as its outbound proxy. With `--isolated`, which makes pip skip `PIP_PROXY`, glab passes its own proxy and CA to pip as `--proxy` and `--cert`, in place of yours.
 
 To run pip as `pip3`, `python -m pip`, or `python3 -m pip`, use that name instead of `pip`, for example `glab dependency-firewall python3 -m pip install requests`. The `python` and `python3` names run only `-m pip`.
 

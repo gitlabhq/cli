@@ -88,11 +88,12 @@ type argsManager interface {
 	SetArgs(args []string)
 }
 
-// argsRewriter takes options out of the arguments before the package manager
-// binary runs with them. Run reads the upstream proxy from the arguments as
-// given, so an option there can still choose it.
+// argsRewriter changes the arguments before the package manager binary runs
+// with them, taking options out or passing glab's proxyURL and caPath. Run
+// reads the upstream proxy from the arguments as given, so an option there can
+// still choose it.
 type argsRewriter interface {
-	rewriteArgs(args []string) []string
+	rewriteArgs(args []string, proxyURL, caPath string) []string
 }
 
 // argsPinner is implemented by managers that route through the inspection
@@ -385,8 +386,8 @@ func UpstreamProxyCertificateOptions(certPath, keyPath string, password func() (
 	return []proxy.Option{proxy.WithUpstreamProxyCertificate(certs[0])}, nil
 }
 
-// Run executes manager.Binary() with args forwarded verbatim, except the
-// options an argsRewriter takes out or an argsPinner adds, routing HTTPS
+// Run executes manager.Binary() with args forwarded verbatim, except where an
+// argsRewriter changes them or an argsPinner adds options, routing HTTPS
 // traffic through a local MITM proxy that policy-checks each artifact/upload
 // coordinate. Blocked packages are recorded and the summary is rendered on
 // exit.
@@ -475,7 +476,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 
 	args := opts.Args
 	if r, ok := manager.(argsRewriter); ok {
-		args = r.rewriteArgs(args)
+		args = r.rewriteArgs(args, proxyURL, caPath)
 	}
 	if a, ok := manager.(argsManager); ok {
 		a.SetArgs(args)

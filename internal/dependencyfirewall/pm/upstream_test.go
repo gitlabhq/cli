@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -413,10 +414,112 @@ func TestOnlyPipTakesOutItsProxyOption(t *testing.T) {
 	args := []string{"install", "--proxy", "http://corp:3128", "six"}
 	pip, ok := Pip().(argsRewriter)
 	require.True(t, ok)
-	assert.Equal(t, []string{"install", "six"}, pip.rewriteArgs(args))
+	assert.Equal(t, []string{"install", "six"}, pip.rewriteArgs(args, "http://127.0.0.1:1", "/tmp/ca.pem"))
 	pipenv, ok := Pipenv().(argsRewriter)
 	require.True(t, ok)
-	assert.Equal(t, args, pipenv.rewriteArgs(args), "pipenv has no --proxy option")
+	assert.Equal(t, args, pipenv.rewriteArgs(args, "http://127.0.0.1:1", "/tmp/ca.pem"), "pipenv has no --proxy option")
+}
+
+// --isolated makes pip skip the PIP_PROXY and PIP_CERT glab sets, while it
+// still reads PIP_CONFIG_FILE and the global and site config files, where
+// no-proxy-env or proxy would send pip around glab. --proxy and --cert on the
+// command line outrank all of them. The cases match pip 26.2 and 26.3.
+func TestPipPassesItsProxyOnTheCommandLineWhenIsolated(t *testing.T) {
+	t.Parallel()
+	const proxyURL, caPath = "http://127.0.0.1:1", "/tmp/ca.pem"
+	glab := []string{"--proxy", proxyURL, "--cert", caPath}
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "--isolated",
+			args: []string{"--isolated", "install", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--isolated after the command",
+			args: []string{"install", "--isolated", "six"},
+			want: append(slices.Clone(glab), "install", "--isolated", "six"),
+		},
+		{
+			name: "--isolated with --no-proxy-env",
+			args: []string{"--isolated", "install", "--no-proxy-env", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "--no-proxy-env", "six"),
+		},
+		{
+			name: "--isolated with the user's --proxy",
+			args: []string{"--isolated", "install", "--proxy", "http://corp:3128", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--isolated after --, which pip still reads",
+			args: []string{"install", "--", "--isolated"},
+			want: append(slices.Clone(glab), "install", "--", "--isolated"),
+		},
+		{
+			name: "--isolated with the user's --cert, which would outrank glab's",
+			args: []string{"--isolated", "install", "--cert", "/corp.pem", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--isolated with the user's --cert=",
+			args: []string{"--isolated", "install", "--cert=/corp.pem", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--isolated with an abbreviated --cert before the command",
+			args: []string{"--ce", "/corp.pem", "--isolated", "install", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--isolated with the user's --proxy and --cert",
+			args: []string{"--isolated", "install", "--proxy", "http://corp:3128", "--cert", "/corp.pem", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "six"),
+		},
+		{
+			name: "--c is ambiguous and left for pip to reject",
+			args: []string{"--isolated", "install", "--c", "/corp.pem", "six"},
+			want: append(slices.Clone(glab), "--isolated", "install", "--c", "/corp.pem", "six"),
+		},
+		{
+			name: "--isolated as --proxy's value leaves pip not isolated",
+			args: []string{"install", "--proxy", "--isolated", "six"},
+			want: []string{"install", "six"},
+		},
+		{
+			name: "without --isolated the user's --cert is left to pip",
+			args: []string{"install", "--cert", "/corp.pem", "six"},
+			want: []string{"install", "--cert", "/corp.pem", "six"},
+		},
+		{
+			name: "without --isolated PIP_PROXY outranks every config file",
+			args: []string{"install", "--no-proxy-env", "six"},
+			want: []string{"install", "--no-proxy-env", "six"},
+		},
+		{
+			name: "pip doesn't read --isol as --isolated for its config",
+			args: []string{"--isol", "install", "six"},
+			want: []string{"--isol", "install", "six"},
+		},
+	}
+	pip, ok := Pip().(argsRewriter)
+	require.True(t, ok)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, pip.rewriteArgs(tt.args, proxyURL, caPath))
+		})
+	}
+}
+
+func TestPipenvGetsNoProxyOnTheCommandLine(t *testing.T) {
+	t.Parallel()
+	args := []string{"--isolated", "install", "six"}
+	pipenv, ok := Pipenv().(argsRewriter)
+	require.True(t, ok)
+	assert.Equal(t, args, pipenv.rewriteArgs(args, "http://127.0.0.1:1", "/tmp/ca.pem"))
 }
 
 func TestPipCommandSkipsOptionValues(t *testing.T) {
@@ -731,8 +834,11 @@ func TestRunSendsRegistryTrafficThroughManagersOwnProxy(t *testing.T) {
 
 // gettingExecutor ignores the package-manager binary and GETs url through the
 // proxy it is handed, as a package manager does: HTTP_PROXY for a plain-HTTP
-// url, else HTTPS_PROXY, trusting the proxy CA named by caVar. A non-nil args
-// receives the arguments the package manager was run with.
+// url, else HTTPS_PROXY, trusting the proxy CA named by caVar. As in pip,
+// --proxy and --cert outrank PIP_PROXY and PIP_CERT, which outrank the rest of
+// the environment; --isolated skips the PIP_ variables and --no-proxy-env
+// skips HTTP_PROXY and HTTPS_PROXY. A non-nil args receives the arguments the
+// package manager was run with.
 type gettingExecutor struct {
 	url, caVar string
 	args       *[]string
@@ -744,11 +850,17 @@ func (e gettingExecutor) ExecWithIO(ctx context.Context, _ string, args []string
 	if e.args != nil {
 		*e.args = args
 	}
+	proxyArg, _, _ := pipProxyArg(args)
+	certArg, _, _ := pipOptionArg(args, "--cert", "--ce")
 	transport := &http.Transport{}
 	proxyVar := "HTTP_PROXY"
 	if strings.HasPrefix(e.url, "https:") {
 		proxyVar = "HTTPS_PROXY"
-		pemBytes, err := os.ReadFile(lookupEnv(env, e.caVar))
+		caPath := certArg
+		if caPath == "" && !(pipIsolated(args) && e.caVar == "PIP_CERT") {
+			caPath = lookupEnv(env, e.caVar)
+		}
+		pemBytes, err := os.ReadFile(caPath)
 		if err != nil {
 			return err
 		}
@@ -758,11 +870,20 @@ func (e gettingExecutor) ExecWithIO(ctx context.Context, _ string, args []string
 		}
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
-	proxyURL, err := url.Parse(lookupEnv(env, proxyVar))
-	if err != nil {
-		return err
+	proxyValue := proxyArg
+	if proxyValue == "" && !pipIsolated(args) {
+		proxyValue = lookupEnv(env, "PIP_PROXY")
 	}
-	transport.Proxy = http.ProxyURL(proxyURL)
+	if proxyValue == "" && !slices.Contains(args, "--no-proxy-env") {
+		proxyValue = lookupEnv(env, proxyVar)
+	}
+	if proxyValue != "" {
+		proxyURL, err := url.Parse(proxyValue)
+		if err != nil {
+			return err
+		}
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
 	client := &http.Client{Transport: transport}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.url, http.NoBody)
 	if err != nil {
@@ -1149,10 +1270,117 @@ func TestRunKeepsTheDefaultUpstreamForAnEmptyPipProxyOption(t *testing.T) {
 		Args:      []string{"install", "--proxy=", "six"},
 	})
 
-	assert.Equal(t, []string{"install", "six"}, args, "an empty --proxy would make pip 26.3 bypass glab's proxy")
+	assert.Equal(t, []string{"install", "six"}, args, "an empty --proxy would make pip 26.2 and later bypass glab's proxy")
 	assert.Equal(t, []string{"registry.invalid:443"}, httpsProxy.Targets())
 	assert.Empty(t, pipProxy.Targets(), "an empty --proxy clears PIP_PROXY")
 	assert.Contains(t, debugLog.String(), "pip's --proxy is empty, so glab keeps its default outbound proxy")
+}
+
+// runIsolatedPip runs pip with --isolated, a PIP_CONFIG_FILE holding config,
+// httpsProxy as HTTPS_PROXY and extra arguments, and returns the arguments pip
+// ran with and the debug log.
+func runIsolatedPip(t *testing.T, config, httpsProxy string, extra ...string) ([]string, string) {
+	t.Helper()
+	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	isolateUserConfig(t, t.TempDir())
+	clearProxyEnv(t)
+	t.Setenv("HTTPS_PROXY", httpsProxy)
+	configFile := filepath.Join(t.TempDir(), "pip.conf")
+	require.NoError(t, os.WriteFile(configFile, []byte(config), 0o600))
+	t.Setenv("PIP_CONFIG_FILE", configFile)
+	var args []string
+	debugLog := captureDebugLog(t)
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	_ = Run(t.Context(), Pip(), RunOptions{
+		IO:        ios,
+		Executor:  gettingExecutor{url: "https://registry.invalid/simple/six/", caVar: "PIP_CERT", args: &args},
+		BaseDir:   t.TempDir(),
+		ProjectID: "group/proj",
+		Args:      append([]string{"--isolated", "install", "six"}, extra...),
+	})
+	return args, debugLog.String()
+}
+
+func requireGlabProxyOnTheCommandLine(t *testing.T, args []string, extra ...string) {
+	t.Helper()
+	require.Len(t, args, 7+len(extra))
+	assert.Equal(t, "--proxy", args[0])
+	assert.True(t, strings.HasPrefix(args[1], "http://127.0.0.1:"), "glab's proxy, got %q", args[1])
+	assert.Equal(t, "--cert", args[2])
+	assert.NotEmpty(t, args[3])
+	assert.Equal(t, append([]string{"--isolated", "install", "six"}, extra...), args[4:])
+}
+
+func TestRunPassesGlabProxyToIsolatedPipDespiteNoProxyEnv(t *testing.T) {
+	httpsProxy := &refusingProxy{}
+	httpsProxyServer := httptest.NewServer(httpsProxy)
+	t.Cleanup(httpsProxyServer.Close)
+
+	args, _ := runIsolatedPip(t, "", httpsProxyServer.URL, "--no-proxy-env")
+
+	requireGlabProxyOnTheCommandLine(t, args, "--no-proxy-env")
+	assert.Equal(t, []string{"registry.invalid:443"}, httpsProxy.Targets())
+}
+
+func TestRunKeepsPipOnGlabProxyWithNoProxyEnv(t *testing.T) {
+	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	httpsProxy := &refusingProxy{}
+	httpsProxyServer := httptest.NewServer(httpsProxy)
+	t.Cleanup(httpsProxyServer.Close)
+	isolateUserConfig(t, t.TempDir())
+	clearProxyEnv(t)
+	t.Setenv("HTTPS_PROXY", httpsProxyServer.URL)
+	var args []string
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	_ = Run(t.Context(), Pip(), RunOptions{
+		IO:        ios,
+		Executor:  gettingExecutor{url: "https://registry.invalid/simple/six/", caVar: "PIP_CERT", args: &args},
+		BaseDir:   t.TempDir(),
+		ProjectID: "group/proj",
+		Args:      []string{"install", "--no-proxy-env", "six"},
+	})
+
+	assert.Equal(t, []string{"install", "--no-proxy-env", "six"}, args)
+	assert.Equal(t, []string{"registry.invalid:443"}, httpsProxy.Targets(), "PIP_PROXY carries pip past --no-proxy-env")
+}
+
+func TestRunPassesGlabProxyToIsolatedPipDespiteConfigNoProxyEnv(t *testing.T) {
+	httpsProxy := &refusingProxy{}
+	httpsProxyServer := httptest.NewServer(httpsProxy)
+	t.Cleanup(httpsProxyServer.Close)
+
+	args, debugLog := runIsolatedPip(t, "[global]\nno-proxy-env = true\n", httpsProxyServer.URL)
+
+	requireGlabProxyOnTheCommandLine(t, args)
+	assert.Equal(t, []string{"registry.invalid:443"}, httpsProxy.Targets())
+	assert.Contains(t, debugLog, "pip runs with --isolated, so glab passes its proxy as --proxy and --cert")
+}
+
+func TestRunLeavesOutTheUsersCertWhenIsolated(t *testing.T) {
+	httpsProxy := &refusingProxy{}
+	httpsProxyServer := httptest.NewServer(httpsProxy)
+	t.Cleanup(httpsProxyServer.Close)
+
+	args, debugLog := runIsolatedPip(t, "", httpsProxyServer.URL, "--cert", "/corp.pem")
+
+	requireGlabProxyOnTheCommandLine(t, args)
+	assert.Equal(t, []string{"registry.invalid:443"}, httpsProxy.Targets())
+	assert.Contains(t, debugLog, "pip's --cert is left out, so pip trusts glab's CA")
+}
+
+func TestRunPassesGlabProxyToIsolatedPipDespiteConfigProxy(t *testing.T) {
+	corp := &refusingProxy{}
+	corpServer := httptest.NewServer(corp)
+	t.Cleanup(corpServer.Close)
+
+	args, _ := runIsolatedPip(t, "[global]\nproxy = "+corpServer.URL+"\n", "")
+
+	requireGlabProxyOnTheCommandLine(t, args)
+	assert.Equal(t, []string{"registry.invalid:443"}, corp.Targets(), "the config's proxy stays glab's upstream")
 }
 
 // argsSettingPip is pip as a manager that also reads its arguments, as Maven

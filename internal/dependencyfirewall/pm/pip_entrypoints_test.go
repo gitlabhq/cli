@@ -21,7 +21,7 @@ func TestPip3AndPythonPipTakeOutTheProxyOption(t *testing.T) {
 	for _, manager := range []PackageManager{Pip3(), PythonPip("python3")} {
 		rewriter, ok := manager.(argsRewriter)
 		require.True(t, ok)
-		assert.Equal(t, []string{"install", "six"}, rewriter.rewriteArgs(args), manager.Binary())
+		assert.Equal(t, []string{"install", "six"}, rewriter.rewriteArgs(args, "http://127.0.0.1:1", "/tmp/ca.pem"), manager.Binary())
 	}
 }
 

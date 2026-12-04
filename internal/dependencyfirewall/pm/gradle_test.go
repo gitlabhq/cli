@@ -86,7 +86,7 @@ func TestGradlePinsProxyOnCommandLine(t *testing.T) {
 		"-Dhttps.proxyHost=corp", "build", "-D", "http.nonProxyHosts=*.corp",
 		"--system-prop=http.proxyPort=3128", "--system-prop", "https.proxyPort=3128",
 		"-Dhttp.proxyHost=corp", "-Dfoo=bar", "--info",
-	}))
+	}, "http://127.0.0.1:52999", "/tmp/ca.pem"))
 	assert.Equal(t, []string{
 		"-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=52999",
 		"-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=52999",
