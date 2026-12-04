@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
+	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -3019,6 +3021,90 @@ func Test_findEndCursor_multiplePages(t *testing.T) {
 			if cursor != tt.expectedCursor {
 				t.Errorf("expected cursor %q, got %q", tt.expectedCursor, cursor)
 			}
+		})
+	}
+}
+
+func Test_apiRun_pagerStartsAfterFirstResponse(t *testing.T) {
+	respond := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewBufferString(`bam!`)),
+			Request:    req,
+		}, nil
+	})
+	noContent := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusNoContent,
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})
+	badJSONError := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{not json`)),
+			Request:    req,
+		}, nil
+	})
+	failTransport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("network down")
+	})
+
+	tests := []struct {
+		name      string
+		silent    bool
+		clientErr error
+		transport roundTripFunc
+		wantErr   string
+		wantPaged bool
+	}{
+		{name: "client creation fails", clientErr: errors.New("boom"), wantErr: "boom"},
+		{name: "request fails", transport: failTransport, wantErr: "network down"},
+		{name: "response arrives", transport: respond, wantPaged: true},
+		{name: "204 no content", transport: noContent},
+		{name: "unparsable error body", transport: badJSONError, wantErr: "invalid"},
+		{name: "silent never pages", silent: true, transport: respond},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "paged")
+			ios := iostreams.New(
+				iostreams.WithStdout(&bytes.Buffer{}, true),
+				iostreams.WithPagerCommand("sh -c 'cat > "+marker+"'"),
+			)
+
+			opts := options{
+				io:          ios,
+				silent:      tt.silent,
+				requestPath: "user",
+				baseRepo: func() (glrepo.Interface, error) {
+					return nil, errors.New("not supposed to be called")
+				},
+				apiClient: func(string) (*api.Client, error) {
+					if tt.clientErr != nil {
+						return nil, tt.clientErr
+					}
+					return cmdtest.NewTestApiClient(t, &http.Client{Transport: tt.transport}, "OTOKEN", "gitlab.com"), nil
+				},
+			}
+
+			err := opts.run(t.Context())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			got, readErr := os.ReadFile(marker)
+			if !tt.wantPaged {
+				assert.True(t, os.IsNotExist(readErr), "pager must not start, got %q", got)
+				return
+			}
+			require.NoError(t, readErr)
+			assert.Equal(t, "bam!", strings.TrimSpace(string(got)))
 		})
 	}
 }

@@ -483,12 +483,6 @@ func (o *options) run(ctx context.Context) error {
 	headersOutputStream := o.io.StdOut
 	if o.silent {
 		o.io.StdOut = io.Discard
-	} else {
-		err := o.io.StartPager()
-		if err != nil {
-			return err
-		}
-		defer o.io.StopPager()
 	}
 
 	var repoHost string
@@ -505,6 +499,8 @@ func (o *options) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	defer o.io.StopPager()
 
 	hasNextPage := true
 	for hasNextPage {
@@ -577,19 +573,21 @@ func processResponse(resp *http.Response, opts *options, headersOutputStream io.
 		responseBody = io.TeeReader(responseBody, bodyCopy)
 	}
 
+	stdout := &lazyPagerWriter{opts: opts}
+
 	var err error
 	switch {
 	case opts.outputFormat == "ndjson" && isJSON && resp.StatusCode == http.StatusOK:
-		err = streamNDJSON(responseBody, opts.io.StdOut)
+		err = streamNDJSON(responseBody, stdout)
 	case isJSON && opts.io.ColorEnabled():
 		out := &bytes.Buffer{}
 		_, err = io.Copy(out, responseBody)
 		if err == nil {
 			result := jsonPretty.Color(jsonPretty.Pretty(out.Bytes()), nil)
-			_, err = fmt.Fprintln(opts.io.StdOut, string(result)) //nolint:forbidigo // write error must propagate to the caller
+			_, err = fmt.Fprintln(stdout, string(result)) //nolint:forbidigo // write error must propagate to the caller
 		}
 	default:
-		_, err = io.Copy(opts.io.StdOut, responseBody)
+		_, err = io.Copy(stdout, responseBody)
 	}
 	if err != nil {
 		return "", err
@@ -612,6 +610,21 @@ func processResponse(resp *http.Response, opts *options, headersOutputStream io.
 	}
 
 	return "", nil
+}
+
+// lazyPagerWriter starts the pager on the first write, so a response that
+// prints nothing (204, an unparsable error body) never opens an empty pager.
+type lazyPagerWriter struct {
+	opts *options
+}
+
+func (w *lazyPagerWriter) Write(p []byte) (int, error) {
+	if !w.opts.silent {
+		if err := w.opts.io.StartPager(); err != nil {
+			return 0, err
+		}
+	}
+	return w.opts.io.StdOut.Write(p)
 }
 
 // streamNDJSON streams JSON response as newline-delimited JSON.
