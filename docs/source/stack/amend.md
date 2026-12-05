@@ -37,7 +37,7 @@ glab stack amend -m "Fix a function"
 glab stack amend newfile -m "forgot to add this"
 
 # Add all tracked files to staged changes and amend diff
-glab stack amend -a -m "fixed a function in exisiting file"
+glab stack amend -a -m "fixed a function in existing file"
 
 # Add all tracked and untracked files to staged changes and amend diff
 glab stack amend . -m "refactored file into new files"
