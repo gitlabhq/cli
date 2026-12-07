@@ -102,21 +102,17 @@ func (o *options) run() error {
 		return err
 	}
 
-	// Global-only keys and keys naming a program are read from the global
-	// file only, so a local write would land where nothing reads it. Route
-	// those to the global file instead.
+	// Global-only keys are read from the global file only, so a local write
+	// would land where nothing reads it. Route those to the global file
+	// instead.
 	routable := !o.isGlobal && o.hostname == ""
 	globalOnly := routable && config.IsGlobalOnlyKey(o.key)
-	runsProgram := routable && config.IsRunsProgramKey(o.key)
-	writeGlobal := o.isGlobal || o.hostname != "" || globalOnly || runsProgram
-	switch {
+	writeGlobal := o.isGlobal || o.hostname != "" || globalOnly
+
 	// Outside a repository there is no local file to write instead, so
 	// there is nothing to point out, even for the documented opt-outs.
-	case globalOnly && config.LocalConfigFile() != "":
+	if globalOnly && config.LocalConfigFile() != "" {
 		o.io.LogErrorf("%s %s is always stored in the global configuration: %s\n",
-			o.io.Color().DotWarnIcon(), o.key, config.ConfigFile())
-	case runsProgram:
-		o.io.LogErrorf("%s %s names a program glab runs, so it is always stored in the global configuration: %s\n",
 			o.io.Color().DotWarnIcon(), o.key, config.ConfigFile())
 	}
 
