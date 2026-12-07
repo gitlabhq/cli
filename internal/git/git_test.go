@@ -629,6 +629,43 @@ func TestListTags(t *testing.T) {
 	}
 }
 
+func TestRootCommit(t *testing.T) {
+	t.Run("with commits", func(t *testing.T) {
+		InitGitRepoWithCommit(t)
+		first, err := GitCommand("rev-parse", "HEAD").Output()
+		require.NoError(t, err)
+		require.NoError(t, GitCommand("commit", "--allow-empty", "-m", "second").Run())
+
+		root, err := RootCommit()
+		require.NoError(t, err)
+		assert.Equal(t, firstLine(first), root)
+	})
+
+	t.Run("without commits", func(t *testing.T) {
+		InitGitRepo(t)
+
+		_, err := RootCommit()
+		require.Error(t, err)
+	})
+}
+
+func TestIsShallowRepository(t *testing.T) {
+	origin := InitGitRepoWithCommit(t)
+	require.NoError(t, GitCommand("commit", "--allow-empty", "-m", "second").Run())
+
+	shallow, err := IsShallowRepository()
+	require.NoError(t, err)
+	assert.False(t, shallow)
+
+	clone := t.TempDir()
+	require.NoError(t, GitCommand("clone", "--no-local", "--depth=1", origin, clone).Run())
+	t.Chdir(clone)
+
+	shallow, err = IsShallowRepository()
+	require.NoError(t, err)
+	assert.True(t, shallow)
+}
+
 func TestGitUserName(t *testing.T) {
 	testCases := []struct {
 		desc     string

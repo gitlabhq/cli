@@ -14,18 +14,13 @@ Generate a changelog for the current project.
 
 ## Synopsis
 
-Generates a changelog from the commits in your project's Git
-repository. If you do not pass `--version`, glab determines
-the version by running `git describe` against your local tags.
+Generates a changelog from the commits in your project's Git repository. If you do not pass `--version`, glab determines the version by running `git describe` against your local tags.
 
-By default, GitLab reads the changelog configuration from
-`.gitlab/changelog_config.yml` in the project. To use a
-different file, pass `--config-file`.
+By default, GitLab reads the changelog configuration from `.gitlab/changelog_config.yml` in the project. To use a different file, pass `--config-file`.
 
-To limit the range of commits, use `--from` and `--to`.
-glab excludes the `--from` commit from the range and includes
-the `--to` commit. The `--to` commit defaults to
-`HEAD` of the project's default branch.
+To limit the range of commits, use `--from` and `--to`. glab excludes the `--from` commit from the range and includes the `--to` commit. The `--to` commit defaults to `HEAD` of the project's default branch.
+
+If you do not pass `--from` and GitLab finds no earlier tag to start the range from, glab retries with the first commit in your local repository as `--from`, if the repository has no tags. glab does not retry in a shallow clone, or when `--repo` or `GITLAB_REPO` selects the project.
 
 ```plaintext
 glab changelog generate [flags]
@@ -50,7 +45,7 @@ glab changelog generate --from abc123 --to def456
 ```plaintext
       --config-file string   Path to the changelog configuration file in the project's Git repository. Defaults to '.gitlab/changelog_config.yml'.
       --date string          Date and time of the release, in ISO 8601 format (2016-03-11T03:45:40Z). Defaults to the current time.
-      --from string          Start of the range of commits to use when generating the changelog, as a SHA. This commit is not included in the range.
+      --from string          Start of the range of commits to use when generating the changelog, as a SHA. This commit is not included in the range. Defaults to the previous tag, or to the first commit for a first release.
       --to string            End of the range of commits to use when generating the changelog, as a SHA. This commit is included in the range. Defaults to the HEAD of the project's default branch.
       --trailer string       The Git trailer to use to include commits. Defaults to 'Changelog'.
   -v, --version string       Version to generate the changelog for. Must follow semantic versioning. Defaults to the version detected by 'git describe'.
