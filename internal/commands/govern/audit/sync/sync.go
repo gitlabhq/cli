@@ -108,7 +108,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			- Claude Code records the folder of every entry, and follows a %[1]scd%[1]s. Codex records it for every turn and shell call. OpenCode and Cursor record one folder for a session, so their sessions go to one project.
 			- The folder is where the agent's shell was, not always the project it acted on. A command such as %[1]scd ../other && git push%[1]s, %[1]sgit -C%[1]s, an absolute path, or an API call counts towards the project of the folder the shell was in.
-			- A folder the hooks ran in, and its subfolders in the same Git repository, go to the project the hooks resolved for it. Another folder goes to the project of its %[1]sorigin%[1]s remote. Activity that records no folder goes to the project of the folder the hooks last ran in, or of %[1]s-R/--repo%[1]s.
+			- A folder the hooks ran in, and its subfolders in the same Git repository, go to the project the hooks resolved for it. Another folder goes to the project glab resolves for its repository: the remote chosen with %[1]sglab repo set-default%[1]s, then %[1]supstream%[1]s before %[1]sorigin%[1]s, on a GitLab host glab has credentials for. A discovered Codex or Cursor session follows the current remotes of its folder. Activity that records no folder goes to the project of the folder the hooks last ran in, or of %[1]s-R/--repo%[1]s.
 			- Activity goes only to projects on the same GitLab host and in the same top-level group as the first project the session was recorded with, which does not change. Activity in other projects is not uploaded, so a session does not upload to another organization's project because the agent worked in a clone of it, even if its hooks ran there.
 			- Activity in a folder without a GitLab project, such as your home folder, is not uploaded, then or later.
 			- If a project does not accept the session, for example because AI governance is off there, while another project does, the activity in that project is not uploaded, then or later. If no project accepts the session, it is retried, so it uploads once governance is turned on.
@@ -894,7 +894,8 @@ func syncAllSessions(ctx context.Context, opts *options) error {
 			opts.io.LogInfof("Not syncing: %s.\n", reason)
 		}
 	}
-	sessionIDs = append(sessionIDs, discoverSessions(ctx, agents, known, opts.config(), recordRunErr, recordSkip)...)
+	s := newSyncer(opts)
+	sessionIDs = append(sessionIDs, discoverSessions(ctx, agents, known, opts.config(), s.folders, recordRunErr, recordSkip)...)
 	// paused caches each agent's pause check for the run. A failed check
 	// pauses the agent, because uploading is not safe when it is unclear
 	// whether the user turned syncing off.
@@ -917,7 +918,6 @@ func syncAllSessions(ctx context.Context, opts *options) error {
 		return reason != ""
 	}
 
-	s := newSyncer(opts)
 	reported := map[string]struct{}{}
 	recordOnce := func(key, sessionID string, err error) {
 		if _, ok := reported[key]; ok {

@@ -243,7 +243,7 @@ func TestDiscoverSessions_KeepsTheRecordOfAHook(t *testing.T) {
 	require.NoError(t, writeSessionMeta("th-1", hooked))
 	cfg := config.NewFromString("hosts:\n  " + testHost + ":\n    token: test-token\n")
 
-	found := discoverSessions(t.Context(), supportedAgents(env.mExec), map[string]struct{}{}, cfg,
+	found := discoverSessions(t.Context(), supportedAgents(env.mExec), map[string]struct{}{}, cfg, newFolderProjects(env.mExec, func() config.Config { return cfg }),
 		func(err error) { t.Error(err) }, func(string) {})
 
 	assert.Equal(t, []string{"th-1"}, found)
@@ -252,19 +252,49 @@ func TestDiscoverSessions_KeepsTheRecordOfAHook(t *testing.T) {
 	assert.Equal(t, hooked, *meta, "discovery does not replace the record a hook wrote")
 }
 
+func TestDiscoverSessions_OnlyHostsGlabCanAuthenticateTo(t *testing.T) {
+	for _, tt := range gitLabComCredentials {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newSyncAllEnv(t, true)
+			require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))
+			cfg := setGitLabComCredentials(t, tt.hosts, tt.token)
+			fork, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			expectGitRemotes(env.mExec, fork, "",
+				[2]string{"origin", "git@gitlab.com:jean/cli.git"}, [2]string{"upstream", "git@gitlab.com:gitlab-org/cli.git"})
+			writeCodexRollout(t, env.home, "th-1", jsonLines(t,
+				codexSessionMetaLine("th-1", fork, "git@gitlab.com:jean/cli.git"),
+				codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_1"}),
+			))
+			var skipped []string
+
+			found := discoverSessions(t.Context(), supportedAgents(env.mExec), map[string]struct{}{}, cfg, newFolderProjects(env.mExec, func() config.Config { return cfg }),
+				func(err error) { t.Error(err) }, func(reason string) { skipped = append(skipped, reason) })
+
+			if tt.wantErr {
+				assert.Empty(t, found, "a session on a host glab has no credentials for is skipped")
+				assert.Equal(t, []string{withoutRemoteReason("codex")}, skipped)
+				return
+			}
+			assert.Equal(t, []string{"th-1"}, found)
+			meta, err := readSessionMeta("th-1")
+			require.NoError(t, err)
+			assert.Equal(t, projectRef{Host: "gitlab.com", PathWithNamespace: "gitlab-org/cli"}, meta.project())
+		})
+	}
+}
+
 func TestSyncAll_CodexSessionWithoutRemoteUsesGit(t *testing.T) {
 	env := newSyncAllEnv(t, true)
 	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))
+	repo := t.TempDir()
 	for _, id := range []string{"th-1", "th-2"} {
 		writeCodexRollout(t, env.home, id, jsonLines(t,
-			codexSessionMetaLine(id, "/work/repo", ""),
+			codexSessionMetaLine(id, repo, ""),
 			codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_" + id}),
 		))
 	}
-	env.mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", "/work/repo", "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		DoAndReturn(writesStdout("https://" + testHost + "/my-group/my-project.git\n")).
-		Times(1)
+	expectGitRemotes(env.mExec, repo, "", [2]string{"origin", "https://" + testHost + "/my-group/my-project.git"})
 
 	_, err := env.exec("--all")
 	require.NoError(t, err)
@@ -378,9 +408,13 @@ func TestSyncAll_DiscoversCursorSession(t *testing.T) {
 			if err != nil || resolved != want {
 				return errors.New("not the workspace")
 			}
-			_, err = io.WriteString(stdout, "git@"+testHost+":my-group/my-project.git\n")
+			if args[2] == "config" {
+				return exitStatus(1)
+			}
+			_, err = io.WriteString(stdout, "origin\tgit@"+testHost+":my-group/my-project.git (fetch)\n")
 			return err
-		})
+		}).
+		Times(2)
 
 	_, err := env.exec("--all")
 	require.NoError(t, err)
@@ -800,9 +834,7 @@ func TestSyncAll_ConfirmsAmbiguousCursorWorkspaceFromToolPaths(t *testing.T) {
 	sibling := env.writeAmbiguousCursorSession(t, func(base string) string {
 		return filepath.Join(base, "code", "cli-docs", "README.md")
 	})
-	env.mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", sibling, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		DoAndReturn(writesStdout("git@" + testHost + ":my-group/my-project.git\n"))
+	env.expectRemote(sibling, "my-group/my-project")
 
 	_, err := env.exec("--all")
 	require.NoError(t, err)
@@ -881,9 +913,7 @@ func TestSyncAll_SyncsCursorWorkspaceConfirmedByToolPaths(t *testing.T) {
 	require.NoError(t, err)
 	workspace := filepath.Join(base, "code", "cli-docs")
 	env.writeCursorSessionFor(t, workspace, workspace, filepath.Join(workspace, "README.md"))
-	env.mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", workspace, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		DoAndReturn(writesStdout("git@" + testHost + ":my-group/my-project.git\n"))
+	env.expectRemote(workspace, "my-group/my-project")
 
 	_, err = env.exec("--all")
 	require.NoError(t, err)

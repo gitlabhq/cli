@@ -19,11 +19,10 @@ import (
 type discoveredSession struct {
 	id      string
 	locator string
-	// remote is the Git remote URL of the repository the session ran in, or
-	// empty when it is unknown.
+	// remote is the Git remote URL the agent recorded for the repository the
+	// session ran in, or empty when it recorded none.
 	remote string
-	// dir is the folder whose repository remote belongs to, if the agent
-	// records it.
+	// dir is the folder the session ran in, if the agent records it.
 	dir string
 	// skip explains why the session must not be synced, for example because
 	// its repository cannot be identified with certainty.
@@ -33,7 +32,7 @@ type discoveredSession struct {
 // discoverSessions records metadata for sessions of the enabled agents that
 // no hook or earlier run has recorded, and returns their IDs. A session is
 // skipped when its repository is not on a GitLab host glab is logged in to.
-func discoverSessions(ctx context.Context, agents []agent, known map[string]struct{}, cfg config.Config, recordErr func(error), recordSkip func(string)) []string {
+func discoverSessions(ctx context.Context, agents []agent, known map[string]struct{}, cfg config.Config, folders *folderProjects, recordErr func(error), recordSkip func(string)) []string {
 	enabled, err := fallbacksync.DiscoveredAgents()
 	if err != nil {
 		recordErr(err)
@@ -67,7 +66,7 @@ func discoverSessions(ctx context.Context, agents []agent, known map[string]stru
 				recordSkip(s.skip)
 				continue
 			}
-			host, path, err := gaig.ProjectForRemote(s.remote, hosts, cfg)
+			host, path, err := discoveredProject(ctx, folders, s, hosts, cfg)
 			if err != nil {
 				dbg.Debugf("not syncing %s session %s: %v", a.name(), s.id, err)
 				// Discovery finds such a session on every run, so it is only
@@ -102,4 +101,18 @@ func discoverSessions(ctx context.Context, agents []agent, known map[string]stru
 		}
 	}
 	return found
+}
+
+// discoveredProject returns the project of the folder a discovered session
+// ran in, as the hooks resolve it, or the project of the remote the agent
+// recorded when the folder is gone or has no project.
+func discoveredProject(ctx context.Context, folders *folderProjects, s discoveredSession, hosts []string, cfg config.Config) (string, string, error) {
+	if s.dir != "" {
+		if _, err := os.Stat(s.dir); err == nil {
+			if p := folders.lookup(ctx, s.dir); p.PathWithNamespace != "" {
+				return p.Host, p.PathWithNamespace, nil
+			}
+		}
+	}
+	return gaig.ProjectForRemote(s.remote, hosts, cfg)
 }

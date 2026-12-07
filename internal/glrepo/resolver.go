@@ -66,43 +66,67 @@ type ResolvedRemotes struct {
 	cfg             config.Config
 }
 
-func (r *ResolvedRemotes) BaseRepo(ctx context.Context, ios *iostreams.IOStreams) (Interface, error) {
+// LocalBaseRepo returns the base repository that BaseRepo returns when it
+// cannot prompt: the one a remote's resolution names, or the first remote.
+// It makes no API call and writes nothing to git config.
+func LocalBaseRepo(remotes Remotes, defaultHostname string, cfg config.Config) (Interface, error) {
+	sort.Stable(remotes)
+	r := &ResolvedRemotes{remotes: remotes, defaultHostname: defaultHostname, cfg: cfg}
+	if repo, resolved, err := r.resolvedBase(false); resolved {
+		return repo, err
+	}
+	return remotes[0], nil
+}
+
+// resolvedBase reports whether a remote's resolution names the base
+// repository. With rewrite, it rewrites a legacy resolution in the current
+// repository.
+func (r *ResolvedRemotes) resolvedBase(rewrite bool) (Interface, bool, error) {
 	// if any of the remotes already has a resolution, respect that
 	for _, remote := range r.remotes {
 		// Check new ResolvedBase field first
 		if remote.ResolvedBase == "base" {
-			return remote, nil
+			return remote, true, nil
 		} else if after, ok := strings.CutPrefix(remote.ResolvedBase, "base:"); ok {
 			repo, err := FromFullName(after, r.defaultHostname, r.cfg)
 			if err != nil {
-				return nil, err
+				return nil, true, err
 			}
-			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), nil
+			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), true, nil
 		}
 
 		// Fall back to legacy Resolved field for backward compatibility
 		if remote.Resolved == "base" {
-			return remote, nil
+			return remote, true, nil
 		} else if after, ok := strings.CutPrefix(remote.Resolved, "base:"); ok {
 			repo, err := FromFullName(after, r.defaultHostname, r.cfg)
 			if err != nil {
-				return nil, err
+				return nil, true, err
 			}
-			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), nil
+			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), true, nil
 		} else if remote.Resolved != "" && !strings.HasPrefix(remote.Resolved, "head") {
 			// Backward compatibility kludge for remote-less resolutions created before
 			// BaseRepo started creating resolutions prefixed with `base:`
 			repo, err := FromFullName(remote.Resolved, r.defaultHostname, r.cfg)
 			if err != nil {
-				return nil, err
+				return nil, true, err
 			}
 			// Rewrite resolution, ignore the error as this will keep working
 			// in the future we might add a warning that we couldn't rewrite
 			// it for compatibility
-			_ = git.SetRemoteResolution(remote.Name, "base:"+remote.Resolved)
+			if rewrite {
+				_ = git.SetRemoteResolution(remote.Name, "base:"+remote.Resolved)
+			}
 
-			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), nil
+			return NewWithHost(repo.RepoOwner(), repo.RepoName(), remote.RepoHost()), true, nil
 		}
+	}
+	return nil, false, nil
+}
+
+func (r *ResolvedRemotes) BaseRepo(ctx context.Context, ios *iostreams.IOStreams) (Interface, error) {
+	if repo, resolved, err := r.resolvedBase(true); resolved {
+		return repo, err
 	}
 
 	if !ios.PromptEnabled() {

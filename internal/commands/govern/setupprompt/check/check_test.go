@@ -5,6 +5,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,17 +74,18 @@ func (c *checkEnv) run(t *testing.T) (string, string) {
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
 	mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", testRepo, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ string, _, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+		ExecWithIO(gomock.Any(), "git", gomock.Any(), nil, nil, gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ string, args, _ []string, _ io.Reader, stdout, _ io.Writer) error {
 			if c.gitErr != nil {
 				return c.gitErr
 			}
-			if c.remote == "" {
-				return errors.New("exit status 1")
+			if args[2] == "config" || c.remote == "" {
+				return exitStatus(1)
 			}
-			_, err := io.WriteString(stdout, c.remote+"\n")
+			_, err := io.WriteString(stdout, "origin\t"+c.remote+" (fetch)\norigin\t"+c.remote+" (push)\n")
 			return err
-		})
+		}).
+		AnyTimes()
 
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false,
 		cmdtest.WithConfig(config.NewFromString(c.hosts)),
@@ -147,6 +149,14 @@ func TestCheck_SavesTheAnswer(t *testing.T) {
 			want:    setupoffer.RepoState{Unanswered: true},
 		},
 		{
+			name: "a gitlab.com clone without credentials",
+			arrange: func(c *checkEnv) {
+				c.remote = "git@gitlab.com:group/project.git"
+				c.hosts = ""
+			},
+			want: setupoffer.RepoState{Unanswered: true},
+		},
+		{
 			name:    "a host glab is not logged in to",
 			arrange: func(c *checkEnv) { c.hosts = "hosts:\n  gitlab.com:\n    token: test-token\n" },
 			want:    setupoffer.RepoState{Unanswered: true},
@@ -155,6 +165,7 @@ func TestCheck_SavesTheAnswer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GLAB_CONFIG_DIR", filepath.Join(t.TempDir(), "glab"))
+			t.Setenv("GITLAB_TOKEN", "")
 			c := newCheckEnv()
 			if tt.arrange != nil {
 				tt.arrange(c)
@@ -184,7 +195,8 @@ func TestCheck_TimeoutWhileGitRuns(t *testing.T) {
 		DoAndReturn(func(ctx context.Context, _ string, _, _ []string, _ io.Reader, _, _ io.Writer) error {
 			<-ctx.Done()
 			return ctx.Err()
-		})
+		}).
+		AnyTimes()
 	opts := &options{
 		executor: mExec,
 		config: func() config.Config {
@@ -223,3 +235,10 @@ func TestCheck_KeepsWhatGlabRecordedBefore(t *testing.T) {
 	assert.False(t, c[testRepo].Unanswered)
 	assert.Equal(t, other.Project, c["/work/other"].Project)
 }
+
+// exitStatus stands in for the *exec.ExitError of a git that exits non-zero.
+type exitStatus int
+
+func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)) }
+
+func (s exitStatus) ExitCode() int { return int(s) }

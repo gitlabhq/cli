@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/fallbacksync"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/syncstate"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -76,9 +78,42 @@ func appendToFile(t *testing.T, path string, data []byte) {
 
 // expectRemote makes git report the project as the origin of dir, once.
 func (e *syncAllEnv) expectRemote(dir, project string) {
-	e.mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", dir, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		DoAndReturn(writesStdout("git@" + testHost + ":" + project + ".git\n"))
+	expectGitRemotes(e.mExec, dir, "", [2]string{"origin", "git@" + testHost + ":" + project + ".git"})
+}
+
+// exitStatus stands in for the *exec.ExitError of a git that exits non-zero.
+type exitStatus int
+
+func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)) }
+
+func (s exitStatus) ExitCode() int { return int(s) }
+
+// expectGitRemotes makes git list remotes, each a name and URL, as the remotes
+// of dir, and resolutions as its remote resolutions, once.
+func expectGitRemotes(mExec *cmdtest.MockExecutor, dir, resolutions string, remotes ...[2]string) {
+	var list strings.Builder
+	for _, r := range remotes {
+		fmt.Fprintf(&list, "%[1]s\t%[2]s (fetch)\n%[1]s\t%[2]s (push)\n", r[0], r[1])
+	}
+	mExec.EXPECT().
+		ExecWithIO(gomock.Any(), "git", []string{"-C", dir, "remote", "-v"}, nil, nil, gomock.Any(), gomock.Any()).
+		DoAndReturn(writesStdout(list.String()))
+	resolution := mExec.EXPECT().
+		ExecWithIO(gomock.Any(), "git", []string{"-C", dir, "config", "--get-regexp", git.RemoteResolutionPattern}, nil, nil, gomock.Any(), gomock.Any())
+	if resolutions == "" {
+		resolution.Return(exitStatus(1))
+		return
+	}
+	resolution.DoAndReturn(writesStdout(resolutions))
+}
+
+// expectNoGitRepository makes git report that dir is not in a repository, once.
+func expectNoGitRepository(mExec *cmdtest.MockExecutor, dir string) {
+	for _, args := range [][]string{{"remote", "-v"}, {"rev-parse", "--git-dir"}} {
+		mExec.EXPECT().
+			ExecWithIO(gomock.Any(), "git", append([]string{"-C", dir}, args...), nil, nil, gomock.Any(), gomock.Any()).
+			Return(exitStatus(128))
+	}
 }
 
 // expectTopLevel makes git report top as the top-level folder of dir's
@@ -91,9 +126,7 @@ func (e *syncAllEnv) expectTopLevel(dir, top string) {
 
 // expectNoRepository makes git report that dir is not in a repository, once.
 func (e *syncAllEnv) expectNoRepository(dir string) {
-	e.mExec.EXPECT().
-		ExecWithIO(gomock.Any(), "git", []string{"-C", dir, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-		Return(errors.New("not a git repository"))
+	expectNoGitRepository(e.mExec, dir)
 }
 
 // postedTo returns the tool call of each event posted to the GitLab session
@@ -196,6 +229,52 @@ func TestSync_FolderWithoutProjectIsNotUploaded(t *testing.T) {
 	}
 }
 
+func TestSync_FolderLookedUpAsGlabResolvesTheRepository(t *testing.T) {
+	fork := [][2]string{{"origin", "git@" + testHost + ":jean/my-project.git"}, {"upstream", "git@" + testHost + ":my-group/my-project.git"}}
+	tests := []struct {
+		name        string
+		remotes     [][2]string
+		resolutions string
+		sshConfig   string
+		wantID      int64
+	}{
+		{name: "a fork goes to its upstream", remotes: fork, wantID: 42},
+		{
+			name:        "a remote chosen with glab repo set-default",
+			remotes:     [][2]string{{"origin", "git@" + testHost + ":my-group/sub/project.git"}, {"upstream", "git@" + testHost + ":my-group/my-project.git"}},
+			resolutions: "remote.origin.glab-resolved-base base\n",
+			wantID:      51,
+		},
+		{
+			name:      "a remote through an SSH host alias",
+			remotes:   [][2]string{{"origin", "git@work-gitlab:my-group/sub/project.git"}},
+			sshConfig: "Host work-gitlab\n  HostName " + testHost + "\n",
+			wantID:    51,
+		},
+	}
+	for _, path := range claudeSyncPaths {
+		for _, tt := range tests {
+			t.Run(path.name+"/"+tt.name, func(t *testing.T) {
+				env := newSyncAllEnv(t, true)
+				env.fake.projects["my-group/sub/project"] = 51
+				if tt.sshConfig != "" {
+					require.NoError(t, os.MkdirAll(filepath.Join(env.home, ".ssh"), 0o700))
+					require.NoError(t, os.WriteFile(filepath.Join(env.home, ".ssh", "config"), []byte(tt.sshConfig), 0o600))
+				}
+				expectGitRemotes(env.mExec, "/work/x", tt.resolutions, tt.remotes...)
+				transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_x", "/work/x"})
+
+				path.sync(t, env)
+
+				assert.Equal(t, []string{eventToolInvoked + " toolu_x", eventToolResponse + " toolu_x"},
+					env.fake.postedTo(tt.wantID, fmt.Sprintf("sess-1-%d", tt.wantID)))
+				assert.Equal(t, 2, env.fake.eventsPosted)
+				assertCursorAtEnd(t, transcript)
+			})
+		}
+	}
+}
+
 func TestSync_FolderSeenByTheHookKeepsItsProject(t *testing.T) {
 	env := newSyncAllEnv(t, true)
 	cwd, err := currentCWD()
@@ -240,6 +319,49 @@ func TestSyncAll_CodexShellCallsInOtherFolders(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assertCursorAt(t, "th-1", info.Size())
+}
+
+func TestSyncAll_DiscoveredSessionInAForkGoesToItsUpstream(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))
+	fork, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	remotes := [][2]string{{"origin", "git@" + testHost + ":jean/my-project.git"}, {"upstream", "git@" + testHost + ":my-group/my-project.git"}}
+	expectGitRemotes(env.mExec, fork, "", remotes...)
+	expectGitRemotes(env.mExec, "/work/clone", "", remotes...)
+	writeCodexRollout(t, env.home, "th-1", jsonLines(t,
+		codexSessionMetaLine("th-1", fork, "git@"+testHost+":jean/my-project.git"),
+		codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_fork", "arguments": `{"cmd":"ls"}`}),
+		codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_clone", "arguments": `{"cmd":"ls","workdir":"/work/clone"}`}),
+	))
+
+	_, err = env.exec("--all")
+	require.NoError(t, err)
+
+	upstream := projectRef{Host: testHost, PathWithNamespace: "my-group/my-project"}
+	meta, err := readSessionMeta("th-1")
+	require.NoError(t, err)
+	assert.Equal(t, upstream, meta.project(), "the session's project is the fork's upstream, not the remote Codex recorded")
+	assert.Equal(t, upstream, meta.FirstProject)
+	assert.Equal(t, upstream, meta.Folders[fork])
+	assert.Equal(t, []string{eventToolInvoked + " call_fork", eventToolInvoked + " call_clone"}, env.fake.postedTo(42, "th-1-42"),
+		"another clone of the fork goes to the same part")
+}
+
+func TestSyncAll_DiscoveredSessionWhoseFolderIsGoneUsesTheRecordedRemote(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	require.NoError(t, fallbacksync.SetDiscoveredAgents([]string{"codex"}))
+	gone := filepath.Join(t.TempDir(), "gone")
+	writeCodexRollout(t, env.home, "th-1", jsonLines(t,
+		codexSessionMetaLine("th-1", gone, "git@"+testHost+":my-group/my-project.git"),
+		codexItem(recentTimestamp(), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_1", "arguments": `{"cmd":"ls"}`}),
+	))
+
+	// The executor has no expectations: git does not run in a folder that is gone.
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{eventToolInvoked + " call_1"}, env.fake.postedTo(42, "th-1-42"))
 }
 
 func TestSync_PartRefusedByItsProject(t *testing.T) {
@@ -610,9 +732,7 @@ func TestSync_FolderOutsideTheSessionsTopLevelGroup(t *testing.T) {
 					env.fake.projects[tt.project] = tt.id
 				}
 				env.expectRemote("/work/a", "my-group/my-project")
-				env.mExec.EXPECT().
-					ExecWithIO(gomock.Any(), "git", []string{"-C", "/work/x", "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any()).
-					DoAndReturn(writesStdout(tt.remote + "\n"))
+				expectGitRemotes(env.mExec, "/work/x", "", [2]string{"origin", tt.remote})
 				transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_1", "/work/a"}, claudeCall{"toolu_x", "/work/x"})
 
 				path.sync(t, env)

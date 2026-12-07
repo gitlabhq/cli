@@ -66,28 +66,14 @@ type DefaultFactory struct {
 
 func NewFactory(io *iostreams.IOStreams, resolveRepos bool, cfg config.Config, buildInfo api.BuildInfo) *DefaultFactory {
 	f := &DefaultFactory{
-		io:              io,
-		config:          cfg,
-		resolveRepos:    resolveRepos,
-		buildInfo:       buildInfo,
-		defaultHostname: glinstance.DefaultHostname,
-		defaultProtocol: glinstance.DefaultProtocol,
-		transports:      api.NewTransportCache(),
+		io:           io,
+		config:       cfg,
+		resolveRepos: resolveRepos,
+		buildInfo:    buildInfo,
+		transports:   api.NewTransportCache(),
 	}
 
-	// Fetch the custom host config from env vars, then local config.yml, then global config,yml.
-	customGLHost, hostSource, _ := cfg.GetWithSource("", "host", true)
-	if slices.Contains(config.EnvKeyEquivalence("host"), hostSource) {
-		f.hostEnvVar = hostSource
-	}
-	if customGLHost != "" {
-		if utils.IsValidURL(customGLHost) {
-			var protocol string
-			customGLHost, protocol = glinstance.StripHostProtocol(customGLHost)
-			f.defaultProtocol = protocol
-		}
-		f.defaultHostname = customGLHost
-	}
+	f.defaultHostname, f.defaultProtocol, f.hostEnvVar = hostDefaults(cfg)
 
 	baseRepo, err := f.BaseRepo()
 	if err == nil {
@@ -95,6 +81,24 @@ func NewFactory(io *iostreams.IOStreams, resolveRepos bool, cfg config.Config, b
 	}
 
 	return f
+}
+
+// hostDefaults returns the default host and protocol, and the environment
+// variable that set the host, if one did. It reads the host from environment
+// variables, then the local config.yml, then the global config.yml.
+func hostDefaults(cfg config.Config) (string, string, string) {
+	hostname, protocol, envVar := glinstance.DefaultHostname, glinstance.DefaultProtocol, ""
+	customGLHost, hostSource, _ := cfg.GetWithSource("", "host", true)
+	if slices.Contains(config.EnvKeyEquivalence("host"), hostSource) {
+		envVar = hostSource
+	}
+	if customGLHost != "" {
+		if utils.IsValidURL(customGLHost) {
+			customGLHost, protocol = glinstance.StripHostProtocol(customGLHost)
+		}
+		hostname = customGLHost
+	}
+	return hostname, protocol, envVar
 }
 
 func (f *DefaultFactory) DefaultHostname() string {
@@ -247,19 +251,35 @@ func (f *DefaultFactory) resolveBaseRepoFromRemotes(ctx context.Context) (glrepo
 }
 
 func (f *DefaultFactory) Remotes() (glrepo.Remotes, error) {
+	return resolveRemotes(git.Remotes, f.config, f.defaultHostname, f.hostEnvVar)
+}
+
+func resolveRemotes(readRemotes func() (git.RemoteSet, error), cfg config.Config, defaultHostname, hostEnvVar string) (glrepo.Remotes, error) {
 	hostOverride := ""
-	if !strings.EqualFold(glinstance.DefaultHostname, f.defaultHostname) {
-		hostOverride = f.defaultHostname
+	if !strings.EqualFold(glinstance.DefaultHostname, defaultHostname) {
+		hostOverride = defaultHostname
 	}
 	rr := &remoteResolver{
-		readRemotes:        git.Remotes,
-		getConfig:          f.Config,
+		readRemotes:        readRemotes,
+		getConfig:          func() config.Config { return cfg },
 		parseSSHConfig:     git.ParseSSHConfig,
-		defaultHostname:    f.defaultHostname,
-		hostOverrideEnvVar: f.hostEnvVar,
+		defaultHostname:    defaultHostname,
+		hostOverrideEnvVar: hostEnvVar,
 	}
 	fn := rr.Resolver(hostOverride)
 	return fn()
+}
+
+// LocalBaseRepo returns the repository that BaseRepo resolves from the
+// remotes readRemotes returns, such as those of another folder, when it
+// cannot prompt. Unlike BaseRepo, it never calls the API.
+func LocalBaseRepo(cfg config.Config, readRemotes func() (git.RemoteSet, error)) (glrepo.Interface, error) {
+	hostname, _, hostEnvVar := hostDefaults(cfg)
+	remotes, err := resolveRemotes(readRemotes, cfg, hostname, hostEnvVar)
+	if err != nil {
+		return nil, err
+	}
+	return glrepo.LocalBaseRepo(remotes, hostname, cfg)
 }
 
 func (f *DefaultFactory) Config() config.Config {

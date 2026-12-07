@@ -40,7 +40,7 @@ type agent interface {
 }
 
 func supportedAgents(executor cmdutils.Executor) []agent {
-	return []agent{claudeCode{}, openCode{executor: executor}, codex{executor: executor}, cursor{executor: executor}}
+	return []agent{claudeCode{}, openCode{executor: executor}, codex{}, cursor{}}
 }
 
 // detectAgent returns the agent the hook is running in and its session ID.

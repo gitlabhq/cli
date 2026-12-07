@@ -20,6 +20,10 @@ import (
 // nothing to resolve against.
 var ErrNoGitRemotes = errors.New("no git remotes found")
 
+// ErrNoKnownHostRemote indicates that no git remote points to a GitLab host
+// glab knows.
+var ErrNoKnownHostRemote = errors.New("none of the git remotes configured for this repository point to a known GitLab host")
+
 type remoteResolver struct {
 	readRemotes     func() (git.RemoteSet, error)
 	getConfig       func() config.Config
@@ -170,8 +174,7 @@ func (rr *remoteResolver) Resolver(hostOverride string) func() (glrepo.Remotes, 
 			} else {
 				advice = " Please use `glab auth login` to authenticate and configure a new host for glab.\n\n"
 			}
-			remotesError = errors.New("none of the git remotes configured for this repository point to a known GitLab host." +
-				advice + "Configured remotes: " + resolvedRemotes.UniqueHosts())
+			remotesError = fmt.Errorf("%w.%sConfigured remotes: %s", ErrNoKnownHostRemote, advice, resolvedRemotes.UniqueHosts())
 			return nil, remotesError
 		}
 		return cachedRemotes, nil

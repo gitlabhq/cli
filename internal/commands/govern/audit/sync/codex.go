@@ -16,18 +16,14 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/fallbacksync"
-	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
 // codex syncs Codex sessions, which its Stop hook records and the scheduled
 // job also finds by scanning Codex's rollout files. Their transcript locator
 // is the rollout path.
-type codex struct {
-	executor cmdutils.Executor
-}
+type codex struct{}
 
 func (codex) name() string { return "codex" }
 
@@ -101,15 +97,12 @@ type codexSessionMeta struct {
 	} `json:"git"`
 }
 
-func (c codex) discover(ctx context.Context, known func(string) bool) ([]discoveredSession, error) {
+func (codex) discover(_ context.Context, known func(string) bool) ([]discoveredSession, error) {
 	root, err := codexSessionsDir()
 	if err != nil {
 		return nil, err
 	}
 	var found []discoveredSession
-	// Sessions in the same directory share a remote, so git runs once per
-	// directory in each run.
-	remotes := map[string]string{}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) && path == root {
 			return filepath.SkipAll
@@ -142,18 +135,8 @@ func (c codex) discover(ctx context.Context, known func(string) bool) ([]discove
 			return nil
 		}
 		s := discoveredSession{id: meta.ID, locator: path, dir: meta.CWD}
-		if meta.Git != nil && meta.Git.RepositoryURL != "" {
+		if meta.Git != nil {
 			s.remote = meta.Git.RepositoryURL
-		} else if meta.CWD != "" {
-			remote, ok := remotes[meta.CWD]
-			if !ok {
-				remote, err = gaig.OriginRemote(ctx, c.executor, meta.CWD)
-				if err != nil {
-					dbg.Debugf("codex session %s: %v", meta.ID, err)
-				}
-				remotes[meta.CWD] = remote
-			}
-			s.remote = remote
 		}
 		found = append(found, s)
 		return nil

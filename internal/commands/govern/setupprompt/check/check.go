@@ -43,7 +43,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Use:   "setup-prompt-check <dir>",
 		Short: "Check whether AI Governance is on for the project of a repository. (EXPERIMENTAL)",
 		Long: heredoc.Doc(`
-			Find the GitLab project of the repository in <dir> from its origin remote, ask GitLab whether AI Governance is on for it, and save the answer for the offer to run glab minder setup. glab starts this command in the background, so it prints nothing.
+			Find the GitLab project of the repository in <dir> the way glab resolves the repository, on a GitLab host glab has credentials for, ask GitLab whether AI Governance is on for it, and save the answer for the offer to run glab minder setup. glab starts this command in the background, so it prints nothing.
 		`),
 		Example: heredoc.Doc(`
 			# Check the repository in the current folder
@@ -89,7 +89,7 @@ func (o *options) run(ctx context.Context) error {
 // cannot find counts as no answer, not as AI Governance off, because logging
 // in or adding a remote fixes it, and the check is local and cheap to repeat.
 func (o *options) governed(ctx context.Context) (string, bool, bool) {
-	host, path, err := gaig.ProjectForDir(ctx, o.executor, o.config(), o.dir)
+	host, path, err := gaig.AuthenticatedProjectForDir(ctx, o.executor, o.config(), o.dir)
 	if err != nil {
 		dbg.Debugf("minder setup prompt: %v", err)
 		return "", false, true
