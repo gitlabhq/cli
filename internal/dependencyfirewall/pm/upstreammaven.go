@@ -14,7 +14,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
-// mavenUpstreamProxy follows Maven 3.9's proxy selection (verified against
+// mavenUpstreamProxyFor follows Maven 3.9's proxy selection (verified against
 // Maven 3.9.16 and maven-resolver 1.9.27). Maven reads the <proxy> entries of
 // the user settings file, then those of the global settings file whose id the
 // user file does not use, and drops the inactive ones. For an https
@@ -22,21 +22,24 @@ import (
 // the host, else the first such http proxy. Other protocols and HTTPS_PROXY
 // are ignored, and Maven always reaches the proxy itself over plain HTTP.
 // It doesn't read .mvn/maven.config, or a settings file inside the project.
-func mavenUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
-	// mvn's launcher puts MAVEN_ARGS ahead of the command line, and Maven
-	// takes the first -s or -gs.
-	cli := append(strings.Fields(lookupEnv(environ, "MAVEN_ARGS")), args...)
+//
+// With wrapper set, the global settings come from the Maven distribution the
+// project's wrapper pins, not the mvn on PATH.
+func mavenUpstreamProxyFor(environ []string, dir string, args []string, wrapper bool) (upstreamProxy, bool, error) {
+	// The launcher puts its environment arguments ahead of the command line,
+	// and Maven takes the first -s or -gs.
+	cli := mavenLauncherArgs(environ, dir, args, wrapper)
 	props := mavenProperties(environ, cli)
 
 	// Setup's lookup without .mvn/maven.config: a project must not choose the
 	// file that supplies proxy credentials.
 	base := mavenBaseDir(environ, dir, args)
-	userFile, _ := mavenUserSettingsFrom(environ, dir, args, base, nil)
+	userFile, _ := mavenUserSettingsFrom(environ, dir, args, base, nil, wrapper)
 	globalFile, globalSet := mavenOption(cli, "-gs", "--global-settings", false)
 	if globalSet {
-		globalFile = expandMavenExpressions(globalFile, environ, dir, base, props)
+		globalFile = expandMavenExpressions(globalFile, environ, dir, base, props, wrapper)
 	} else {
-		globalFile = mavenGlobalSettings(environ, props)
+		globalFile = mavenGlobalSettingsFor(environ, dir, props, wrapper)
 	}
 
 	files := newConfigFiles(dir)
@@ -231,13 +234,21 @@ func jvmJoin(dir string, names ...string) string {
 	return strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + filepath.Join(names...)
 }
 
-// mavenGlobalSettings returns conf/settings.xml of the Maven installation
-// that runs: -Dmaven.conf, else the installation holding the mvn found on
-// PATH. The mvn launcher derives its home from its own location and ignores
-// MAVEN_HOME.
-func mavenGlobalSettings(environ []string, props map[string]string) string {
+// mavenGlobalSettingsFor returns conf/settings.xml of the Maven installation
+// that runs: -Dmaven.conf, else the distribution the wrapper in dir pins when
+// wrapper is set, else the installation holding the mvn found on PATH. The
+// mvn launcher derives its home from its own location and ignores MAVEN_HOME.
+func mavenGlobalSettingsFor(environ []string, dir string, props map[string]string, wrapper bool) string {
 	if conf, ok := props["maven.conf"]; ok {
 		return jvmJoin(conf, "settings.xml")
+	}
+	if wrapper {
+		home, err := mavenWrapperHome(environ, dir)
+		if err != nil {
+			dbg.Debugf("dependency firewall: not reading the maven global settings, as the wrapper's Maven distribution is unknown: %v", err)
+			return ""
+		}
+		return filepath.Join(home, "conf", "settings.xml")
 	}
 	bin, ok := lookPathIn(environ, "mvn")
 	if !ok {

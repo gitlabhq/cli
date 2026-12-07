@@ -701,7 +701,7 @@ func TestMavenUpstreamProxyIgnoresMavenConfig(t *testing.T) {
 		"outside.xml":            mavenSettingsXML("<proxy><id>outside</id><host>outside</host><port>2</port></proxy>"),
 	}, func(s string) string { return s })
 
-	_, ok, err := mavenUpstreamProxy([]string{"MAVEN_OPTS=-Duser.home=" + filepath.Join(root, "home")}, filepath.Join(root, "proj"), []string{"verify"})
+	_, ok, err := mavenUpstreamProxyFor([]string{"MAVEN_OPTS=-Duser.home=" + filepath.Join(root, "home")}, filepath.Join(root, "proj"), []string{"verify"}, false)
 
 	require.NoError(t, err)
 	assert.False(t, ok, "a project's maven.config must not choose the file that supplies proxy credentials")

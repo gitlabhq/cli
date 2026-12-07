@@ -44,7 +44,7 @@ func UpstreamRootCAs(env []string, dir, caCertPath string, logf func(string, ...
 }
 
 func jobJVMTrustAnchors(env []string, dir string) ([]*x509.Certificate, error) {
-	maven := mavenTrustProps(env, dir, nil, mavenArgProperties(env, dir, nil))
+	maven := mavenTrustProps(env, dir, nil, mavenArgProperties(env, dir, nil, false))
 	certs, err := jvmTrustAnchors(env, dir, maven)
 	if gradle := gradleTrustProps(env); !maps.Equal(gradle, maven) {
 		more, moreErr := jvmTrustAnchors(env, dir, gradle)
@@ -56,7 +56,7 @@ func jobJVMTrustAnchors(env []string, dir string) ([]*x509.Certificate, error) {
 func WarnJobTrustStoreOverrides(env []string, dir string, warnf func(string, ...any)) {
 	logWarnings(warnf, errors.Join(
 		jvmTrustStoreOverride(env, "mvn", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "_JAVA_OPTIONS"),
-		argTrustStoreOverride(mavenArgProperties(env, dir, nil), "-D%s in .mvn/maven.config or MAVEN_ARGS replaces glab's truststore on Maven 3, so mvn cannot trust the dependency firewall proxy there; set it in MAVEN_OPTS instead"),
+		argTrustStoreOverride(mavenArgProperties(env, dir, nil, false), "-D%s in .mvn/maven.config or MAVEN_ARGS replaces glab's truststore on Maven 3, so mvn cannot trust the dependency firewall proxy there; set it in MAVEN_OPTS instead"),
 		jvmTrustStoreOverride(env, "gradle", "GRADLE_OPTS", "_JAVA_OPTIONS"),
 	))
 }

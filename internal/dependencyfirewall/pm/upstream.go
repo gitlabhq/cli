@@ -385,7 +385,7 @@ func (cargoManager) resolveUpstreamProxy(environ []string, dir string, _ []strin
 func (*mavenManager) proxyVariables() []string { return nil }
 
 func (*mavenManager) proxyConfigFiles() []string {
-	return []string{"~/.m2/settings.xml", "${maven.home}/conf/settings.xml"}
+	return []string{"~/.m2/settings.xml", "${maven.home}/conf/settings.xml of the Maven installation or of the distribution the Maven Wrapper pins"}
 }
 
 func (*mavenManager) proxyHelpNote() string {
@@ -394,8 +394,8 @@ func (*mavenManager) proxyHelpNote() string {
 
 // resolveUpstreamProxy for Maven: the active <proxy> in the user and global
 // settings files.
-func (*mavenManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
-	return mavenUpstreamProxy(environ, dir, args)
+func (m *mavenManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+	return mavenUpstreamProxyFor(environ, dir, args, m.wrapper)
 }
 
 func (*gradleManager) proxyVariables() []string { return nil }

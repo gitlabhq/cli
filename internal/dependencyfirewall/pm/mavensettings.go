@@ -25,21 +25,36 @@ import (
 // there is none, following Maven's own precedence, and whether -s or
 // --settings named it rather than it being the default.
 func mavenUserSettingsFile(environ []string, dir string, args []string) (string, bool) {
+	return mavenUserSettingsFileFor(environ, dir, args, false)
+}
+
+func mavenUserSettingsFileFor(environ []string, dir string, args []string, wrapper bool) (string, bool) {
 	base := mavenBaseDir(environ, dir, args)
-	return mavenUserSettingsFrom(environ, dir, args, base, mavenConfigArgs(base))
+	return mavenUserSettingsFrom(environ, dir, args, base, mavenConfigArgs(base), wrapper)
+}
+
+// mavenLauncherArgs returns the environment arguments the launcher reads,
+// followed by the real command line. A jar-based wrapper reads MAVEN_CONFIG;
+// a script-only wrapper and mvn read MAVEN_ARGS.
+func mavenLauncherArgs(environ []string, dir string, args []string, wrapper bool) []string {
+	name := "MAVEN_ARGS"
+	if wrapper && mavenWrapperUsesMavenConfig(dir) {
+		name = "MAVEN_CONFIG"
+	}
+	return append(strings.Fields(lookupEnv(environ, name)), args...)
 }
 
 // mavenUserSettingsFrom is mavenUserSettingsFile with the project's
 // .mvn/maven.config arguments passed in, or nil to leave project input out.
-func mavenUserSettingsFrom(environ []string, dir string, args []string, base string, config []string) (string, bool) {
-	cli := append(strings.Fields(lookupEnv(environ, "MAVEN_ARGS")), args...)
+func mavenUserSettingsFrom(environ []string, dir string, args []string, base string, config []string, wrapper bool) (string, bool) {
+	cli := mavenLauncherArgs(environ, dir, args, wrapper)
 	// Maven takes the first -s, reading the command line before maven.config,
 	// but applies maven.config's -D first so the command line's override them.
 	props := mavenProperties(environ, append(config, cli...))
 	cli = append(cli, config...)
 
 	if path, ok := mavenOption(cli, "-s", "--settings", true); ok {
-		path = expandMavenExpressions(path, environ, dir, base, props)
+		path = expandMavenExpressions(path, environ, dir, base, props, wrapper)
 		// An empty path resolves to dir, as Maven's does, so it fails to merge
 		// visibly rather than being skipped. Java resolves a relative path
 		// against the physical working directory and drops trailing separators.
@@ -103,7 +118,7 @@ var mavenExpression = regexp.MustCompile(`\$\{([^}]*)\}`)
 // session.rootDirectory), user.home, user.dir and -D properties in an option
 // value, and leaves any other expression as written, as Maven does with one it
 // can't resolve.
-func expandMavenExpressions(value string, environ []string, dir, base string, props map[string]string) string {
+func expandMavenExpressions(value string, environ []string, dir, base string, props map[string]string, wrapper bool) string {
 	return mavenExpression.ReplaceAllStringFunc(value, func(expr string) string {
 		name := expr[2 : len(expr)-1]
 		if key, ok := strings.CutPrefix(name, "env."); ok {
@@ -117,8 +132,9 @@ func expandMavenExpressions(value string, environ []string, dir, base string, pr
 			return base
 		case "session.rootDirectory":
 			// Maven 3.9 fails on it when no .mvn directory marks the root, and
-			// finds the root without MAVEN_BASEDIR, from a -f in MAVEN_ARGS too.
-			mavenArgs := strings.Fields(lookupEnv(environ, "MAVEN_ARGS"))
+			// finds the root without MAVEN_BASEDIR, from a -f in the launcher's
+			// environment arguments too.
+			mavenArgs := mavenLauncherArgs(environ, dir, nil, wrapper)
 			if lookupEnv(environ, "MAVEN_BASEDIR") != "" || slices.Contains(mavenArgs, "-f") || slices.Contains(mavenArgs, "--file") || !isDir(filepath.Join(base, ".mvn")) {
 				return expr
 			}
@@ -154,11 +170,17 @@ func mavenGlobalSettingsFile(environ []string, dir string, args []string, mvnPat
 	if err != nil {
 		return "", err
 	}
+	return mavenGlobalSettingsFileIn(environ, dir, args, home, rcFiles, false)
+}
+
+// mavenGlobalSettingsFileIn is mavenGlobalSettingsFile for the install at
+// home, whose launcher sources rcFiles.
+func mavenGlobalSettingsFileIn(environ []string, dir string, args []string, home string, rcFiles []string, wrapper bool) (string, error) {
 	if err := mavenRCOverride(environ, rcFiles); err != nil {
 		return "", err
 	}
 	base := mavenBaseDir(environ, dir, args)
-	cli := append(strings.Fields(lookupEnv(environ, "MAVEN_ARGS")), args...)
+	cli := mavenLauncherArgs(environ, dir, args, wrapper)
 	config := mavenConfigArgs(base)
 	props := mavenProperties(environ, append(config, cli...))
 	cli = append(cli, config...)
@@ -167,7 +189,7 @@ func mavenGlobalSettingsFile(environ []string, dir string, args []string, mvnPat
 		return "", errors.New("quoted maven arguments")
 	}
 	if path, ok := mavenOption(cli, "-gs", "--global-settings", false); ok {
-		path = expandMavenExpressions(path, environ, dir, base, props)
+		path = expandMavenExpressions(path, environ, dir, base, props, wrapper)
 		if path == "" {
 			return "", errors.New("empty -gs value")
 		}
@@ -236,7 +258,7 @@ func mavenHome(mvnPath string) (string, []string, error) {
 		home = brew
 	}
 	if err := mavenCheckInstall(home); err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("the mvn on PATH: %w", err)
 	}
 	return home, rcFiles, nil
 }
@@ -259,7 +281,7 @@ func mavenCheckInstall(home string) error {
 		minor, err := strconv.Atoi(m[1])
 		return err == nil && minor >= 9
 	}) {
-		return errors.New("the mvn on PATH isn't Maven 3.9 or a later 3.x")
+		return errors.New("isn't Maven 3.9 or a later 3.x")
 	}
 	m2, err := os.ReadFile(filepath.Join(home, "bin", "m2.conf"))
 	if err != nil {

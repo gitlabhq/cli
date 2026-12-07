@@ -645,9 +645,9 @@ func TestOwnProxyConfigFilesAreRead(t *testing.T) {
 		"$CARGO_HOME/config.toml":             {path: "cargo/config.toml", content: "[http]\nproxy = \"http://own:1\"\n", key: "http.proxy", env: []string{"CARGO_HOME=$ROOT/cargo"}},
 		"~/.gitconfig":                        {path: "home/.gitconfig", content: "[http]\n\tproxy = http://own:1\n", key: "http.proxy"},
 		"~/.m2/settings.xml":                  {path: "home/.m2/settings.xml", content: mavenSettings, key: "proxy own", env: []string{mavenUserHome}},
-		"${maven.home}/conf/settings.xml":     {path: "maven/conf/settings.xml", content: mavenSettings, key: "proxy own", env: []string{mavenUserHome, "PATH=$ROOT/maven/bin"}, extra: mavenInstall("maven", map[string]string{})},
 		"$GRADLE_USER_HOME/gradle.properties": {path: "guh/gradle.properties", content: gradleProperties, key: "systemProp.https.proxyHost", env: []string{gradleUserHome}},
-		"the gradle.properties of the Gradle installation or of the distribution the Gradle Wrapper pins": {path: "gradle/gradle.properties", content: gradleProperties, key: "systemProp.https.proxyHost", env: []string{gradleUserHome, "PATH=$ROOT/gradle/bin"}, extra: map[string]string{"gradle/bin/gradle": ""}},
+		"the gradle.properties of the Gradle installation or of the distribution the Gradle Wrapper pins":         {path: "gradle/gradle.properties", content: gradleProperties, key: "systemProp.https.proxyHost", env: []string{gradleUserHome, "PATH=$ROOT/gradle/bin"}, extra: map[string]string{"gradle/bin/gradle": ""}},
+		"${maven.home}/conf/settings.xml of the Maven installation or of the distribution the Maven Wrapper pins": {path: "maven/conf/settings.xml", content: mavenSettings, key: "proxy own", env: []string{mavenUserHome, "PATH=$ROOT/maven/bin"}, extra: mavenInstall("maven", map[string]string{})},
 	}
 	managers := []PackageManager{NPM(), Yarn(), Cargo(), Maven(), Gradle()}
 	if runtime.GOOS != "windows" {

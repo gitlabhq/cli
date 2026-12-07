@@ -31,6 +31,11 @@ type mavenManager struct {
 	// CATrustEnviron runs, and filled once the settings Maven reads are known.
 	mirrors  *proxy.MavenMirrors
 	lookPath func(file string) (string, error)
+	// wrapper makes the global settings come from the Maven distribution the
+	// project's wrapper pins, not from an mvn on PATH.
+	wrapper bool
+	// settingsArgs are the -s and -gs options CATrustEnviron put in MAVEN_ARGS.
+	settingsArgs string
 }
 
 // Maven returns a fresh maven package manager (it stashes the proxy URL from
@@ -41,6 +46,52 @@ func Maven() PackageManager {
 
 func (m *mavenManager) Name() string   { return "maven" }
 func (m *mavenManager) Binary() string { return "mvn" }
+
+// mvnwManager is mavenManager running the mvnw script in the working
+// directory, never one on PATH. The script downloads the Maven distribution it
+// pins, which can be a plain curl or wget run, so the proxy and the CA bundle
+// also go to those through the variables they read.
+type mvnwManager struct{ *mavenManager }
+
+// Mvnw returns the package manager for the Maven Wrapper.
+func Mvnw() PackageManager {
+	return mvnwManager{&mavenManager{mirrors: &proxy.MavenMirrors{}, lookPath: exec.LookPath, wrapper: true}}
+}
+
+func (mvnwManager) Name() string   { return "mvnw" }
+func (mvnwManager) Binary() string { return "mvnw" }
+
+// ResolveBinary returns the mvnw script in dir. It fails before the script runs
+// when the Maven it pins would ignore the firewall's MAVEN_ARGS.
+func (mvnwManager) ResolveBinary(dir string) (string, error) {
+	script, err := resolveWrapperScript(dir, "mvnw", "mvnw.cmd")
+	if err != nil {
+		return "", err
+	}
+	return script, mavenWrapperCheckVersion(dir)
+}
+
+func (m mvnwManager) Environment(proxyURL string) []string {
+	m.mavenManager.Environment(proxyURL)
+	return []string{
+		"https_proxy=" + proxyURL,
+		"http_proxy=" + proxyURL,
+	}
+}
+
+// CATrustEnviron also passes the firewall's settings in MAVEN_CONFIG, for a
+// wrapper that starts Maven from maven-wrapper.jar: that launcher skips the
+// bin/mvn script that reads MAVEN_ARGS, and puts MAVEN_CONFIG on Maven's
+// command line instead (MWRAPPER-110).
+func (m mvnwManager) CATrustEnviron(caPath string) []string {
+	env := append(m.mavenManager.CATrustEnviron(caPath), "SSL_CERT_FILE="+caPath)
+	if m.settingsArgs != "" {
+		env = append(env, prependEnv("MAVEN_CONFIG", m.settingsArgs))
+	}
+	return env
+}
+
+func (mvnwManager) ExistingBundleVars() []string { return []string{"SSL_CERT_FILE"} }
 
 // SetArgs stashes the mvn arguments so CATrustEnviron can merge the caller's
 // settings file into the firewall's.
@@ -58,7 +109,7 @@ func (m *mavenManager) userSettingsFile() (string, bool) {
 		dbg.Debugf("dependency firewall: could not get the working directory to resolve the maven settings file: %v; treating the caller as having no settings file", err)
 		return "", false
 	}
-	return mavenUserSettingsFile(os.Environ(), dir, m.args)
+	return mavenUserSettingsFileFor(os.Environ(), dir, m.args, m.wrapper)
 }
 
 // mavenInfoOnly reports whether arg makes mvn print its version or help and
@@ -73,9 +124,9 @@ func mavenInfoOnly(arg string) bool {
 	return len(arg) > 1 && arg[0] == '-' && (arg[1] == 'v' || arg[1] == 'h')
 }
 
-// mavenArgs returns MAVEN_ARGS, the command line and the project's
-// .mvn/maven.config in the order mvn reads them, or nil without a working
-// directory.
+// mavenArgs returns the launcher's environment arguments, the command line and
+// the project's .mvn/maven.config in the order mvn reads them, or nil without a
+// working directory.
 func (m *mavenManager) mavenArgs() []string {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -83,7 +134,7 @@ func (m *mavenManager) mavenArgs() []string {
 		return nil
 	}
 	environ := os.Environ()
-	cli := append(strings.Fields(lookupEnv(environ, "MAVEN_ARGS")), m.args...)
+	cli := mavenLauncherArgs(environ, dir, m.args, m.wrapper)
 	return append(cli, mavenConfigArgs(mavenBaseDir(environ, dir, m.args))...)
 }
 
@@ -142,6 +193,7 @@ func (m *mavenManager) CATrustEnviron(caPath string) []string {
 		if global, ok := m.pinGlobalSettings(userSettings, caPath+".global-settings.xml"); ok {
 			args += " -gs " + global
 		}
+		m.settingsArgs = args
 		env = append(env, mavenArgsEnv(args))
 	}
 
@@ -178,7 +230,7 @@ func (m *mavenManager) CleanupCAFiles(caPath string) {
 // error also reports a truststore option in MAVEN_DEBUG_OPTS, _JAVA_OPTIONS
 // or mvn's own arguments, which replaces glab's in the child.
 func (m *mavenManager) upstreamTrustAnchors(env []string, dir string, args []string) ([]*x509.Certificate, error) {
-	argProps := mavenArgProperties(env, dir, args)
+	argProps := mavenArgProperties(env, dir, args, m.wrapper)
 	certs, err := jvmTrustAnchors(env, dir, mavenTrustProps(env, dir, args, argProps))
 	return certs, errors.Join(err,
 		jvmTrustStoreOverride(env, "mvn", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "_JAVA_OPTIONS"),
@@ -230,13 +282,23 @@ func (m *mavenManager) pinGlobalSettings(user []byte, path string) (string, bool
 // globalSettings returns the global settings.xml Maven reads, or nil when
 // there is none.
 func (m *mavenManager) globalSettings(dir string) ([]byte, error) {
-	mvn, err := m.lookPath(m.Binary())
-	if err != nil {
-		return nil, fmt.Errorf("could not find %s: %w", m.Binary(), err)
-	}
-	path, err := mavenGlobalSettingsFile(os.Environ(), dir, m.args, mvn)
-	if err != nil {
-		return nil, err
+	var path string
+	if m.wrapper {
+		home, err := mavenWrapperHome(os.Environ(), dir)
+		if err != nil {
+			return nil, err
+		}
+		if path, err = mavenGlobalSettingsFileIn(os.Environ(), dir, m.args, home, mavenSystemRCFiles, m.wrapper); err != nil {
+			return nil, err
+		}
+	} else {
+		mvn, err := m.lookPath(m.Binary())
+		if err != nil {
+			return nil, fmt.Errorf("could not find %s: %w", m.Binary(), err)
+		}
+		if path, err = mavenGlobalSettingsFile(os.Environ(), dir, m.args, mvn); err != nil {
+			return nil, err
+		}
 	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -259,11 +321,15 @@ func mavenSettingsError(err error) string {
 // first occurrence of a repeated option, and its launcher expands MAVEN_ARGS
 // ahead of the command line, so putting the firewall's -s first is what makes
 // it win over a settings file the caller passed either way.
-func mavenArgsEnv(extra string) string {
-	if existing := os.Getenv("MAVEN_ARGS"); existing != "" {
-		return "MAVEN_ARGS=" + extra + " " + existing
+func mavenArgsEnv(extra string) string { return prependEnv("MAVEN_ARGS", extra) }
+
+// prependEnv returns the name=value entry with extra ahead of any value name
+// already has.
+func prependEnv(name, extra string) string {
+	if existing := os.Getenv(name); existing != "" {
+		return name + "=" + extra + " " + existing
 	}
-	return "MAVEN_ARGS=" + extra
+	return name + "=" + extra
 }
 
 // MavenJobArgsEnv returns the MAVEN_ARGS entry that routes every mvn in a job
