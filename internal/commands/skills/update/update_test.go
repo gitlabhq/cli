@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/bundled"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -25,9 +27,12 @@ func installedSkill(t *testing.T, parent, name, body string) string {
 	return dir
 }
 
-func pointDiscoveryAt(t *testing.T, scratch string) {
-	t.Helper()
-	installed.StubCandidateLocations(t, scratch)
+func pointDiscoveryAt(scratch string) func(cmdutils.Factory) *cobra.Command {
+	return func(f cmdutils.Factory) *cobra.Command {
+		return newCmd(f, func() ([]installed.Skill, error) {
+			return installed.DiscoverIn([]installed.Location{{Dir: scratch, Scope: installed.ScopeProject}})
+		})
+	}
 }
 
 func TestUpdate_missingNameAndAllErrors(t *testing.T) {
@@ -45,18 +50,19 @@ func TestUpdate_nameAndAllConflictErrors(t *testing.T) {
 }
 
 func TestUpdate_unknownNameErrors(t *testing.T) {
-	scratch := t.TempDir()
-	pointDiscoveryAt(t, scratch)
+	t.Parallel()
 
-	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	scratch := t.TempDir()
+
+	exec := cmdtest.SetupCmdForTest(t, pointDiscoveryAt(scratch), false)
 	_, err := exec("not-a-real-skill")
 	require.Error(t, err)
 	assert.EqualError(t, err, `skill "not-a-real-skill" is not installed in any known location. Run 'glab skills install not-a-real-skill' first`)
 }
 
 func TestUpdate_overwritesDivergedFiles(t *testing.T) {
-	// Use a known bundled skill name so installed.Discover() classifies
-	// the on-disk copy as a bundled skill and registry.Get can resolve it.
+	t.Parallel()
+
 	bs, err := bundled.All()
 	require.NoError(t, err)
 	require.NotEmpty(t, bs, "this test relies on at least one bundled skill being available")
@@ -64,9 +70,8 @@ func TestUpdate_overwritesDivergedFiles(t *testing.T) {
 
 	scratch := t.TempDir()
 	skillDir := installedSkill(t, scratch, name, "old content that doesn't match the embedded version")
-	pointDiscoveryAt(t, scratch)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	exec := cmdtest.SetupCmdForTest(t, pointDiscoveryAt(scratch), false)
 	_, err = exec(name)
 	require.NoError(t, err)
 
@@ -76,6 +81,8 @@ func TestUpdate_overwritesDivergedFiles(t *testing.T) {
 }
 
 func TestUpdate_skipsAlreadyUpToDate(t *testing.T) {
+	t.Parallel()
+
 	bs, err := bundled.All()
 	require.NoError(t, err)
 	require.NotEmpty(t, bs)
@@ -89,9 +96,8 @@ func TestUpdate_skipsAlreadyUpToDate(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, content, 0o644))
 	}
-	pointDiscoveryAt(t, scratch)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	exec := cmdtest.SetupCmdForTest(t, pointDiscoveryAt(scratch), false)
 	out, err := exec(name)
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "already up to date")
@@ -102,6 +108,8 @@ func TestUpdate_skipsAlreadyUpToDate(t *testing.T) {
 // the fix the on-disk hash would perpetually differ from the source
 // and the skill would show as outdated even after a successful update.
 func TestUpdate_removesStaleFiles(t *testing.T) {
+	t.Parallel()
+
 	bs, err := bundled.All()
 	require.NoError(t, err)
 	require.NotEmpty(t, bs)
@@ -111,9 +119,8 @@ func TestUpdate_removesStaleFiles(t *testing.T) {
 	skillDir := installedSkill(t, scratch, name, "stale SKILL.md")
 	stalePath := filepath.Join(skillDir, "removed-upstream.txt")
 	require.NoError(t, os.WriteFile(stalePath, []byte("ghost"), 0o644))
-	pointDiscoveryAt(t, scratch)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	exec := cmdtest.SetupCmdForTest(t, pointDiscoveryAt(scratch), false)
 	_, err = exec(name)
 	require.NoError(t, err)
 
@@ -122,6 +129,8 @@ func TestUpdate_removesStaleFiles(t *testing.T) {
 }
 
 func TestUpdate_allUpdatesEveryInstalledSkill(t *testing.T) {
+	t.Parallel()
+
 	bs, err := bundled.All()
 	require.NoError(t, err)
 	if len(bs) < 2 {
@@ -132,12 +141,36 @@ func TestUpdate_allUpdatesEveryInstalledSkill(t *testing.T) {
 	for _, b := range bs {
 		installedSkill(t, scratch, b.Name, "stale")
 	}
-	pointDiscoveryAt(t, scratch)
 
-	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	exec := cmdtest.SetupCmdForTest(t, pointDiscoveryAt(scratch), false)
 	out, err := exec("--all")
 	require.NoError(t, err)
 	for _, b := range bs {
 		assert.Contains(t, out.String(), "Updated "+b.Name)
 	}
+}
+
+func TestUpdate_discoversHomeAtExecution(t *testing.T) {
+	t.Chdir(t.TempDir())
+	originalHome := t.TempDir()
+	t.Setenv("HOME", originalHome)
+	t.Setenv("USERPROFILE", originalHome)
+
+	bs, err := bundled.All()
+	require.NoError(t, err)
+	require.NotEmpty(t, bs)
+	updatedHome := t.TempDir()
+	skillDir := installedSkill(t, filepath.Join(updatedHome, ".agents", "skills"), bs[0].Name, "stale content")
+
+	exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+		cmd := NewCmd(f)
+		t.Setenv("HOME", updatedHome)
+		t.Setenv("USERPROFILE", updatedHome)
+		return cmd
+	}, false)
+	_, err = exec(bs[0].Name)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	require.NoError(t, err)
+	assert.Equal(t, bs[0].Files["SKILL.md"], got)
 }

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"testing"
 
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/bundled"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/remote"
@@ -35,19 +34,22 @@ type Skill struct {
 	Hash   string
 }
 
-// Discover walks both well-known skill locations and returns every
-// subdirectory whose name matches a known bundled or remote skill.
-// Missing locations (no git repo, no ~/.agents/skills/) contribute
-// zero entries and are not errors.
+// Discover looks for installed skills in the current project and user directories.
 func Discover() ([]Skill, error) {
+	return DiscoverIn(defaultLocations())
+}
+
+// DiscoverIn looks for installed known skills in the provided locations.
+// Missing directories contribute no entries and are not errors.
+func DiscoverIn(locations []Location) ([]Skill, error) {
 	known, err := buildKnownNames()
 	if err != nil {
 		return nil, err
 	}
 
 	var out []Skill
-	for _, loc := range candidateLocations() {
-		entries, err := readSkillDirs(loc.dir)
+	for _, loc := range locations {
+		entries, err := readSkillDirs(loc.Dir)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +58,7 @@ func Discover() ([]Skill, error) {
 			if !ok {
 				continue
 			}
-			s, err := readInstalled(loc.dir, dirName, loc.scope, src)
+			s, err := readInstalled(loc.Dir, dirName, loc.Scope, src)
 			if err != nil {
 				return nil, err
 			}
@@ -72,34 +74,19 @@ func Discover() ([]Skill, error) {
 	return out, nil
 }
 
-type location struct {
-	dir   string
-	scope Scope
+// Location identifies an installed skills directory and its scope.
+type Location struct {
+	Dir   string
+	Scope Scope
 }
 
-// Overridable so tests can point at scratch dirs instead of ~/ and the repo root.
-var candidateLocationsFn = defaultCandidateLocations
-
-func candidateLocations() []location { return candidateLocationsFn() }
-
-// StubCandidateLocations points Discover at dir for the duration of the test.
-// Exposed for cross-package tests (e.g. the update command).
-func StubCandidateLocations(tb testing.TB, dir string) {
-	tb.Helper()
-	old := candidateLocationsFn
-	candidateLocationsFn = func() []location {
-		return []location{{dir: dir, scope: ScopeProject}}
-	}
-	tb.Cleanup(func() { candidateLocationsFn = old })
-}
-
-func defaultCandidateLocations() []location {
-	var out []location
+func defaultLocations() []Location {
+	var out []Location
 	if root, err := git.ToplevelDir(); err == nil {
-		out = append(out, location{filepath.Join(root, skillsRelDir), ScopeProject})
+		out = append(out, Location{Dir: filepath.Join(root, skillsRelDir), Scope: ScopeProject})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		out = append(out, location{filepath.Join(home, skillsRelDir), ScopeGlobal})
+		out = append(out, Location{Dir: filepath.Join(home, skillsRelDir), Scope: ScopeGlobal})
 	}
 	return out
 }

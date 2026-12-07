@@ -13,15 +13,6 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/skill"
 )
 
-// stubLocations points the discovery walker at the supplied scratch
-// dirs instead of the developer's real ~/ and repo root.
-func stubLocations(t *testing.T, locs ...location) {
-	t.Helper()
-	old := candidateLocationsFn
-	candidateLocationsFn = func() []location { return locs }
-	t.Cleanup(func() { candidateLocationsFn = old })
-}
-
 // writeSkill seeds a single skill directory under dir with the given files.
 func writeSkill(t *testing.T, dir, name string, files map[string]string) {
 	t.Helper()
@@ -35,14 +26,15 @@ func writeSkill(t *testing.T, dir, name string, files map[string]string) {
 }
 
 func TestDiscover_findsKnownBundledSkill(t *testing.T) {
+	t.Parallel()
 	scratch := t.TempDir()
 	writeSkill(t, scratch, "glab", map[string]string{
 		"SKILL.md":     "stale content",
 		"references/x": "extra",
 	})
-	stubLocations(t, location{dir: scratch, scope: ScopeProject})
+	locs := []Location{{Dir: scratch, Scope: ScopeProject}}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "glab", got[0].Name)
@@ -53,44 +45,48 @@ func TestDiscover_findsKnownBundledSkill(t *testing.T) {
 }
 
 func TestDiscover_ignoresUnknownDirectories(t *testing.T) {
+	t.Parallel()
 	scratch := t.TempDir()
 	writeSkill(t, scratch, "user-authored", map[string]string{"SKILL.md": "anything"})
-	stubLocations(t, location{dir: scratch, scope: ScopeProject})
+	locs := []Location{{Dir: scratch, Scope: ScopeProject}}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
 
 func TestDiscover_ignoresDotGlabDirectory(t *testing.T) {
+	t.Parallel()
 	scratch := t.TempDir()
 	writeSkill(t, scratch, ".glab", map[string]string{"bookkeeping.json": "{}"})
-	stubLocations(t, location{dir: scratch, scope: ScopeProject})
+	locs := []Location{{Dir: scratch, Scope: ScopeProject}}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
 
 func TestDiscover_missingLocationsAreNotErrors(t *testing.T) {
-	stubLocations(t, location{dir: filepath.Join(t.TempDir(), "does-not-exist"), scope: ScopeProject})
+	t.Parallel()
+	locs := []Location{{Dir: filepath.Join(t.TempDir(), "does-not-exist"), Scope: ScopeProject}}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
 
 func TestDiscover_walksMultipleLocations(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	global := t.TempDir()
 	writeSkill(t, project, "glab", map[string]string{"SKILL.md": "p"})
 	writeSkill(t, global, "glab-stack", map[string]string{"SKILL.md": "g"})
-	stubLocations(t,
-		location{dir: project, scope: ScopeProject},
-		location{dir: global, scope: ScopeGlobal},
-	)
+	locs := []Location{
+		{Dir: project, Scope: ScopeProject},
+		{Dir: global, Scope: ScopeGlobal},
+	}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	// Sorted by name.
@@ -101,16 +97,17 @@ func TestDiscover_walksMultipleLocations(t *testing.T) {
 }
 
 func TestDiscover_sameNameInBothScopes(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	global := t.TempDir()
 	writeSkill(t, project, "glab", map[string]string{"SKILL.md": "project"})
 	writeSkill(t, global, "glab", map[string]string{"SKILL.md": "global"})
-	stubLocations(t,
-		location{dir: project, scope: ScopeProject},
-		location{dir: global, scope: ScopeGlobal},
-	)
+	locs := []Location{
+		{Dir: project, Scope: ScopeProject},
+		{Dir: global, Scope: ScopeGlobal},
+	}
 
-	got, err := Discover()
+	got, err := DiscoverIn(locs)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	// Same name, sorted by scope ("global" < "project" lexicographically).

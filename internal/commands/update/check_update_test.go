@@ -218,6 +218,37 @@ func TestCheckUpdate_usesInjectedSkillDiscoverer(t *testing.T) {
 	assert.True(t, discoverCalled)
 }
 
+func TestNewCheckUpdateCmd_skillNotificationsDisabled(t *testing.T) {
+	t.Setenv("GLAB_NOTIFY_SKILL_UPDATES", "false")
+	testClient := gitlabtesting.NewTestClient(t)
+	testClient.MockReleases.EXPECT().ListReleases("gitlab-org/cli", gomock.Any()).
+		Return([]*gitlab.Release{{TagName: "v1.11.1", Name: "v1.11.1"}}, nil, nil)
+	exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(func() ([]installed.Skill, error) {
+		t.Error("disabled notifications must skip installed skill discovery")
+		return nil, nil
+	})), false,
+		cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1"}),
+		cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+	)
+
+	output, err := exec("")
+	require.NoError(t, err)
+	assert.Equal(t, "You are using the latest version of glab\n", output.Stderr())
+}
+
+func TestCheckUpdate_throttleSkipsSkillDiscovery(t *testing.T) {
+	t.Setenv("GLAB_CHECK_UPDATE", "false")
+	cfg := config.NewBlankConfig()
+	require.NoError(t, cfg.Set("", "last_update_check_timestamp", time.Now().Format(time.RFC3339)))
+	f := cmdtest.NewTestFactory(nil, cmdtest.WithConfig(cfg))
+	opts := resolveCheckUpdateOptions(WithSkillDiscoverer(func() ([]installed.Skill, error) {
+		t.Error("throttled update checks must skip installed skill discovery")
+		return nil, nil
+	}))
+
+	require.NoError(t, checkUpdate(f, true, false, opts))
+}
+
 func Test_isOlderVersion(t *testing.T) {
 	t.Parallel()
 
