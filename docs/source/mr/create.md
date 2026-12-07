@@ -103,6 +103,7 @@ glab mr create -t "Fix login bug" -d "Before and after:" --attach ./before.png -
       --fill-commit-body          Fill description with each commit body when multiple commits. Can only be used with --fill.
   -H, --head OWNER/REPO           Select another head repository using the OWNER/REPO or `GROUP/NAMESPACE/REPO` format, the project ID, or the full URL.
   -l, --label strings             Add label by name. Multiple labels can be comma-separated or specified by repeating the flag.
+      --merge-after date          Prevent the merge request from being merged before this date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y. A date or relative date means the start of that day in the local time zone. Requires GitLab 17.8 or later.
   -m, --milestone string          The global ID or title of a milestone to assign.
       --no-editor                 Don't open editor to enter a description. If true, uses prompt. Defaults to false.
       --push                      Push committed changes before creating the merge request. Make sure you have committed changes. Defaults to true with --fill. Use --push=false to skip the push.

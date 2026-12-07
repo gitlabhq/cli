@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"charm.land/huh/v2"
 	"github.com/MakeNowJust/heredoc/v2"
@@ -33,6 +34,7 @@ func newCmdUpdateWithAutofill(
 ) *cobra.Command {
 	var attach []string
 	var state string
+	var mergeAfter time.Time
 
 	mrUpdateCmd := &cobra.Command{
 		Use:   "update [<id> | <branch>]",
@@ -324,6 +326,10 @@ func newCmdUpdateWithAutofill(
 				actions = append(actions, fmt.Sprintf("set target branch to %q", m))
 				l.TargetBranch = new(m)
 			}
+			if cmd.Flags().Changed("merge-after") {
+				actions = append(actions, fmt.Sprintf("set merge after to %s", mergeAfter.Format(time.RFC3339)))
+				l.MergeAfter = new(mergeAfter)
+			}
 			if ok := cmd.Flags().Changed("milestone"); ok {
 				if m, _ := cmd.Flags().GetString("milestone"); m != "" || m == "0" {
 					mID, err := cmdutils.ParseMilestone(client, repo, m)
@@ -427,6 +433,7 @@ func newCmdUpdateWithAutofill(
 	mrUpdateCmd.Flags().BoolP("remove-source-branch", "", false, "Toggles the removal of the source branch on merge.")
 	mrUpdateCmd.Flags().StringP("milestone", "m", "", "Title of the milestone to assign. Set to \"\" or 0 to unassign.")
 	mrUpdateCmd.Flags().String("target-branch", "", "Set target branch.")
+	mrUpdateCmd.Flags().Var(cmdutils.NewDateValue(&mergeAfter), "merge-after", "Prevent the merge request from being merged before this date. "+cmdutils.DateFlagUsage+" A date or relative date means the start of that day in the local time zone. Requires GitLab 17.8 or later.")
 
 	// Add new autofill flags
 	mrUpdateCmd.Flags().BoolP("fill", "f", false, "Do not prompt for title or body, and just use commit info.")
