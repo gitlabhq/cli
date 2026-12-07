@@ -4,8 +4,10 @@ package toolcallmatcher
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,23 +85,21 @@ func vectorPaths(tb testing.TB) []string {
 	return paths
 }
 
-// needsNormalisation are the vectors that a call matches only once its file
-// path is normalised, which glab does not do yet.
-var needsNormalisation = map[string]struct{}{
-	"file_policy_3_vectors.json: read ~/.ssh/id_rsa":                   {},
-	"catalog/file_ssh_keys_and_configuration.json: read ~/.ssh/id_rsa": {},
-}
-
 func TestDecide_MatchesTheVectors(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the vectors use Unix absolute paths, which are relative on Windows")
+	}
 
-	for _, path := range vectorPaths(t) {
-		name := filepath.Base(path)
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			vectors := readVectors(t, path)
-			assertVectors(t, name, policyWith("Vectors", "enforce", "block", "Blocked", vectors.rule()), DecisionDeny, vectors.Target, vectors.Vectors)
-		})
+	for _, foldCase := range []bool{false, true} {
+		for _, path := range vectorPaths(t) {
+			name := fmt.Sprintf("%s/foldcase=%t", filepath.Base(path), foldCase)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				vectors := readVectors(t, path)
+				assertVectors(t, name, policyWith("Vectors", "enforce", "block", "Blocked", vectors.rule()), DecisionDeny, vectors.Target, vectors.Vectors, foldCase)
+			})
+		}
 	}
 }
 
@@ -116,41 +116,45 @@ type catalogEntry struct {
 
 func TestDecide_MatchesTheCatalogVectors(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the vectors use Unix absolute paths, which are relative on Windows")
+	}
 	paths, err := filepath.Glob("testdata/catalog/*.json")
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
 
-	for _, path := range paths {
-		name := "catalog/" + filepath.Base(path)
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var entry catalogEntry
-			readJSON(t, path, &entry)
-			require.NotEmpty(t, entry.Vectors)
-			decision, ok := map[string]string{"block": DecisionDeny, "ask_user": DecisionAsk}[entry.Action]
-			require.True(t, ok, "unknown action %q", entry.Action)
-			assertVectors(t, name, policyWith(entry.ID, "enforce", entry.Action, entry.Message, entry.Value.rule()), decision, entry.Value.Target, entry.Vectors)
-		})
+	for _, foldCase := range []bool{false, true} {
+		for _, path := range paths {
+			name := fmt.Sprintf("catalog/%s/foldcase=%t", filepath.Base(path), foldCase)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var entry catalogEntry
+				readJSON(t, path, &entry)
+				require.NotEmpty(t, entry.Vectors)
+				decision, ok := map[string]string{"block": DecisionDeny, "ask_user": DecisionAsk}[entry.Action]
+				require.True(t, ok, "unknown action %q", entry.Action)
+				assertVectors(t, name, policyWith(entry.ID, "enforce", entry.Action, entry.Message, entry.Value.rule()), decision, entry.Value.Target, entry.Vectors, foldCase)
+			})
+		}
 	}
 }
 
-// assertVectors normalises each vector's command as the hook does, and expects
-// decision for the vectors that match and allow for the rest.
-func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, decision, target string, vectors []policyVector) {
+// assertVectors normalises each vector call as the hook does, with /repo as
+// the working directory and /Users/dev as the home folder, and with the
+// case-insensitive path forms that the hook adds on macOS and Windows when
+// foldCase is set. It expects decision for the vectors that match and allow
+// for the rest.
+func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, decision, target string, vectors []policyVector, foldCase bool) {
 	t.Helper()
 	matcher, skipped := Compile(snapshotWith(policy))
 	require.Empty(t, skipped)
 
 	for _, vector := range vectors {
-		key := name + ": " + vector.subject()
-		if _, skip := needsNormalisation[key]; skip {
-			continue
-		}
 		call := Call{
 			Target:        target,
 			Commands:      CommandForms(vector.Command),
 			FileOperation: vector.Operation,
-			FilePaths:     []string{vector.Path},
+			FilePaths:     filePathForms(vector.Path, "/repo", "/Users/dev", foldCase),
 			MCPServer:     vector.Server,
 			MCPTool:       vector.Tool,
 			MCPInput:      vector.Input,
@@ -159,7 +163,7 @@ func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, deci
 		if vector.Matches {
 			want = decision
 		}
-		assert.Equal(t, want, matcher.Decide(call).Decision, key)
+		assert.Equal(t, want, matcher.Decide(call).Decision, "%s: %s", name, vector.subject())
 	}
 }
 
