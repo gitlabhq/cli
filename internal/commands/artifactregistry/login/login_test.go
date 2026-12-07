@@ -94,6 +94,7 @@ func clearAmbientTokens(t *testing.T) {
 func newTestExec(t *testing.T, cfg config.Config) cmdtest.CmdExecFunc {
 	t.Helper()
 
+	clearJobEnv(t)
 	return cmdtest.SetupCmdForTest(t, NewCmd, false, cmdtest.WithConfig(cfg))
 }
 
@@ -104,6 +105,7 @@ func newTestExec(t *testing.T, cfg config.Config) cmdtest.CmdExecFunc {
 func newWriterTestExec(t *testing.T, srv *httptest.Server) cmdtest.CmdExecFunc {
 	t.Helper()
 
+	clearJobEnv(t)
 	return tokenexchangetest.NewTestExec(t, srv, NewCmd)
 }
 

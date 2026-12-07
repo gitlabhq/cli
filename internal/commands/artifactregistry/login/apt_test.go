@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/gitlab-org/cli/internal/api/artifactregistry"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
+	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 	"gitlab.com/gitlab-org/cli/internal/testing/tokenexchangetest"
 )
@@ -98,6 +100,25 @@ func TestLogin_Apt_WritesAuthConf(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 
 	assert.Contains(t, out.ErrBuf.String()+out.OutBuf.String(), authConfPath(root))
+}
+
+func TestLogin_Apt_EnvironmentTokenWithoutAnExpiry(t *testing.T) {
+	clearJobEnv(t)
+	const token = "opaque-template-token_123"
+	t.Setenv(artifactregistry.TokenEnv, token)
+	t.Setenv("CI_SERVER_URL", "https://"+glinstance.DefaultHostname)
+	exec, root, count := aptExec(t, token, "linux")
+
+	out, err := exec("--apt --registry " + aptRegistry)
+	require.NoError(t, err)
+
+	assert.EqualValues(t, 0, count())
+	got, err := os.ReadFile(authConfPath(root))
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "password "+token+"\n")
+	assert.Contains(t, out.OutBuf.String()+out.ErrBuf.String(), authConfPath(root))
+	assert.NotContains(t, out.OutBuf.String()+out.ErrBuf.String(), "expires at")
+	assert.NotContains(t, out.OutBuf.String()+out.ErrBuf.String(), "0001-01-01")
 }
 
 func TestLogin_Apt_PrintsTheSourcesEntry(t *testing.T) {

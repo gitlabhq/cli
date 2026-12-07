@@ -79,7 +79,7 @@ var writers = []writer{
 			if err := loginMaven(o.configFile, alias, result.Token); err != nil {
 				return err
 			}
-			o.io.LogInfof("%s Configured Maven server %q for %s%s. Token expires at %s.\n", o.io.Color().GreenCheck(), alias, o.registry, o.configFileSuffix(), result.ExpiresAt.Format(time.RFC3339))
+			o.io.LogInfof("%s Configured Maven server %q for %s%s.%s\n", o.io.Color().GreenCheck(), alias, o.registry, o.configFileSuffix(), expiryNote(result))
 			return nil
 		},
 	},
@@ -95,8 +95,8 @@ var writers = []writer{
 			// Names the three property keys, not just the file: the alias is what the
 			// user has to type into build.gradle, and it is the one writer whose
 			// output is unusable without knowing it.
-			o.io.LogInfof("%s Configured Gradle properties %sUrl, %sUsername and %sPassword for %s. Token expires at %s.\n",
-				o.io.Color().GreenCheck(), alias, alias, alias, o.registry, result.ExpiresAt.Format(time.RFC3339))
+			o.io.LogInfof("%s Configured Gradle properties %sUrl, %sUsername and %sPassword for %s.%s\n",
+				o.io.Color().GreenCheck(), alias, alias, alias, o.registry, expiryNote(result))
 			return nil
 		},
 	},
@@ -113,8 +113,8 @@ var writers = []writer{
 			// credential. npm still resolves packages from its default registry
 			// until the user points it at this one, so a message claiming npm was
 			// configured would be describing a step the user still has to take.
-			o.io.LogInfof("%s Wrote an npm auth token for %s. Point npm at that registry with a `registry=` or `@scope:registry=` line if you have not already. Token expires at %s.\n",
-				o.io.Color().GreenCheck(), o.registry, result.ExpiresAt.Format(time.RFC3339))
+			o.io.LogInfof("%s Wrote an npm auth token for %s. Point npm at that registry with a `registry=` or `@scope:registry=` line if you have not already.%s\n",
+				o.io.Color().GreenCheck(), o.registry, expiryNote(result))
 			return nil
 		},
 	},
@@ -132,8 +132,8 @@ var writers = []writer{
 			// sbt compiles credentials.sbt once, when it loads the build, and does
 			// not watch the global base, so a refreshed token never reaches an sbt
 			// that is already running. sbt 2.x keeps a server running by default.
-			o.io.LogInfof("%s Configured sbt for %s. Wrote %s. Token expires at %s. An sbt shell or sbt 2.x server that is already running keeps the credentials it loaded: run `reload` in it, or `sbt shutdown`.\n",
-				o.io.Color().GreenCheck(), o.registry, describeSbtCredentialsFiles(written), result.ExpiresAt.Format(time.RFC3339))
+			o.io.LogInfof("%s Configured sbt for %s. Wrote %s.%s An sbt shell or sbt 2.x server that is already running keeps the credentials it loaded: run `reload` in it, or `sbt shutdown`.\n",
+				o.io.Color().GreenCheck(), o.registry, describeSbtCredentialsFiles(written), expiryNote(result))
 			if skipped != "" {
 				o.io.LogErrorf("%s %s is blank or a relative path, so glab skipped it. sbt 2.x resolves it against the directory the build runs in, and does not read the sbt 2.x file above. Set it to an absolute path, or unset it.\n",
 					o.io.Color().WarnIcon(), skipped)
@@ -151,8 +151,8 @@ var writers = []writer{
 			if err != nil {
 				return err
 			}
-			o.io.LogInfof("%s Wrote a Go credential for %s to %s. Token expires at %s. Set GOPROXY=%s,direct and GONOPROXY=none, and list your private module path prefixes in GONOSUMDB.\n",
-				o.io.Color().GreenCheck(), o.registryURL.Host, path, result.ExpiresAt.Format(time.RFC3339), strings.TrimSuffix(o.registry, "/"))
+			o.io.LogInfof("%s Wrote a Go credential for %s to %s.%s Set GOPROXY=%s,direct and GONOPROXY=none, and list your private module path prefixes in GONOSUMDB.\n",
+				o.io.Color().GreenCheck(), o.registryURL.Host, path, expiryNote(result), strings.TrimSuffix(o.registry, "/"))
 			return nil
 		},
 	},
@@ -168,8 +168,8 @@ var writers = []writer{
 			}
 			// Like --npm, says only what was written: Yarn keeps fetching from its
 			// default registry until npmRegistryServer names this one.
-			o.io.LogInfof("%s Wrote a Yarn auth token for %s. Point Yarn at that registry with `npmRegistryServer`, at the top level or under `npmScopes`, if you have not already. Token expires at %s.\n",
-				o.io.Color().GreenCheck(), o.registry, result.ExpiresAt.Format(time.RFC3339))
+			o.io.LogInfof("%s Wrote a Yarn auth token for %s. Point Yarn at that registry with `npmRegistryServer`, at the top level or under `npmScopes`, if you have not already.%s\n",
+				o.io.Color().GreenCheck(), o.registry, expiryNote(result))
 			for _, scope := range shadowed {
 				o.io.LogErrorf("%s The npmScopes entry %q in ~/.yarnrc.yml has its own npmAuthToken or npmAuthIdent, and Yarn sends that for @%s packages instead of this token. Remove it from the scope to use this login.\n",
 					o.io.Color().WarnIcon(), scope, scope)
@@ -213,8 +213,11 @@ type options struct {
 	// than an inline call so a test can assert which host it is built for.
 	credHelperApiClient func(repoHost string) (*api.Client, error)
 	registryAPIClient   func(repoHost string) (*api.Client, error)
-	cfg                 config.Config
-	defaultHostname     string
+	// bareClient builds the client that presents the CI/CD ID token, which
+	// carries no credential of its own.
+	bareClient      func(repoHost string) (*api.Client, error)
+	cfg             config.Config
+	defaultHostname string
 	// resolvedHostname is the host run exchanged the token with: --hostname,
 	// or defaultHostname when it is unset.
 	resolvedHostname string
@@ -228,7 +231,8 @@ type options struct {
 	// durationChanged is set from cmd.Flags().Changed("duration") before
 	// validate/run are called, since a duration flag's zero value can't
 	// distinguish "not passed" from "passed as 0s".
-	durationChanged bool
+	durationChanged    bool
+	requireAttribution bool
 
 	registry string
 	// registryURL is registry parsed, set by validate on the --gradle/--npm/
@@ -325,11 +329,14 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutTokenFromEnvironment())
 		},
 		registryAPIClient: newRegistryAPIClient(f.Config(), f.BuildInfo().UserAgent()),
-		cfg:               f.Config(),
-		defaultHostname:   f.DefaultHostname(),
-		supportedOS:       dockercredhelper.Supported,
-		dnfTarget:         dnfRepo{host: dnf},
-		executor:          f.Executor(),
+		bareClient: func(repoHost string) (*api.Client, error) {
+			return artifactregistry.NewBareClient(repoHost, f.Config(), f.BuildInfo().UserAgent())
+		},
+		cfg:             f.Config(),
+		defaultHostname: f.DefaultHostname(),
+		supportedOS:     dockercredhelper.Supported,
+		dnfTarget:       dnfRepo{host: dnf},
+		executor:        f.Executor(),
 	}
 
 	toolFlags := make([]bool, len(writers))
@@ -471,7 +478,20 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			- Every other flag writes one token, and nothing refreshes it. Run
 			  the command again before %[1]s--duration%[1]s elapses, or, for
 			  %[1]s--apt%[1]s, install the systemd timer it prints. The default
-			  is 15 minutes and the maximum is 12 hours.
+			  is 15 minutes, or the job's timeout in a CI/CD job with an ID token,
+			  and the maximum is 12 hours.
+
+			In a CI/CD job, every login except %[1]s--docker%[1]s and %[1]s--dnf%[1]s picks the first of these that applies:
+
+			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Registry CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect.
+			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job.
+			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution.
+
+			To fail instead of falling back or using a token without build attribution, pass %[1]s--require-build-attribution%[1]s or set %[1]sARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION%[1]s to %[1]strue%[1]s. The command then writes nothing and exits with an error. The variable accepts only %[1]strue%[1]s or %[1]sfalse%[1]s, and any other value is an error. %[1]s--docker%[1]s and %[1]s--dnf%[1]s do not support build attribution, and fail when it is required.
+
+			When build attribution is required, the command skips an %[1]sARTIFACT_CENTRAL_TOKEN%[1]s that carries none and exchanges the ID token instead. Without an ID token, it fails.
+
+			If the job's user belongs to more than one Artifact Central organization, the exchange fails with a conflict. CI/CD jobs don't support that yet, and the command doesn't fall back.
 
 			Credential resolution:
 
@@ -530,6 +550,15 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 
 			# Configure Maven through a settings.xml passed to mvn with -s
 			glab artifact-registry login --maven --registry https://ar.example.com --config-file ~/.m2/ci-settings.xml
+
+			# Configure npm in a CI/CD job that declares an ID token, and fail if the token can't carry build attribution
+			glab artifact-registry login --npm --registry https://ar.example.com --require-build-attribution
+
+			# Declare the ID token in a job's .gitlab-ci.yml
+			#   id_tokens:
+			#     ARTIFACT_CENTRAL_ID_TOKEN:
+			#       aud: $CI_SERVER_URL/api/v4/token_exchange
+			#       target_audience: gitlab-artifact-registry
 		`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
@@ -544,6 +573,13 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 				NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
+				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Registry CI/CD template exports. When it is valid, every login except --docker and --dnf writes it as is and sends no request.
+				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --docker and --dnf, to exchange for a token with build attribution.
+				ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution. Any value other than "true" or "false" is an error.
+				CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
+				CI_SERVER_TLS_CA_FILE: a CA bundle trusted for the ID token exchange, in addition to the system certificates, when the host has no ca_cert configured.
+				CI_JOB_TOKEN: exchanged for a token, by every login except --docker and --dnf, when the ID token exchange fails and build attribution isn't required.
+				CI_JOB_TIMEOUT: the lifetime in seconds of a token exchanged for ARTIFACT_CENTRAL_ID_TOKEN, or for CI_JOB_TOKEN when that exchange fails, when --duration isn't set. At most 12 hours.
 			`),
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -583,8 +619,9 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	// break the uniform flag set the other tools use, and silently accepting it
 	// would let a user believe they had shortened a token's life. So it is
 	// accepted, and run() says it did nothing.
-	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker and --dnf.")
-	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance.")
+	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker and --dnf. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN.")
+	fl.BoolVar(&opts.requireAttribution, "require-build-attribution", false, "Fail instead of using a token without build attribution. Also enabled by ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION=true.")
+	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance, or to the host of CI_SERVER_URL in a CI/CD job with ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN set.")
 	fl.StringArrayVar(&opts.keyFingerprints, "key-fingerprint", nil, "Fingerprint of a repository signing key to trust (apt only). Repeat for each selected key. Skips reading the fingerprints from the Artifact Registry API, which needs read_repository.")
 
 	return cmd
@@ -685,6 +722,9 @@ func (o *options) validate() error {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: %w; --dnf takes a repository URL, for example https://registry.example.com/my-handle/rpm/my-repository (got %q)", err, o.registry)}
 		}
 		o.dnfTarget.repo = repo
+		if err := o.rejectRequiredAttribution("dnf", "it"); err != nil {
+			return err
+		}
 		// After the flag rules and before any exchange, for the reason the
 		// --docker checks below give.
 		if err := o.dnfTarget.preflight(o.goos, o.refresh); err != nil {
@@ -705,6 +745,10 @@ func (o *options) validate() error {
 		}
 		if strings.Contains(o.registry, ",") {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: must not contain a comma (got %q); artifact_registry_domains stores registries as a comma-separated list", o.registry)}
+		}
+
+		if err := o.rejectRequiredAttribution("docker", "the Docker credential helper"); err != nil {
+			return err
 		}
 
 		// Last, after the flag rules: a user who typed a bad --registry should
@@ -779,6 +823,20 @@ func (o *options) validate() error {
 	return nil
 }
 
+// rejectRequiredAttribution fails when build attribution is required, for a
+// tool that exchanges the token stored in glab's configuration and so never
+// presents the job's ID token.
+func (o *options) rejectRequiredAttribution(tool, exchanger string) error {
+	strict, err := artifactregistry.RequireAttribution(o.requireAttribution)
+	if err != nil {
+		return fmt.Errorf("failed to get artifact registry token: %w", err)
+	}
+	if strict {
+		return fmt.Errorf("--%s does not support build attribution: %s exchanges the token stored in glab's configuration and never presents the job's ID token. Drop --require-build-attribution and unset %s, or use another login", tool, exchanger, artifactregistry.RequireBuildAttributionEnv)
+	}
+	return nil
+}
+
 // hasWhitespaceOrControl reports whether s holds whitespace or a control
 // character. Neither belongs in a hostname, and both survive a write only to
 // break the read that follows it.
@@ -810,7 +868,7 @@ func (o *options) run(ctx context.Context) error {
 	// f.ApiClient does.
 	hostname := o.hostname
 	if hostname == "" {
-		hostname = o.defaultHostname
+		hostname = artifactregistry.DefaultHostname(o.defaultHostname)
 	}
 	o.resolvedHostname = hostname
 
@@ -851,11 +909,6 @@ func (o *options) run(ctx context.Context) error {
 		alias = defaultRegistryAlias(o.registry)
 	}
 
-	apiClient, err := o.apiClient(hostname)
-	if err != nil {
-		return err
-	}
-
 	if o.apt != nil && o.registryHTTPClient == nil {
 		registryClient, err := o.registryAPIClient(hostname)
 		if err != nil {
@@ -863,12 +916,38 @@ func (o *options) run(ctx context.Context) error {
 		}
 		o.registryHTTPClient = registryClient.HTTPClient()
 	}
-	result, err := artifactregistry.NewClient(apiClient.Lab()).ExchangeToken(ctx, o.duration)
+
+	out, err := artifactregistry.Obtain(ctx, o.obtainOptions(hostname, o.duration, o.durationChanged, func() (*api.Client, error) {
+		return o.apiClient(hostname)
+	}))
 	if err != nil {
 		return fmt.Errorf("failed to get artifact registry token: %w", err)
 	}
 
-	return o.writer.login(ctx, o, alias, result)
+	return o.writer.login(ctx, o, alias, out.Result)
+}
+
+func (o *options) obtainOptions(hostname string, duration time.Duration, durationSet bool, legacy func() (*api.Client, error)) artifactregistry.Options {
+	return artifactregistry.Options{
+		BareClient:         func() (*api.Client, error) { return o.bareClient(hostname) },
+		Legacy:             legacy,
+		LegacyDuration:     duration,
+		Duration:           duration,
+		DurationSet:        durationSet,
+		RequireAttribution: o.requireAttribution,
+		Warn: func(msg string) {
+			o.io.LogErrorf("%s %s\n", o.io.Color().WarnIcon(), msg)
+		},
+	}
+}
+
+// expiryNote returns the sentence that says when result stops working, led by
+// a space, and nothing when the token carries no expiry.
+func expiryNote(result *artifactregistry.ExchangeResult) string {
+	if result.ExpiresAt.IsZero() {
+		return ""
+	}
+	return " Token expires at " + result.ExpiresAt.Format(time.RFC3339) + "."
 }
 
 // configFileSuffix names --config-file in a success message, so a mistyped
