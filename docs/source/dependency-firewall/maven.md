@@ -20,11 +20,13 @@ The command uses your package manager's registry or index configuration, and doe
 
 The command checks `.jar`, `.pom`, `.aar`, `.war`, `.ear`, `.zip`, `.tar.gz`, `.tgz`, `.exe`, `.klib`, `.nar`, `.hpi`, and `.jpi` files, including timestamped snapshot files. It does not check checksum and signature files (`.md5`, `.sha1`, `.sha256`, `.sha512`, and `.asc`).
 
-The command runs `mvn` from your `PATH`. The Maven Wrapper (`./mvnw`) is not supported.
+The command runs `mvn` from your `PATH`. To run the Maven Wrapper, use `mvnw` instead of `maven`, for example `glab dependency-firewall mvnw verify`. It runs the `mvnw` script (`mvnw.cmd` on Windows) in the current directory, and never looks for the script on your `PATH` or in a parent directory, so run it from the directory that holds the script.
+
+The Maven Wrapper downloads the Maven distribution it pins on its first run. When the `mvnw` script downloads it with `curl` or `wget`, the firewall checks it as `org.apache.maven:apache-maven`. When `maven-wrapper.jar` downloads it, the download does not go through the firewall. The wrapper must pin Maven 3.9 or later. If it pins an earlier version, the command exits before running the wrapper.
 
 Maven does not download artifacts already cached in `~/.m2/repository/`, so the firewall does not check them. Clear the cache to check them again.
 
-All arguments are forwarded to `mvn` verbatim.
+All arguments are forwarded to `mvn` or `mvnw` verbatim.
 
 This feature is in beta and might not be ready for production use.
 It might be unstable and breaking changes can occur outside of major releases.
@@ -39,6 +41,7 @@ glab dependency-firewall maven <mvn args> [flags]
 
 ```plaintext
 mvn
+mvnw
 ```
 
 ## Examples
@@ -49,6 +52,9 @@ glab dependency-firewall maven verify
 
 # Resolve dependencies through the Dependency Firewall
 glab dependency-firewall maven dependency:resolve
+
+# Build a project with the Maven Wrapper through the Dependency Firewall
+glab dependency-firewall mvnw verify
 
 # Deploy a project through the Dependency Firewall
 glab dependency-firewall maven deploy
@@ -61,7 +67,7 @@ glab dependency-firewall maven deploy
 HTTPS_PROXY: outbound proxy glab uses to reach package registries. Credentials in the URL are sent to the proxy.
 HTTP_PROXY: outbound proxy for plain-HTTP registries. When it's unset, glab uses HTTPS_PROXY.
 NO_PROXY: hosts glab reaches directly instead of through an outbound proxy.
-glab reads the proxy settings for maven from your user and global config files first (~/.m2/settings.xml, ${maven.home}/conf/settings.xml), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab doesn't support proxy passwords encrypted with settings-security.xml.
+glab reads the proxy settings for maven from your user and global config files first (~/.m2/settings.xml, ${maven.home}/conf/settings.xml of the Maven installation or of the distribution the Maven Wrapper pins), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab doesn't support proxy passwords encrypted with settings-security.xml.
 ```
 
 ## Options inherited from parent commands

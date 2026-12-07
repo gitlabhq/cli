@@ -140,6 +140,9 @@ func TestManagerExistingBundleVars(t *testing.T) {
 		{Maven(), nil, nil},
 		{Gradle(), nil, nil},
 		{Gradlew(), nil, nil},
+		// mvnw also downloads its distribution with curl or wget, which read
+		// SSL_CERT_FILE.
+		{Mvnw(), []string{"SSL_CERT_FILE"}, nil},
 		{Cargo(), []string{"CARGO_HTTP_CAINFO"}, nil},
 		{Golang(), []string{"SSL_CERT_FILE"}, nil},
 	}

@@ -150,7 +150,7 @@ func TestEnvironmentHelp(t *testing.T) {
 		spec := testSpec()
 		spec.Manager, spec.Use = pm.Maven, "maven <mvn args>"
 		cmd := NewProxyCmd(cmdtest.NewTestFactory(nil), spec)
-		assert.Contains(t, cmd.Annotations["help:environment"], "NO_PROXY: hosts glab reaches directly instead of through an outbound proxy.\nglab reads the proxy settings for maven from your user and global config files first (~/.m2/settings.xml, ${maven.home}/conf/settings.xml), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab doesn't support proxy passwords encrypted with settings-security.xml.\n")
+		assert.Contains(t, cmd.Annotations["help:environment"], "NO_PROXY: hosts glab reaches directly instead of through an outbound proxy.\nglab reads the proxy settings for maven from your user and global config files first (~/.m2/settings.xml, ${maven.home}/conf/settings.xml of the Maven installation or of the distribution the Maven Wrapper pins), so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. glab doesn't read proxy settings from files inside the project. glab doesn't support proxy passwords encrypted with settings-security.xml.\n")
 	})
 	t.Run("when the manager reads no proxy variable of its own", func(t *testing.T) {
 		t.Parallel()
@@ -516,6 +516,10 @@ func (f *wrapperFetchingExecutor) ExecWithIO(ctx context.Context, name string, a
 	return nil
 }
 
+func mavenSpec() ProxySpec {
+	return ProxySpec{Manager: pm.Maven, Use: "maven <mvn args>", Entrypoints: []Entrypoint{{Name: "mvnw", Manager: pm.Mvnw}}}
+}
+
 func gradleSpec() ProxySpec {
 	return ProxySpec{Manager: pm.Gradle, Use: "gradle <gradle args>", Entrypoints: []Entrypoint{{Name: "gradlew", Manager: pm.Gradlew}}}
 }
@@ -531,17 +535,20 @@ func underRoot(spec ProxySpec) func(cmdutils.Factory) *cobra.Command {
 }
 
 // runWrapperAgainstRegistry runs spec's command as name in a project whose
-// wrapper script is name, through a registry that serves a blocked jar, an
-// allowed jar and the wrapper's distribution zip. It returns the executor and
-// the command's output.
-func runWrapperAgainstRegistry(t *testing.T, spec ProxySpec, name string) (*wrapperFetchingExecutor, string) {
+// wrapper script is script, through a registry that serves a blocked jar, an
+// allowed jar and the Gradle and Maven distribution zips. It returns the
+// executor and the command's output.
+func runWrapperAgainstRegistry(t *testing.T, spec ProxySpec, name, script string) (*wrapperFetchingExecutor, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MAVEN_USER_HOME", "")
 	t.Setenv("GITLAB_CI", "")
 	t.Setenv("GLAB_DF_FAKE_BLOCK", "maven:org.acme:bad@1.0")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755))
+	if script != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, script), []byte("#!/bin/sh\n"), 0o755))
+	}
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
@@ -559,6 +566,7 @@ func runWrapperAgainstRegistry(t *testing.T, spec ProxySpec, name string) (*wrap
 		upstream.URL + "/org/acme/bad/1.0/bad-1.0.jar",
 		upstream.URL + "/org/acme/good/1.0/good-1.0.jar",
 		upstream.URL + "/distributions/gradle-8.14.3-bin.zip",
+		upstream.URL + "/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip",
 	}}
 	run := cmdtest.SetupCmdForTest(
 		t,
@@ -581,10 +589,11 @@ func TestWrapperCommandsRunTheScriptInTheWorkingDirectory(t *testing.T) {
 		spec    ProxySpec
 		envVars []string
 	}{
+		{"mvnw", mavenSpec(), []string{"MAVEN_ARGS=", "MAVEN_CONFIG=", "https_proxy=", "SSL_CERT_FILE="}},
 		{"gradlew", gradleSpec(), []string{"GRADLE_OPTS="}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fe, _ := runWrapperAgainstRegistry(t, tc.spec, tc.name)
+			fe, _ := runWrapperAgainstRegistry(t, tc.spec, tc.name, tc.name)
 			wd, err := os.Getwd()
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(wd, tc.name), fe.gotName, "the wrapper in the working directory must run, not one from PATH")
@@ -593,10 +602,17 @@ func TestWrapperCommandsRunTheScriptInTheWorkingDirectory(t *testing.T) {
 			for _, v := range tc.envVars {
 				assert.NotEmpty(t, envValue(fe.gotEnv, v), "child env must set %s", v)
 			}
-			assert.Equal(t, []int{http.StatusForbidden, http.StatusOK, http.StatusOK}, fe.statuses,
-				"a blocked jar is refused; an allowed jar and the distribution zip pass")
+			assert.Equal(t, []int{http.StatusForbidden, http.StatusOK, http.StatusOK, http.StatusOK}, fe.statuses,
+				"a blocked jar is refused; an allowed jar and the distribution zips pass")
 		})
 	}
+}
+
+func TestWrapperBlocksLikeTheToolOnPath(t *testing.T) {
+	_, onPath := runWrapperAgainstRegistry(t, mavenSpec(), "maven", "")
+	_, wrapped := runWrapperAgainstRegistry(t, mavenSpec(), "mvnw", "mvnw")
+	require.Contains(t, onPath, "org.acme:bad")
+	assert.Equal(t, onPath, wrapped, "the block message must match the one without the wrapper")
 }
 
 func TestWrapperMissingFromWorkingDirectory(t *testing.T) {
@@ -604,6 +620,7 @@ func TestWrapperMissingFromWorkingDirectory(t *testing.T) {
 		name string
 		spec ProxySpec
 	}{
+		{"mvnw", mavenSpec()},
 		{"gradlew", gradleSpec()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

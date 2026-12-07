@@ -291,13 +291,14 @@ func mavenJVMConfig(env []string, dir string, args []string) string {
 }
 
 // mavenArgProperties returns the -D properties mvn's own arguments set:
-// .mvn/maven.config, then MAVEN_ARGS, then the command line, the later
-// winning as it does for mvn. MAVEN_OPTS is left out, for the caller to read
-// among the JVM options.
-func mavenArgProperties(env []string, dir string, args []string) map[string]string {
+// .mvn/maven.config, then the launcher's argument variable (MAVEN_ARGS or, for
+// a jar-based wrapper, MAVEN_CONFIG), then the command line, the later winning
+// as it does for mvn. MAVEN_OPTS is left out, for the caller to read among the
+// JVM options.
+func mavenArgProperties(env []string, dir string, args []string, wrapper bool) map[string]string {
 	cli := mavenConfigArgs(mavenBaseDir(env, dir, args))
-	cli = append(cli, strings.Fields(lookupEnv(env, "MAVEN_ARGS"))...)
-	return mavenProperties(nil, append(cli, args...))
+	cli = append(cli, mavenLauncherArgs(env, dir, args, wrapper)...)
+	return mavenProperties(nil, cli)
 }
 
 // argTrustStoreOverride reports, with format and the option's name, a

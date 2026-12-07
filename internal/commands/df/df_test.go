@@ -78,12 +78,12 @@ func newRoot(t *testing.T) *cobra.Command {
 // A mistyped package manager must fail the job, not print help and exit 0.
 func TestUnknownSubcommandFails(t *testing.T) {
 	root := newRoot(t)
-	root.SetArgs([]string{"df", "mvnw", "clean", "install"})
+	root.SetArgs([]string{"df", "nmp", "install"})
 
 	err := root.Execute()
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `unknown command "mvnw" for "glab dependency-firewall"`)
+	assert.Contains(t, err.Error(), `unknown command "nmp" for "glab dependency-firewall"`)
 }
 
 func TestBareCommandShowsHelpWithoutError(t *testing.T) {
@@ -94,7 +94,7 @@ func TestBareCommandShowsHelpWithoutError(t *testing.T) {
 }
 
 func TestOtherNamesResolveToTheirCommand(t *testing.T) {
-	for name, want := range map[string]string{"pip3": "pip", "python": "pip", "python3": "pip", "bundler": "bundle", "gradlew": "gradle"} {
+	for name, want := range map[string]string{"pip3": "pip", "python": "pip", "python3": "pip", "bundler": "bundle", "mvnw": "maven", "gradlew": "gradle"} {
 		t.Run(name, func(t *testing.T) {
 			ios, _, _, _ := cmdtest.TestIOStreams()
 			cmd := NewCmd(cmdtest.NewTestFactory(ios))
