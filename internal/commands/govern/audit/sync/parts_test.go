@@ -219,13 +219,11 @@ func TestFolderProjects(t *testing.T) {
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
 	cfg := config.NewFromString("hosts:\n  " + testHost + ":\n    token: test-token\n")
-	gitRemote := func(dir string) *cmdtest.MockExecutorExecWithIOCall {
-		return mExec.EXPECT().
-			ExecWithIO(gomock.Any(), "git", []string{"-C", dir, "config", "--get", "remote.origin.url"}, nil, nil, gomock.Any(), gomock.Any())
-	}
-	gitRemote("/work/a").DoAndReturn(writesStdout("git@" + testHost + ":group/a.git\n")).Times(1)
-	gitRemote("/work/gh").DoAndReturn(writesStdout("git@github.com:someone/repo.git\n")).Times(1)
-	gitRemote("/home/me").Return(errors.New("not a git repository")).Times(1)
+	expectGitRemotes(mExec, "/work/a", "", [2]string{"origin", "git@" + testHost + ":group/a.git"})
+	expectGitRemotes(mExec, "/work/fork", "",
+		[2]string{"origin", "git@" + testHost + ":me/a.git"}, [2]string{"upstream", "git@" + testHost + ":group/a.git"})
+	expectGitRemotes(mExec, "/work/gh", "", [2]string{"origin", "git@github.com:someone/repo.git"})
+	expectNoGitRepository(mExec, "/home/me")
 	f := newFolderProjects(mExec, func() config.Config { return cfg })
 
 	mExec.EXPECT().
@@ -237,9 +235,58 @@ func TestFolderProjects(t *testing.T) {
 
 	for range 2 {
 		assert.Equal(t, projectRef{Host: testHost, PathWithNamespace: "group/a"}, f.lookup(t.Context(), "/work/a"))
+		assert.Equal(t, projectRef{Host: testHost, PathWithNamespace: "group/a"}, f.lookup(t.Context(), "/work/fork"),
+			"a fork resolves to its upstream")
 		assert.Zero(t, f.lookup(t.Context(), "/work/gh"), "a host glab is not logged in to")
 		assert.Zero(t, f.lookup(t.Context(), "/home/me"))
 		assert.Equal(t, "/work/a", f.topLevel(t.Context(), "/work/a/sub"))
 		assert.Empty(t, f.topLevel(t.Context(), "/home/me"))
+	}
+}
+
+// gitLabComCredentials are the ways glab can, or cannot, authenticate to
+// gitlab.com when testHost is its only configured host.
+var gitLabComCredentials = []struct {
+	name    string
+	hosts   string
+	token   string
+	wantErr bool
+}{
+	{name: "without credentials for gitlab.com", wantErr: true},
+	{name: "with gitlab.com configured", hosts: "  gitlab.com:\n    token: test-token\n"},
+	{name: "with GITLAB_TOKEN", token: "test-token"},
+}
+
+// setGitLabComCredentials clears the credentials and host in the environment,
+// sets GITLAB_TOKEN to token, and returns a configuration with testHost and
+// hosts.
+func setGitLabComCredentials(t *testing.T, hosts, token string) config.Config {
+	t.Helper()
+	for _, key := range []string{"token", "job_token", "host"} {
+		for _, env := range config.EnvKeyEquivalence(key) {
+			t.Setenv(env, "")
+		}
+	}
+	t.Setenv("GITLAB_REPO", "")
+	t.Setenv("GITLAB_TOKEN", token)
+	return config.NewFromString("hosts:\n  " + testHost + ":\n    token: test-token\n" + hosts)
+}
+
+func TestFolderProjects_OnlyHostsGlabCanAuthenticateTo(t *testing.T) {
+	for _, tt := range gitLabComCredentials {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := setGitLabComCredentials(t, tt.hosts, tt.token)
+			mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+			expectGitRemotes(mExec, "/work/cli", "",
+				[2]string{"origin", "git@gitlab.com:jean/cli.git"}, [2]string{"upstream", "git@gitlab.com:gitlab-org/cli.git"})
+
+			p := newFolderProjects(mExec, func() config.Config { return cfg }).lookup(t.Context(), "/work/cli")
+
+			if tt.wantErr {
+				assert.Zero(t, p, "a project glab has no credentials for is not uploaded to")
+				return
+			}
+			assert.Equal(t, projectRef{Host: "gitlab.com", PathWithNamespace: "gitlab-org/cli"}, p)
+		})
 	}
 }

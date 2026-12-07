@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
@@ -19,9 +18,7 @@ import (
 // cursor syncs Cursor agent sessions, which its stop and sessionEnd hooks
 // record and the scheduled job also finds by scanning Cursor's agent
 // transcripts. Their transcript locator is the transcript path.
-type cursor struct {
-	executor cmdutils.Executor
-}
+type cursor struct{}
 
 func (cursor) name() string { return "cursor" }
 
@@ -62,7 +59,7 @@ func (cursor) pausedReason() (string, error) {
 
 // discover finds the transcripts of Cursor sessions. Subagent transcripts are
 // not synced in this version.
-func (c cursor) discover(ctx context.Context, known func(string) bool) ([]discoveredSession, error) {
+func (c cursor) discover(_ context.Context, known func(string) bool) ([]discoveredSession, error) {
 	transcripts, err := gaig.CursorTranscripts()
 	if err != nil && transcripts == nil {
 		return nil, err
@@ -86,9 +83,9 @@ func (c cursor) discover(ctx context.Context, known func(string) bool) ([]discov
 	var found []discoveredSession
 	for _, workspace := range workspaces {
 		sessions := byWorkspace[workspace]
-		remote, skip := c.workspaceRemote(ctx, workspace, sessions)
+		dir, skip := c.workspaceDir(workspace, sessions)
 		for i := range sessions {
-			sessions[i].remote = remote
+			sessions[i].dir = dir
 			sessions[i].skip = skip
 		}
 		found = append(found, sessions...)
@@ -96,9 +93,9 @@ func (c cursor) discover(ctx context.Context, known func(string) bool) ([]discov
 	return found, nil
 }
 
-// workspaceRemote returns the origin remote of the workspace Cursor named
-// slug, or a reason to skip its sessions when the workspace is ambiguous.
-func (c cursor) workspaceRemote(ctx context.Context, slug string, sessions []discoveredSession) (string, string) {
+// workspaceDir returns the folder of the workspace Cursor named slug, or a
+// reason to skip its sessions when the workspace is ambiguous.
+func (cursor) workspaceDir(slug string, sessions []discoveredSession) (string, string) {
 	candidates := workspaceCandidates(string(filepath.Separator), strings.TrimPrefix(slug, "-"))
 	if len(candidates) == 0 {
 		dbg.Debugf("could not find the Cursor workspace for %s", slug)
@@ -117,23 +114,16 @@ func (c cursor) workspaceRemote(ctx context.Context, slug string, sessions []dis
 		paths = append(paths, toolCallPaths(s.locator)...)
 	}
 	confirmed := slices.DeleteFunc(slices.Clone(candidates), func(c string) bool { return !anyUnder(paths, c) })
-	dir := ""
 	switch {
 	case len(confirmed) == 1:
-		dir = confirmed[0]
+		return confirmed[0], ""
 	case len(paths) == 0 && len(candidates) == 1:
-		dir = candidates[0]
+		return candidates[0], ""
 	case len(candidates) == 1:
 		return "", fmt.Sprintf("the Cursor workspace %s matches %s, but its sessions' files are elsewhere, so it may have moved", slug, candidates[0])
 	default:
 		return "", fmt.Sprintf("the Cursor workspace %s matches %d directories (%s), and its sessions do not show which", slug, len(candidates), strings.Join(candidates, ", "))
 	}
-
-	remote, err := gaig.OriginRemote(ctx, c.executor, dir)
-	if err != nil {
-		dbg.Debugf("cursor workspace %s: %v", dir, err)
-	}
-	return remote, ""
 }
 
 // anyUnder reports whether any of paths is dir or inside it.

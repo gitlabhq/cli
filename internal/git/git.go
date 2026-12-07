@@ -467,13 +467,24 @@ func Remotes() (RemoteSet, error) {
 		}
 		return nil, err
 	}
-	remotes := parseRemotes(list)
 
 	// this is affected by SetRemoteResolution
 	// Read from both old and new config keys for backward compatibility
-	remoteCmd := exec.Command("git", "config", "--get-regexp", `^remote\..*\.glab-resolved(-base|-head)?$`)
+	remoteCmd := exec.Command("git", "config", "--get-regexp", RemoteResolutionPattern)
 	output, _ := run.PrepareCmd(remoteCmd).Output()
-	for _, l := range outputLines(output) {
+	return RemotesFromOutput(list, outputLines(output)), nil
+}
+
+// RemoteResolutionPattern matches the git config keys that record which
+// remote glab resolved as the base or head repository.
+const RemoteResolutionPattern = `^remote\..*\.glab-resolved(-base|-head)?$`
+
+// RemotesFromOutput returns the remotes that the lines of git remote -v
+// list, with the resolutions in the lines of git config --get-regexp
+// RemoteResolutionPattern.
+func RemotesFromOutput(remoteLines, resolutionLines []string) RemoteSet {
+	remotes := parseRemotes(remoteLines)
+	for _, l := range resolutionLines {
 		parts := strings.SplitN(l, " ", 2)
 		if len(parts) < 2 {
 			continue
@@ -503,7 +514,7 @@ func Remotes() (RemoteSet, error) {
 		}
 	}
 
-	return remotes, nil
+	return remotes
 }
 
 func parseRemotes(gitRemotes []string) RemoteSet {

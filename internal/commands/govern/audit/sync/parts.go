@@ -39,7 +39,8 @@ func (p projectRef) group() string {
 }
 
 // folderProjects finds the GitLab project of the folders that agents work in,
-// from each folder's origin remote. A folder is looked up once per run.
+// from each folder's remotes as glab resolves the repository, like the hooks
+// that record a session's folders. A folder is looked up once per run.
 type folderProjects struct {
 	executor  cmdutils.Executor
 	config    func() config.Config
@@ -71,7 +72,8 @@ func (f *folderProjects) lookup(ctx context.Context, dir string) projectRef {
 	if p, ok := f.found[dir]; ok {
 		return p
 	}
-	host, path, err := gaig.ProjectForDir(ctx, f.executor, f.config(), dir)
+	cfg := f.config()
+	host, path, err := gaig.AuthenticatedProjectForDir(ctx, f.executor, cfg, dir)
 	if err != nil {
 		dbg.Debugf("no GitLab project for %s: %v", dir, err)
 	}
@@ -83,10 +85,8 @@ func (f *folderProjects) lookup(ctx context.Context, dir string) projectRef {
 // sessionRouter decides which project each entry of a session goes to.
 type sessionRouter struct {
 	// known maps the folders a hook ran in to the project the hook resolved
-	// for them, with glab's remote priority rather than the origin remote. A
-	// recorded folder also covers its subfolders in the same repository, so
-	// a subfolder of a fork goes where the hook sent its repository, and a
-	// remote that is not named origin or uses an SSH host alias still counts.
+	// for them. A recorded folder also covers its subfolders in the same
+	// repository, so they go where the hook sent their repository.
 	// A repository cloned inside a recorded one is looked up on its own.
 	known map[string]projectRef
 	// session is the project of entries that record no folder.
