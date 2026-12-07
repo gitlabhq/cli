@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"gitlab.com/gitlab-org/cli/internal/api/artifactregistry"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
@@ -133,8 +132,8 @@ func (o *options) loginApt(ctx context.Context, result *artifactregistry.Exchang
 		return aptWriteError(err)
 	}
 
-	o.io.LogInfof("%s Wrote the apt credential for %s to %s. Token expires at %s.\n",
-		o.io.Color().GreenCheck(), o.apt.url, path, result.ExpiresAt.Format(time.RFC3339))
+	o.io.LogInfof("%s Wrote the apt credential for %s to %s.%s\n",
+		o.io.Color().GreenCheck(), o.apt.url, path, expiryNote(result))
 
 	if err := o.installAptKeys(ctx, result.Token); err != nil {
 		keyring := o.apt.keyringPath(o.aptRoot)
