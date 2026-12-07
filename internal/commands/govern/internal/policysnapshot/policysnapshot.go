@@ -1,4 +1,4 @@
-// Package policysnapshot reads the per-project snapshot of AI
+// Package policysnapshot fetches, saves and reads the per-project snapshot of AI
 // tool-call policies that GitLab compiles, which glab matches tool calls
 // against without calling GitLab.
 package policysnapshot
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 )
 
 // SchemaVersion is the only GitLab snapshot schema this glab reads. Another
@@ -117,6 +119,24 @@ func Read(path string) (*Snapshot, error) {
 		return nil, fmt.Errorf("could not read the policy snapshot: %w", err)
 	}
 	return Parse(encoded)
+}
+
+// Write replaces the snapshot at path, which callers get from PathFor, and
+// creates its folders. On Unix, the folders and the file are readable only by
+// their owner. The file is renamed into place, so the hook never reads a
+// partly written snapshot.
+func Write(path string, snapshot *Snapshot) error {
+	encoded, err := json.Marshal(snapshot) //nolint:forbidigo // written to disk for the hook to read
+	if err != nil {
+		return fmt.Errorf("could not encode the policy snapshot: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("could not create the policy snapshot folder: %w", err)
+	}
+	if err := gaig.WriteFileAtomic(path, encoded); err != nil {
+		return fmt.Errorf("could not write the policy snapshot: %w", err)
+	}
+	return nil
 }
 
 // OlderThan also reports true when GeneratedAt is missing or not RFC 3339,

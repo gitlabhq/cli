@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -140,4 +141,44 @@ func TestOlderThan(t *testing.T) {
 			assert.Equal(t, tt.want, snapshot.OlderThan(24*time.Hour, now))
 		})
 	}
+}
+
+func TestWrite_CreatesPrivateFoldersUnderTheHost(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	path := pathFor(t, stateDir)
+	written, err := Parse([]byte(encodedSnapshot))
+	require.NoError(t, err)
+
+	require.NoError(t, Write(path, written))
+
+	read, err := Read(path)
+	require.NoError(t, err)
+	assert.Equal(t, written, read)
+	if runtime.GOOS != "windows" {
+		for _, dir := range []string{Dir(stateDir), filepath.Dir(filepath.Dir(path)), filepath.Dir(path)} {
+			info, err := os.Stat(dir)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), dir)
+		}
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+}
+
+func TestWrite_ReplacesTheSnapshotWithoutLeavingATemporaryFile(t *testing.T) {
+	t.Parallel()
+	path := pathFor(t, t.TempDir())
+	require.NoError(t, Write(path, &Snapshot{SchemaVersion: SchemaVersion, GeneratedAt: "2026-11-10T00:00:00Z"}))
+
+	require.NoError(t, Write(path, &Snapshot{SchemaVersion: SchemaVersion, GeneratedAt: "2026-11-11T00:00:00Z"}))
+
+	read, err := Read(path)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-11-11T00:00:00Z", read.GeneratedAt)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "project.json", entries[0].Name())
 }
