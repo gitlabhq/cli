@@ -1,7 +1,6 @@
 package summary
 
 import (
-	"fmt"
 	"strings"
 
 	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/verdict"
@@ -10,6 +9,10 @@ import (
 )
 
 const title = "GitLab Dependency Firewall"
+
+// CI can't know the viewer's width, so only the short title section is boxed
+// and each reason goes on its own line for the job log to wrap.
+const reasonIndent = "     "
 
 // Status icons. Kept as constants so the rendered glyphs and the test
 // assertions reference the same source.
@@ -20,11 +23,10 @@ const (
 	emptyReason = "—"
 )
 
-// Render writes a summary of Dependency Firewall verdicts inside a rounded
-// Unicode box tinted by the worst verdict in the run. Blocked runs go to
-// stderr, warning/allow-only runs go to stdout. A blank line is emitted both
-// before and after the box so it stands apart from surrounding wrapper or CI
-// output.
+// Render writes a summary of Dependency Firewall verdicts, tinted by the worst
+// verdict in the run. Blocked runs go to stderr, warning/allow-only runs go to
+// stdout. A blank line is emitted both before and after the summary so it
+// stands apart from surrounding wrapper or CI output.
 func Render(io *iostreams.IOStreams, entries []verdict.Entry) {
 	if len(entries) == 0 {
 		io.LogInfo("no Dependency Firewall activity recorded")
@@ -49,7 +51,7 @@ func Render(io *iostreams.IOStreams, entries []verdict.Entry) {
 	}
 }
 
-// renderBody builds the boxed summary. The palette is injected so tests can
+// renderBody builds the summary. The palette is injected so tests can
 // exercise the colored and plain layouts deterministically, without depending
 // on ambient color/TTY/CI environment.
 func renderBody(p palette, entries []verdict.Entry, blocked, warned int) string {
@@ -59,7 +61,7 @@ func renderBody(p palette, entries []verdict.Entry, blocked, warned int) string 
 	// Sanitize every cell before it touches the layout or the terminal.
 	// Package and version are derived from network/PURL input and the reason
 	// is a server response, so all three are untrusted: stripping escapes and
-	// collapsing whitespace stops a crafted value from tearing the box or
+	// collapsing whitespace stops a crafted value from breaking the layout or
 	// emitting control characters.
 	type cells struct {
 		verdict       verdict.Verdict
@@ -75,87 +77,31 @@ func renderBody(p palette, entries []verdict.Entry, blocked, warned int) string 
 		})
 	}
 
-	// Column widths measured with text.StringWidth so multi-cell glyphs and
-	// any ANSI escapes are accounted for.
-	wPkg, wVer := text.StringWidth("PACKAGE"), text.StringWidth("VERSION")
+	var bodyLines []string
 	for _, r := range rows {
-		wPkg = max(wPkg, text.StringWidth(r.pkg))
-		wVer = max(wVer, text.StringWidth(r.ver))
+		bodyLines = append(bodyLines,
+			strings.TrimRight("• "+p.icon(r.verdict)+"  "+r.pkg+" "+r.ver, " "),
+			reasonIndent+p.c.Gray(r.rsn))
 	}
 
-	// One row-formatter builds every content line so the icon column, the
-	// column widths, and the two-space gutters are defined in a single place
-	// (rather than repeated across format strings that could drift).
-	row := func(icon, pkg, ver, reason string) string {
-		return fmt.Sprintf("%s  %s  %s  %s",
-			icon, text.PadRight(pkg, wPkg, ' '), text.PadLeft(ver, wVer, ' '), reason)
+	edge := accent("│")
+	titleText := accent(iconFor(worst)) + "  " + p.c.Bold(title)
+	summaryText := p.summary(len(entries), blocked, warned)
+	inner := 2 + max(text.StringWidth(titleText), text.StringWidth(summaryText))
+	boxRow := func(content string) string {
+		return edge + " " + content + strings.Repeat(" ", inner-1-text.StringWidth(content)) + edge + "\n"
 	}
-
-	header := row(" ", p.c.Bold("PACKAGE"), p.c.Bold("VERSION"), p.c.Bold("REASON"))
-
-	bodyRows := make([]string, 0, len(rows))
-	for _, r := range rows {
-		bodyRows = append(bodyRows, row(p.icon(r.verdict), r.pkg, r.ver, p.c.Gray(r.rsn)))
-	}
-
-	titleLine := accent(iconFor(worst)) + "  " + p.c.Bold(title)
-	summaryLine := p.summary(len(entries), blocked, warned)
-
-	// inner is the widest content line; every line is left-margined and
-	// right-padded to it by box() below, so alignment is structural.
-	inner := text.StringWidth(header)
-	for _, l := range bodyRows {
-		inner = max(inner, text.StringWidth(l))
-	}
-	inner = max(inner, text.StringWidth(titleLine))
-	inner = max(inner, text.StringWidth(summaryLine))
 
 	var b strings.Builder
-	box := newBoxWriter(&b, accent, inner)
 	b.WriteByte('\n')
-	box.top()
-	box.row(titleLine)
-	box.row(summaryLine)
-	box.divider()
-	box.row(header)
-	for _, l := range bodyRows {
-		box.row(l)
+	b.WriteString(accent("╭"+strings.Repeat("─", inner)+"╮") + "\n")
+	b.WriteString(boxRow(titleText))
+	b.WriteString(boxRow(summaryText))
+	b.WriteString(accent("╰"+strings.Repeat("─", inner)+"╯") + "\n")
+	for _, l := range bodyLines {
+		b.WriteString(l + "\n")
 	}
-	box.bottom()
 	return b.String()
-}
-
-// boxWriter draws a rounded box of a fixed interior width. It owns the left
-// margin (one space) and right padding for every content row, so callers pass
-// only the content and can't drift the alignment.
-type boxWriter struct {
-	b      *strings.Builder
-	accent func(string) string
-	inner  int
-}
-
-func newBoxWriter(b *strings.Builder, accent func(string) string, inner int) boxWriter {
-	// +2 for the one-space margin on each side of the content.
-	return boxWriter{b: b, accent: accent, inner: inner + 2}
-}
-
-func (w boxWriter) top() {
-	w.b.WriteString(w.accent("╭"+strings.Repeat("─", w.inner)+"╮") + "\n")
-}
-
-func (w boxWriter) divider() {
-	w.b.WriteString(w.accent("├"+strings.Repeat("─", w.inner)+"┤") + "\n")
-}
-
-func (w boxWriter) bottom() {
-	w.b.WriteString(w.accent("╰"+strings.Repeat("─", w.inner)+"╯") + "\n")
-}
-
-func (w boxWriter) row(content string) {
-	// One leading space, content padded to the interior width, one trailing
-	// space, wrapped in borders.
-	padded := " " + content + strings.Repeat(" ", w.inner-1-text.StringWidth(content))
-	w.b.WriteString(w.accent("│") + padded + w.accent("│") + "\n")
 }
 
 // iconFor returns the plain status glyph for a verdict. It is the single source
@@ -172,7 +118,7 @@ func iconFor(v verdict.Verdict) string {
 }
 
 // worstVerdict returns the most severe verdict present, so the title icon and
-// the box accent both key off the same severity.
+// the edge accent both key off the same severity.
 func worstVerdict(blocked, warned int) verdict.Verdict {
 	switch {
 	case blocked > 0:
@@ -184,8 +130,8 @@ func worstVerdict(blocked, warned int) verdict.Verdict {
 	}
 }
 
-// sanitizeCell makes an untrusted cell value safe to render inside the box so a
-// crafted value can't tear the box or write control characters to the terminal.
+// sanitizeCell makes an untrusted cell value safe to render in the summary so a
+// crafted value can't break the layout or write control characters to the terminal.
 func sanitizeCell(s string) string {
 	return text.SanitizeInline(s)
 }

@@ -177,7 +177,7 @@ func (o *options) run(ctx context.Context) error {
 
 	// An allow carries no verdict entry, so summary.Render would print "no
 	// activity recorded". Report it with a single explicit line instead; only a
-	// warn or block goes through the summary box.
+	// warn or block goes through the summary.
 	if res.Verdict == verdict.Allowed {
 		o.io.LogInfof("%s: allowed by the Dependency Firewall.\n", coordinate)
 		return nil
