@@ -37,6 +37,7 @@ func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 		currentVersion string
 		lastSeen       string
 		showWhatsNew   string
+		notifySkills   string
 		codingAgent    string
 		stderrNotTTY   bool
 		wantBanner     bool
@@ -60,6 +61,14 @@ func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 			name:           "stored value older than current fires banner and updates marker",
 			currentVersion: "1.85.0",
 			lastSeen:       "1.84.0",
+			wantBanner:     true,
+			wantLastSeen:   "1.85.0",
+		},
+		{
+			name:           "skill notification opt-out still shows the upgrade banner",
+			currentVersion: "1.85.0",
+			lastSeen:       "1.84.0",
+			notifySkills:   "false",
 			wantBanner:     true,
 			wantLastSeen:   "1.85.0",
 		},
@@ -122,7 +131,15 @@ func TestMaybeShowPostUpgradeBanner(t *testing.T) {
 			t.Parallel()
 			ios, cfg, buildInfo, stderr := newBannerTest(t, tc.currentVersion, tc.lastSeen, tc.showWhatsNew, tc.codingAgent)
 			ios.IsErrTTY = !tc.stderrNotTTY
-			maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false, stubDiscovered(nil))
+			if tc.notifySkills != "" {
+				require.NoError(t, cfg.Set("", "notify_skill_updates", tc.notifySkills))
+			}
+			discoverCalled := false
+			maybeShowPostUpgradeBanner(ios, cfg, buildInfo, false, func() ([]installed.Skill, error) {
+				discoverCalled = true
+				return nil, nil
+			})
+			assert.Equal(t, tc.wantBanner && tc.notifySkills != "false", discoverCalled)
 
 			if tc.wantBanner {
 				assert.Contains(t, stderr.String(), "What's new in glab")
@@ -170,7 +187,12 @@ func TestMaybeShowPostUpgradeBanner_ci(t *testing.T) {
 			t.Setenv("GITLAB_CI", tc.gitlabCI)
 
 			ios, cfg, buildInfo, stderr := newBannerTest(t, "1.85.0", "1.84.0", "", "")
-			MaybeShowPostUpgradeBanner(ios, cfg, buildInfo, stubDiscovered(nil))
+			discoverCalled := false
+			MaybeShowPostUpgradeBanner(ios, cfg, buildInfo, func() ([]installed.Skill, error) {
+				discoverCalled = true
+				return nil, nil
+			})
+			assert.Equal(t, tc.wantBanner, discoverCalled)
 
 			if tc.wantBanner {
 				assert.Contains(t, stderr.String(), "What's new in glab 1.85.0")

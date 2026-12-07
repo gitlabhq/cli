@@ -23,10 +23,15 @@ type options struct {
 	io        *iostreams.IOStreams
 	requested string
 	all       bool
+	discover  func() ([]installed.Skill, error)
 }
 
 func NewCmd(f cmdutils.Factory) *cobra.Command {
-	opts := &options{io: f.IO()}
+	return newCmd(f, installed.Discover)
+}
+
+func newCmd(f cmdutils.Factory, discover func() ([]installed.Skill, error)) *cobra.Command {
+	opts := &options{io: f.IO(), discover: discover}
 
 	cmd := &cobra.Command{
 		Use:   "update [name]",
@@ -87,7 +92,7 @@ func (o *options) validate() error {
 }
 
 func (o *options) run(ctx context.Context) error {
-	installedSkills, err := installed.Discover()
+	installedSkills, err := o.discover()
 	if err != nil {
 		return err
 	}
