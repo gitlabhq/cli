@@ -686,6 +686,31 @@ func DescribeByTags() (string, error) {
 	return firstLine(output), nil
 }
 
+// RootCommit returns the SHA of the parentless commit reachable from HEAD.
+// When the history has several root commits, it returns the most recent one.
+func RootCommit() (string, error) {
+	gitCmd := GitCommand("rev-list", "--max-parents=0", "HEAD")
+
+	output, err := run.PrepareCmd(gitCmd).Output()
+	if err != nil {
+		return "", fmt.Errorf("running cmd: %s out: %s: %w", gitCmd.String(), output, err)
+	}
+
+	return firstLine(output), nil
+}
+
+// IsShallowRepository reports whether the current repository is a shallow clone.
+func IsShallowRepository() (bool, error) {
+	gitCmd := GitCommand("rev-parse", "--is-shallow-repository")
+
+	output, err := run.PrepareCmd(gitCmd).Output()
+	if err != nil {
+		return false, fmt.Errorf("running cmd: %s out: %s: %w", gitCmd.String(), output, err)
+	}
+
+	return firstLine(output) == "true", nil
+}
+
 // ListTags gives a slice of tags from the current repository.
 func ListTags() ([]string, error) {
 	gitCmd := GitCommand("tag", "-l")
