@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"git.sr.ht/~timofurrer/ugh"
 	"github.com/MakeNowJust/heredoc/v2"
@@ -1869,6 +1870,123 @@ func TestNewCmdCreate_WithAutoMergeFailure(t *testing.T) {
 	assert.Contains(t, output.String(), "https://gitlab.com/OWNER/REPO/-/merge_requests/12")
 }
 
+func TestNewCmdCreate_MergeAfter(t *testing.T) {
+	tests := []struct {
+		name           string
+		args           string
+		wantMergeAfter *time.Time
+	}{
+		{
+			name:           "--merge-after is sent to the API",
+			args:           "-t myMRtitle -d myMRbody --merge-after 2026-12-01T09:00:00Z",
+			wantMergeAfter: new(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:           "a date means local midnight",
+			args:           "-t myMRtitle -d myMRbody --merge-after 2026-12-01",
+			wantMergeAfter: new(time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)),
+		},
+		{
+			name:           "a relative date in days",
+			args:           "-t myMRtitle -d myMRbody --merge-after=2d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 2)),
+		},
+		{
+			name:           "a relative date in weeks",
+			args:           "-t myMRtitle -d myMRbody --merge-after=1w",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 7)),
+		},
+		{
+			name:           "today",
+			args:           "-t myMRtitle -d myMRbody --merge-after=0d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 0)),
+		},
+		{
+			name:           "a past relative date",
+			args:           "-t myMRtitle -d myMRbody --merge-after=-1d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, -1)),
+		},
+		{
+			name: "without --merge-after nothing is sent",
+			args: "-t myMRtitle -d myMRbody",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testClient := gitlabtesting.NewTestClient(t)
+			testClient.MockProjects.EXPECT().
+				GetProject("OWNER/REPO", gomock.Any()).
+				Return(&gitlab.Project{ID: 1, DefaultBranch: "master", PathWithNamespace: "OWNER/REPO", MergeRequestsEnabled: true}, nil, nil)
+			testClient.MockProjects.EXPECT().
+				ListProjectTargetBranchRules("OWNER/REPO", gomock.Any()).
+				Return([]gitlab.TargetBranchRule{}, nil, nil)
+
+			var got *gitlab.CreateMergeRequestOptions
+			testClient.MockMergeRequests.EXPECT().
+				CreateMergeRequest("OWNER/REPO", gomock.Any()).
+				DoAndReturn(func(_ any, opts *gitlab.CreateMergeRequestOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.MergeRequest, *gitlab.Response, error) {
+					got = opts
+					return &gitlab.MergeRequest{
+						BasicMergeRequest: gitlab.BasicMergeRequest{IID: 12, WebURL: "https://gitlab.com/OWNER/REPO/-/merge_requests/12"},
+					}, nil, nil
+				})
+
+			cs, csTeardown := test.InitCmdStubber()
+			defer csTeardown()
+			cs.Stub("HEAD branch: master\n")
+			cs.Stub(heredoc.Doc(`
+				deadbeef HEAD
+				deadb00f refs/remotes/upstream/feat-new-mr
+				deadbeef refs/remotes/origin/feat-new-mr
+			`))
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdCreate, false,
+				cmdtest.WithGitLabClient(testClient.Client),
+				withMRCreateRemotes("feat-new-mr"),
+			)
+
+			_, err := exec(tt.args)
+			require.NoError(t, err)
+
+			require.NotNil(t, got)
+			if tt.wantMergeAfter == nil {
+				assert.Nil(t, got.MergeAfter)
+				return
+			}
+			require.NotNil(t, got.MergeAfter)
+			assert.WithinDuration(t, *tt.wantMergeAfter, *got.MergeAfter, 0)
+		})
+	}
+}
+
+func TestNewCmdCreate_MergeAfterInvalid(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "a word", value: "tomorrow"},
+		{name: "an empty value", value: ""},
+		{name: "an invalid date", value: "2026-13-01"},
+		{name: "an unknown unit", value: "2h"},
+		{name: "a timestamp without a time zone", value: "2026-12-01T09:00:00"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdCreate, false)
+
+			_, err := exec(fmt.Sprintf("-t myMRtitle --merge-after=%q", tt.value))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("invalid argument %q for \"--merge-after\" flag", tt.value))
+		})
+	}
+}
+
 func TestNewCmdCreate_TargetBranchRule(t *testing.T) {
 	// NOTE: we need to force disable colors, otherwise we'd need ANSI sequences in our test output assertions.
 	t.Setenv("NO_COLOR", "true")
@@ -2976,4 +3094,9 @@ func TestNewCmdCreate_RepoOverrideWithRecover(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out2.String(), "Recovered create options from file")
 	assert.Contains(t, out2.String(), "https://gitlab.com/group/project-b/-/merge_requests/99")
+}
+
+func localMidnight() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 }

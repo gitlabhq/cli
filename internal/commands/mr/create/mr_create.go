@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/huh/v2"
 	"github.com/MakeNowJust/heredoc/v2"
@@ -48,11 +49,12 @@ type options struct {
 	RelatedIssue    string `json:"related_issue,omitempty"`
 	CopyIssueLabels bool   `json:"copy_issue_labels,omitempty"`
 
-	CreateSourceBranch bool  `json:"create_source_branch,omitempty"`
-	RemoveSourceBranch *bool `json:"remove_source_branch,omitempty"`
-	AllowCollaboration *bool `json:"allow_collaboration,omitempty"`
-	SquashBeforeMerge  *bool `json:"squash_before_merge,omitempty"`
-	AutoMerge          bool  `json:"auto_merge,omitempty"`
+	CreateSourceBranch bool       `json:"create_source_branch,omitempty"`
+	RemoveSourceBranch *bool      `json:"remove_source_branch,omitempty"`
+	AllowCollaboration *bool      `json:"allow_collaboration,omitempty"`
+	SquashBeforeMerge  *bool      `json:"squash_before_merge,omitempty"`
+	AutoMerge          bool       `json:"auto_merge,omitempty"`
+	MergeAfter         *time.Time `json:"merge_after,omitempty"`
 
 	Autofill       bool `json:"autofill,omitempty"`
 	FillCommitBody bool `json:"fill_commit_body,omitempty"`
@@ -67,6 +69,7 @@ type options struct {
 	recover     bool
 	signoff     bool
 	pushSet     bool
+	mergeAfter  time.Time
 
 	// Unexported, so a recovery file keeps the description the user wrote.
 	body string
@@ -243,6 +246,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 	mrCreateCmd.Flags().Bool("remove-source-branch", false, "Remove source branch on merge. Set to true/false to override project defaults, or omit to use project settings.")
 	mrCreateCmd.Flags().Bool("squash-before-merge", false, "Squash commits into a single commit when merging. Set to true/false to override project defaults, or omit to use project settings.")
 	mrCreateCmd.Flags().BoolVarP(&opts.AutoMerge, "auto-merge", "", false, "Set the merge request to merge when all merge checks pass.")
+	mrCreateCmd.Flags().Var(cmdutils.NewDateValue(&opts.mergeAfter), "merge-after", "Prevent the merge request from being merged before this date. "+cmdutils.DateFlagUsage+" A date or relative date means the start of that day in the local time zone. Requires GitLab 17.8 or later.")
 	mrCreateCmd.Flags().BoolVarP(&opts.noEditor, "no-editor", "", false, "Don't open editor to enter a description. If true, uses prompt. Defaults to false.")
 	mrCreateCmd.Flags().StringP("head", "H", "", "Select another head repository using the `OWNER/REPO` or `GROUP/NAMESPACE/REPO` format, the project ID, or the full URL.")
 	mrCreateCmd.Flags().BoolVarP(&opts.yes, "yes", "y", false, "Skip submission confirmation prompt. Use --fill to skip all optional prompts.")
@@ -292,6 +296,10 @@ func (o *options) complete(cmd *cobra.Command) {
 	if cmd.Flags().Changed("squash-before-merge") {
 		squash, _ := cmd.Flags().GetBool("squash-before-merge")
 		o.SquashBeforeMerge = &squash
+	}
+
+	if cmd.Flags().Changed("merge-after") {
+		o.MergeAfter = &o.mergeAfter
 	}
 
 	o.pushSet = cmd.Flags().Changed("push")
@@ -735,6 +743,7 @@ func (o *options) run(ctx context.Context) error {
 	mrCreateOpts.AllowCollaboration = o.AllowCollaboration
 	mrCreateOpts.RemoveSourceBranch = o.RemoveSourceBranch
 	mrCreateOpts.Squash = o.SquashBeforeMerge
+	mrCreateOpts.MergeAfter = o.MergeAfter
 
 	if o.TargetProject != nil {
 		mrCreateOpts.TargetProjectID = &o.TargetProject.ID

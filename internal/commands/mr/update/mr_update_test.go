@@ -16,12 +16,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -513,6 +516,118 @@ func TestUpdateMergeRequest_DescriptionFileConflictsWithDescription(t *testing.T
 	assert.Contains(t, err.Error(), "[description description-file]")
 }
 
+func TestUpdateMergeRequest_MergeAfter(t *testing.T) {
+	tests := []struct {
+		name           string
+		args           string
+		wantMergeAfter *time.Time
+		wantOutput     string
+	}{
+		{
+			name:           "--merge-after is sent and reported",
+			args:           "1 --merge-after 2026-12-01T09:00:00Z",
+			wantMergeAfter: new(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)),
+			wantOutput:     "set merge after to 2026-12-01T09:00:00Z",
+		},
+		{
+			name:           "a date means local midnight",
+			args:           "1 --merge-after 2026-12-01",
+			wantMergeAfter: new(time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)),
+			wantOutput:     "set merge after to " + time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).Format(time.RFC3339),
+		},
+		{
+			name:           "a relative date in days",
+			args:           "1 --merge-after=2d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 2)),
+			wantOutput:     "set merge after to " + localMidnight().AddDate(0, 0, 2).Format(time.RFC3339),
+		},
+		{
+			name:           "a relative date in weeks",
+			args:           "1 --merge-after=1w",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 7)),
+			wantOutput:     "set merge after to " + localMidnight().AddDate(0, 0, 7).Format(time.RFC3339),
+		},
+		{
+			name:           "today",
+			args:           "1 --merge-after=0d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, 0)),
+			wantOutput:     "set merge after to " + localMidnight().AddDate(0, 0, 0).Format(time.RFC3339),
+		},
+		{
+			name:           "a past relative date",
+			args:           "1 --merge-after=-1d",
+			wantMergeAfter: new(localMidnight().AddDate(0, 0, -1)),
+			wantOutput:     "set merge after to " + localMidnight().AddDate(0, 0, -1).Format(time.RFC3339),
+		},
+		{
+			name: "without --merge-after nothing is sent",
+			args: "1 --title newTitle",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *gitlab.UpdateMergeRequestOptions
+
+			tc := gitlabtesting.NewTestClient(t)
+			tc.MockMergeRequests.EXPECT().
+				GetMergeRequest("OWNER/REPO", int64(1), gomock.Any()).
+				Return(&gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{IID: 1, Title: "mrTitle", State: "opened"}}, nil, nil)
+			tc.MockMergeRequests.EXPECT().
+				UpdateMergeRequest("OWNER/REPO", int64(1), gomock.Any()).
+				DoAndReturn(func(_ any, _ int64, opts *gitlab.UpdateMergeRequestOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.MergeRequest, *gitlab.Response, error) {
+					got = opts
+					return &gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{IID: 1, Title: "mrTitle", State: "opened"}}, nil, nil
+				})
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdUpdate, false,
+				cmdtest.WithGitLabClient(tc.Client),
+				cmdtest.WithBaseRepo("OWNER", "REPO", glinstance.DefaultHostname),
+			)
+
+			output, err := exec(tt.args)
+			require.NoError(t, err)
+
+			require.NotNil(t, got)
+			if tt.wantMergeAfter == nil {
+				assert.Nil(t, got.MergeAfter)
+				assert.NotContains(t, output.String(), "set merge after")
+				return
+			}
+			require.NotNil(t, got.MergeAfter)
+			assert.WithinDuration(t, *tt.wantMergeAfter, *got.MergeAfter, 0)
+			assert.Contains(t, output.String(), tt.wantOutput)
+		})
+	}
+}
+
+func TestUpdateMergeRequest_MergeAfterInvalid(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "a word", value: "tomorrow"},
+		{name: "an empty value", value: ""},
+		{name: "an invalid date", value: "2026-13-01"},
+		{name: "an unknown unit", value: "2h"},
+		{name: "a timestamp without a time zone", value: "2026-12-01T09:00:00"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdUpdate, false)
+
+			_, err := exec(fmt.Sprintf("1 --merge-after=%q", tt.value))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("invalid argument %q for \"--merge-after\" flag", tt.value))
+		})
+	}
+}
+
 func TestWriteUpdatePreview(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -570,4 +685,9 @@ func TestWriteUpdatePreview(t *testing.T) {
 			assert.Equal(t, tc.want, buf.String())
 		})
 	}
+}
+
+func localMidnight() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 }
