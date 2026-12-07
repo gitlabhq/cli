@@ -2,8 +2,8 @@
 // implements the AI Tool Call Control rule from
 // https://gitlab.com/gitlab-org/gitlab/-/work_items/634673 that GitLab also
 // transpiles to Rego. The shared test vectors describe the expected decision
-// after normalisation. glab matches normalised forms of commands, see
-// CommandForms.
+// after normalisation. glab matches normalised forms of commands and file
+// paths, see CommandForms and FilePathForms.
 package toolcallmatcher
 
 import (
