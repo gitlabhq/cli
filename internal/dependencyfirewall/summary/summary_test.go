@@ -119,13 +119,13 @@ func TestRenderLongPackageNameIsNotTruncated(t *testing.T) {
 	assert.NotContains(t, out, "...")
 }
 
-func TestRenderDrawsRulesBulletsAndTitleEdge(t *testing.T) {
+func TestRenderBoxesOnlyTheTitleSection(t *testing.T) {
 	t.Parallel()
 	out := renderBody(plainPalette(t), mixedEntries(), 1, 1)
-	for _, ch := range []string{"━", "─", "│", "•"} {
+	for _, ch := range []string{"╭", "╮", "╰", "╯", "│", "•"} {
 		assert.Contains(t, out, ch)
 	}
-	for _, ch := range []string{"╭", "╮", "╰", "╯", "├", "┤", "═"} {
+	for _, ch := range []string{"━", "═", "├", "┤"} {
 		assert.NotContains(t, out, ch, "output must not draw %q", ch)
 	}
 }
@@ -133,16 +133,16 @@ func TestRenderDrawsRulesBulletsAndTitleEdge(t *testing.T) {
 func TestRenderPutsEachReasonUnderItsPackage(t *testing.T) {
 	t.Parallel()
 	out := renderBody(plainPalette(t), mixedEntries(), 1, 1)
+	bar := strings.Repeat("─", 31)
 	assert.Equal(t, []string{
-		"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-		"│ ✖  GitLab Dependency Firewall",
-		"│ 1 blocked, 1 warning",
-		"───────────────────────────────",
+		"╭" + bar + "╮",
+		"│ ✖  GitLab Dependency Firewall │",
+		"│ 1 blocked, 1 warning" + strings.Repeat(" ", 9) + " │",
+		"╰" + bar + "╯",
 		"• ✖  lodash 4.17.21",
 		"     policy violation",
 		"• ▲  left-pad 1.3.0",
 		"     Deprecated package",
-		"───────────────────────────────",
 	}, strings.Split(strings.Trim(out, "\n"), "\n"))
 }
 
@@ -158,31 +158,35 @@ func TestRenderLeavesLongReasonsForTheViewerToWrap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out := renderBody(tc.p, append(mixedEntries(), verdict.Entry{
-				Package: "chalk", Version: "4.1.2", Verdict: verdict.Warning, Reason: longReason,
+			short := strings.Split(strings.Trim(renderBody(tc.p, mixedEntries(), 1, 1), "\n"), "\n")
+			lines := strings.Split(strings.Trim(renderBody(tc.p, append(mixedEntries(), verdict.Entry{
+				Package: "@some-really-long-scope/a-package-with-a-long-name", Version: "4.1.2", Verdict: verdict.Warning, Reason: longReason,
 			}, verdict.Entry{
 				Package: "lodash", Version: "4.17.21", Verdict: verdict.Blocked, Reason: "policy\tviolation\nsecond\x1b[31m line",
 			}, verdict.Entry{
 				Verdict: verdict.Blocked, Reason: "request could not be parsed",
-			}), 3, 2)
-			lines := strings.Split(strings.Trim(out, "\n"), "\n")
+			}), 3, 2), "\n"), "\n")
 
 			assert.Contains(t, lines, reasonIndent+tc.p.c.Gray(sanitizeCell(longReason)), "a long reason stays on one line")
-			rules := 0
+			boxWidth := text.StringWidth(short[0])
+			assert.Equal(t, boxWidth, text.StringWidth(lines[0]), "the box doesn't widen with the longest reason")
+			assert.True(t, strings.HasPrefix(text.Strip(lines[len(lines)-1]), reasonIndent), "nothing is drawn after the last reason")
+
+			boxLines := 0
 			for _, line := range lines {
 				plain := text.Strip(line)
-				assert.Equal(t, strings.TrimRight(plain, " "), plain, "no line is padded on the right: %q", plain)
-				assert.False(t, strings.HasSuffix(plain, "│"), "no right-hand border: %q", plain)
+				assert.Equal(t, strings.TrimRight(plain, " "), plain, "no line ends in spaces: %q", plain)
 				switch {
-				case strings.HasPrefix(plain, "━"), strings.HasPrefix(plain, "─"):
-					rules++
-					assert.Equal(t, maxRuleWidth, text.StringWidth(line), "rules cap at maxRuleWidth: %q", plain)
-				case strings.HasPrefix(plain, "│ "), strings.HasPrefix(plain, "• "), strings.HasPrefix(plain, reasonIndent):
+				case strings.HasPrefix(plain, "╭"), strings.HasPrefix(plain, "│"), strings.HasPrefix(plain, "╰"):
+					boxLines++
+					assert.Equal(t, boxWidth, text.StringWidth(line), "box lines line up: %q", plain)
+				case strings.HasPrefix(plain, "• "), strings.HasPrefix(plain, reasonIndent):
+					assert.False(t, strings.HasSuffix(plain, "│"), "rows have no right-hand border: %q", plain)
 				default:
 					assert.Fail(t, "unexpected line; a newline in a cell leaked", "%q", plain)
 				}
 			}
-			assert.Equal(t, 3, rules, "heavy rule on top, single rules under the title and at the bottom")
+			assert.Equal(t, 4, boxLines, "top, title, count and bottom of the box")
 		})
 	}
 }

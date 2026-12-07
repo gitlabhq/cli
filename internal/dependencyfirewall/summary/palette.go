@@ -19,7 +19,7 @@ func newPalette(io *iostreams.IOStreams) palette {
 	return palette{c: io.ColorForCILogs()}
 }
 
-// accent returns the colorizer for the left edge, rules and verdict icons,
+// accent returns the colorizer for the title box and verdict icons,
 // keyed off the worst verdict in the run.
 func (p palette) accent(v verdict.Verdict) func(string) string {
 	switch v {

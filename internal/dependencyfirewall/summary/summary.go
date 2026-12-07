@@ -10,13 +10,9 @@ import (
 
 const title = "GitLab Dependency Firewall"
 
-// CI can't know the viewer's width, so each reason goes on its own line for the
-// job log to wrap. Rules stop at maxRuleWidth, which keeps them on one line in a
-// job log viewed at 1920px (about 150 columns) with room to spare.
-const (
-	maxRuleWidth = 111
-	reasonIndent = "     "
-)
+// CI can't know the viewer's width, so only the short title section is boxed
+// and each reason goes on its own line for the job log to wrap.
+const reasonIndent = "     "
 
 // Status icons. Kept as constants so the rendered glyphs and the test
 // assertions reference the same source.
@@ -88,29 +84,23 @@ func renderBody(p palette, entries []verdict.Entry, blocked, warned int) string 
 			reasonIndent+p.c.Gray(r.rsn))
 	}
 
-	edge := accent("│") + " "
-	titleLine := edge + accent(iconFor(worst)) + "  " + p.c.Bold(title)
-	summaryLine := edge + p.summary(len(entries), blocked, warned)
-
-	ruleWidth := max(text.StringWidth(titleLine), text.StringWidth(summaryLine))
-	for _, l := range bodyLines {
-		ruleWidth = max(ruleWidth, text.StringWidth(l))
+	edge := accent("│")
+	titleText := accent(iconFor(worst)) + "  " + p.c.Bold(title)
+	summaryText := p.summary(len(entries), blocked, warned)
+	inner := 2 + max(text.StringWidth(titleText), text.StringWidth(summaryText))
+	boxRow := func(content string) string {
+		return edge + " " + content + strings.Repeat(" ", inner-1-text.StringWidth(content)) + edge + "\n"
 	}
-	ruleWidth = min(ruleWidth, maxRuleWidth)
 
 	var b strings.Builder
-	rule := func(ch string) {
-		b.WriteString(accent(strings.Repeat(ch, ruleWidth)) + "\n")
-	}
 	b.WriteByte('\n')
-	rule("━")
-	b.WriteString(titleLine + "\n")
-	b.WriteString(summaryLine + "\n")
-	rule("─")
+	b.WriteString(accent("╭"+strings.Repeat("─", inner)+"╮") + "\n")
+	b.WriteString(boxRow(titleText))
+	b.WriteString(boxRow(summaryText))
+	b.WriteString(accent("╰"+strings.Repeat("─", inner)+"╯") + "\n")
 	for _, l := range bodyLines {
 		b.WriteString(l + "\n")
 	}
-	rule("─")
 	return b.String()
 }
 
