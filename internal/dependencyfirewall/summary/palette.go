@@ -19,8 +19,8 @@ func newPalette(io *iostreams.IOStreams) palette {
 	return palette{c: io.ColorForCILogs()}
 }
 
-// accent returns the colorizer for the title box and verdict icons,
-// keyed off the worst verdict in the run.
+// accent returns the colorizer for a verdict. The title box uses the run's
+// worst verdict; icon passes each row's own verdict.
 func (p palette) accent(v verdict.Verdict) func(string) string {
 	switch v {
 	case verdict.Blocked:
