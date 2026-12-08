@@ -3,9 +3,12 @@
 package view
 
 import (
+	"context"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -723,6 +726,107 @@ func TestLatestJobsKeepsDistinctStageAndNamePairs(t *testing.T) {
 	jobs := []*ViewJob{first, second}
 
 	assert.Equal(t, jobs, latestJobs(jobs))
+}
+
+func TestOrderJobsByStage(t *testing.T) {
+	t.Parallel()
+
+	deploy := &ViewJob{Stage: "deploy", Name: "production"}
+	firstTest := &ViewJob{Stage: "test", Name: "unit"}
+	secondTest := &ViewJob{Stage: "test", Name: "integration"}
+	bridge := &ViewJob{Stage: "deploy", Name: "downstream", Kind: Bridge}
+	unknown := &ViewJob{Stage: "extra", Name: "extra"}
+	jobs := []*ViewJob{deploy, firstTest, unknown, secondTest, bridge}
+
+	orderJobsByStage(jobs, []string{"test", "deploy"})
+
+	assert.Equal(t, []*ViewJob{firstTest, secondTest, deploy, bridge, unknown}, jobs)
+}
+
+func TestOrderJobsByStageWithoutMetadata(t *testing.T) {
+	t.Parallel()
+
+	deploy := &ViewJob{Stage: "deploy", Name: "release"}
+	test := &ViewJob{Stage: "test", Name: "unit"}
+	bridge := &ViewJob{Stage: "deploy", Name: "downstream", Kind: Bridge}
+	jobs := []*ViewJob{deploy, test, bridge}
+	orderJobsByStage(jobs, nil)
+
+	assert.Equal(t, []*ViewJob{deploy, bridge, test}, jobs)
+}
+
+func TestUpdateJobsRetriesStageLookup(t *testing.T) {
+	previousPipelines := pipelines
+	t.Cleanup(func() { pipelines = previousPipelines })
+	pipelines = []gitlab.PipelineInfo{{ID: 42, IID: 7, ProjectID: 12}}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := gitlabtesting.NewTestClient(t)
+		createdAt := time.Now()
+		client.MockJobs.EXPECT().ListPipelineJobs(int64(12), int64(42), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Job{
+				{ID: 1, Name: "release", Stage: "deploy", CreatedAt: &createdAt},
+				{ID: 2, Name: "unit", Stage: "test", CreatedAt: &createdAt},
+				{ID: 3, Name: "publish", Stage: "deploy", CreatedAt: &createdAt},
+			}, &gitlab.Response{}, nil).Times(8)
+		client.MockJobs.EXPECT().ListPipelineBridges(int64(12), int64(42), gomock.Any(), gomock.Any()).
+			Return(nil, &gitlab.Response{}, nil).Times(8)
+		client.MockProjects.EXPECT().GetProject(int64(12), gomock.Any(), gomock.Any()).
+			Return(&gitlab.Project{PathWithNamespace: "group/project"}, nil, nil).Times(2)
+		gomock.InOrder(
+			client.MockGraphQL.EXPECT().Do(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(nil, assert.AnError),
+			client.MockGraphQL.EXPECT().Do(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ gitlab.GraphQLQuery, response any, _ ...gitlab.RequestOptionFunc) (*gitlab.Response, error) {
+					return nil, json.Unmarshal([]byte(`{"data":{"project":{"pipeline":{"stages":{"nodes":[{"name":"test"},{"name":"deploy"}]}}}}}`), response)
+				}),
+		)
+		jobsCh := make(chan []*ViewJob)
+		go updateJobs(ctx, tview.NewApplication(), jobsCh, nil, client.Client)
+
+		readNames := func() []string {
+			polled := <-jobsCh
+			names := make([]string, 0, len(polled))
+			for _, job := range polled {
+				names = append(names, job.Name)
+			}
+			return names
+		}
+		for range 6 {
+			require.Equal(t, []string{"release", "publish", "unit"}, readNames())
+		}
+		require.Equal(t, []string{"unit", "release", "publish"}, readNames())
+		require.Equal(t, []string{"unit", "release", "publish"}, readNames())
+	})
+}
+
+func TestUpdateJobsStopsRetryingStageLookup(t *testing.T) {
+	previousPipelines := pipelines
+	t.Cleanup(func() { pipelines = previousPipelines })
+	pipelines = []gitlab.PipelineInfo{{ID: 42, IID: 7, ProjectID: 12}}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := gitlabtesting.NewTestClient(t)
+		createdAt := time.Now()
+		client.MockJobs.EXPECT().ListPipelineJobs(int64(12), int64(42), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Job{{ID: 1, Name: "unit", Stage: "test", CreatedAt: &createdAt}}, &gitlab.Response{}, nil).AnyTimes()
+		client.MockJobs.EXPECT().ListPipelineBridges(int64(12), int64(42), gomock.Any(), gomock.Any()).
+			Return(nil, &gitlab.Response{}, nil).AnyTimes()
+		client.MockProjects.EXPECT().GetProject(int64(12), gomock.Any(), gomock.Any()).
+			Return(&gitlab.Project{PathWithNamespace: "group/project"}, nil, nil).Times(3)
+		client.MockGraphQL.EXPECT().Do(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(nil, assert.AnError).Times(3)
+
+		jobsCh := make(chan []*ViewJob)
+		go updateJobs(ctx, tview.NewApplication(), jobsCh, nil, client.Client)
+		for range 20 {
+			<-jobsCh
+		}
+	})
 }
 
 func Test_adjacentStages(t *testing.T) {
