@@ -139,10 +139,16 @@ func TestCursorTranscript_Read(t *testing.T) {
 	assert.NotEqual(t, data.ToolCalls[0].ID, data.ToolCalls[1].ID)
 	assert.True(t, modified.Equal(data.ToolCalls[0].Timestamp), "Cursor records no timestamps, so the transcript's modification time is used")
 	assert.Equal(t, int64(len(content)), offset)
+	require.Len(t, data.Responses, 1)
+	assert.Equal(t, "Listing.", data.Responses[0].Text)
+	assert.True(t, data.Responses[0].UsageUnknown, "Cursor records no token usage")
+	assert.Empty(t, data.Responses[0].Model)
+	assert.True(t, modified.Equal(data.Responses[0].Timestamp))
 
 	again, _, err := src.read(t.Context(), 0)
 	require.NoError(t, err)
 	assert.Equal(t, data.ToolCalls[0].ID, again.ToolCalls[0].ID, "IDs are stable, so re-posting is idempotent")
+	assert.Equal(t, data.Responses[0].ID, again.Responses[0].ID)
 }
 
 func TestWorkspaceCandidates(t *testing.T) {
@@ -512,7 +518,16 @@ func TestCodexTranscript_RichEvents(t *testing.T) {
 		map[string]any{"timestamp": ts(1), "type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "run the tests"}},
 		codexItem(ts(2), map[string]any{"type": "function_call", "name": "exec_command", "call_id": "call_1", "arguments": `{"cmd":"go test ./..."}`}),
 		codexItem(ts(5), map[string]any{"type": "function_call_output", "call_id": "call_1", "output": "ok"}),
+		codexItem(ts(6), map[string]any{"type": "message", "role": "assistant", "content": []any{
+			map[string]any{"type": "output_text", "text": "The tests pass."},
+			map[string]any{"type": "output_text", "text": "Patching now."},
+		}}),
 		codexItem(ts(6), map[string]any{"type": "custom_tool_call", "name": "apply_patch", "call_id": "call_2", "input": "*** Begin Patch"}),
+		codexItem(ts(7), map[string]any{"type": "custom_tool_call_output", "call_id": "call_2", "output": []any{
+			map[string]any{"type": "input_text", "text": "Script completed\nOutput:\n"},
+			map[string]any{"type": "input_image", "image_url": "data:"},
+			map[string]any{"type": "input_text", "text": "Success."},
+		}}),
 		map[string]any{"timestamp": ts(7), "type": "event_msg", "payload": map[string]any{"type": "token_count", "info": map[string]any{
 			"last_token_usage": map[string]any{"input_tokens": 120, "cached_input_tokens": 100, "output_tokens": 30},
 		}}},
@@ -527,14 +542,48 @@ func TestCodexTranscript_RichEvents(t *testing.T) {
 	require.Len(t, data.ToolCalls, 2)
 	assert.JSONEq(t, `{"cmd":"go test ./..."}`, string(data.ToolCalls[0].Input))
 	assert.JSONEq(t, `{"input":"*** Begin Patch"}`, string(data.ToolCalls[1].Input), "custom tool input is free text")
-	require.Len(t, data.ToolResults, 1)
+	require.Len(t, data.ToolResults, 2)
 	assert.Equal(t, toolResult{
-		CallID: "call_1", Name: "exec_command", Outcome: "completed",
+		CallID: "call_1", Name: "exec_command", Outcome: "completed", Output: "ok",
 		Duration: 3 * time.Second, Timestamp: time.Date(2026, 10, 9, 1, 0, 5, 0, time.UTC), CWD: "/work",
 	}, data.ToolResults[0], "Codex does not record whether a call succeeded")
+	assert.Equal(t, "Script completed\nOutput:\nSuccess.", data.ToolResults[1].Output, "the text items of a list output")
 	require.Len(t, data.Responses, 1, "a token count without usage is not a response")
 	assert.Equal(t, "gpt-5.5-codex", data.Responses[0].Model)
 	assert.Equal(t, tokenUsage{InputTokens: 120, OutputTokens: 30, CacheReadInputTokens: 100}, data.Responses[0].Usage)
+	assert.Equal(t, "The tests pass.\nPatching now.", data.Responses[0].Text, "the assistant text before the token count")
+	assert.Empty(t, data.Responses[0].FinishReason, "Codex records no finish reason")
+}
+
+func TestCodexTranscript_ResponseTextGoesToItsTokenCount(t *testing.T) {
+	t.Parallel()
+
+	ts := func(s int) string { return time.Date(2026, 10, 9, 1, 0, s, 0, time.UTC).Format(time.RFC3339) }
+	tokenCount := func(at string) map[string]any {
+		return map[string]any{"timestamp": at, "type": "event_msg", "payload": map[string]any{"type": "token_count", "info": map[string]any{
+			"last_token_usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		}}}
+	}
+	assistant := func(at, text string) map[string]any {
+		return codexItem(at, map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": text}}})
+	}
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(jsonLines(t,
+		codexSessionMetaLine("th-1", "/work", ""),
+		assistant(ts(1), "first"),
+		tokenCount(ts(2)),
+		tokenCount(ts(3)),
+		assistant(ts(4), "second"),
+		tokenCount(ts(5)),
+	)), 0o644))
+
+	data, _, err := codexTranscript{sessionID: "th-1", path: path}.read(t.Context(), 0)
+	require.NoError(t, err)
+
+	require.Len(t, data.Responses, 3)
+	assert.Equal(t, "first", data.Responses[0].Text)
+	assert.Empty(t, data.Responses[1].Text, "a response without text")
+	assert.Equal(t, "second", data.Responses[2].Text)
 }
 
 func TestCodexTranscript_Dirs(t *testing.T) {
@@ -725,6 +774,7 @@ func TestCursorTranscript_RichEvents(t *testing.T) {
 	require.Len(t, data.ToolCalls, 1)
 	assert.JSONEq(t, `{"command":"ls"}`, string(data.ToolCalls[0].Input))
 	assert.Empty(t, data.ToolResults, "Cursor records no tool results")
+	assert.Empty(t, data.Responses, "a turn without text is no response")
 }
 
 func TestSyncAll_CompletesOldSyncedSessionOnGitLab(t *testing.T) {

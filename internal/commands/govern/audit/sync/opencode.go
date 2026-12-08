@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -150,6 +151,7 @@ type openCodePart struct {
 	State     struct {
 		Status string          `json:"status"`
 		Input  json.RawMessage `json:"input"`
+		Output string          `json:"output"`
 		Error  string          `json:"error"`
 		Time   struct {
 			Start int64 `json:"start"`
@@ -164,9 +166,10 @@ type openCodeContent struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	State struct {
-		Status string          `json:"status"`
-		Input  json.RawMessage `json:"input"`
-		Error  json.RawMessage `json:"error"`
+		Status  string          `json:"status"`
+		Input   json.RawMessage `json:"input"`
+		Content json.RawMessage `json:"content"`
+		Error   json.RawMessage `json:"error"`
 	} `json:"state"`
 	Time struct {
 		Created   int64 `json:"created"`
@@ -198,6 +201,7 @@ type openCodeTool struct {
 	id, name string
 	input    json.RawMessage
 	status   string
+	output   string
 	err      string
 	created  int64
 	start    int64
@@ -242,6 +246,7 @@ func (e *openCodeExport) tools() []openCodeTool {
 				name:    part.Tool,
 				input:   part.State.Input,
 				status:  part.State.Status,
+				output:  part.State.Output,
 				err:     part.State.Error,
 				created: msg.Info.Time.Created,
 				start:   part.State.Time.Start,
@@ -264,6 +269,7 @@ func (e *openCodeExport) tools() []openCodeTool {
 				name:    block.Name,
 				input:   input,
 				status:  block.State.Status,
+				output:  toolResultText(block.State.Content),
 				err:     block.errorText(),
 				created: block.Time.Created,
 				start:   block.Time.Ran,
@@ -429,6 +435,7 @@ func (t *openCodeTranscript) read(ctx context.Context, cursor int64) (*sessionDa
 			Name:      tool.name,
 			IsError:   tool.status == "error",
 			Error:     tool.err,
+			Output:    cmp.Or(tool.output, tool.err),
 			Timestamp: time.UnixMilli(tool.end),
 		}
 		if tool.end > 0 && tool.start > 0 {

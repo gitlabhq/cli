@@ -269,6 +269,7 @@ func (t cursorTranscript) parseLine(line []byte, lineOffset int64, modified time
 	if json.Unmarshal(line, &entry) != nil {
 		return
 	}
+	var text string
 	for i, block := range entry.Message.Content {
 		id := fmt.Sprintf("cursor:%s:%d:%d", t.sessionID, lineOffset, i)
 		switch {
@@ -293,7 +294,17 @@ func (t cursorTranscript) parseLine(line []byte, lineOffset int64, modified time
 				Input:     block.Input,
 				Timestamp: modified,
 			})
+		case entry.Role == "assistant" && block.Type == "text":
+			text = joinLines(text, block.Text)
 		}
+	}
+	if text != "" {
+		data.Responses = append(data.Responses, llmResponse{
+			ID:           fmt.Sprintf("cursor:%s:%d", t.sessionID, lineOffset),
+			UsageUnknown: true,
+			Text:         text,
+			Timestamp:    modified,
+		})
 	}
 }
 
