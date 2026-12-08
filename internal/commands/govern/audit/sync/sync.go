@@ -111,7 +111,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- A folder the hooks ran in, and its subfolders in the same Git repository, go to the project the hooks resolved for it. Another folder goes to the project glab resolves for its repository: the remote chosen with %[1]sglab repo set-default%[1]s, then %[1]supstream%[1]s before %[1]sorigin%[1]s, on a GitLab host glab has credentials for. A discovered Codex or Cursor session follows the current remotes of its folder. Activity that records no folder goes to the project of the folder the hooks last ran in, or of %[1]s-R/--repo%[1]s.
 			- Activity goes only to projects on the same GitLab host and in the same top-level group as the first project the session was recorded with, which does not change. Activity in other projects is not uploaded, so a session does not upload to another organization's project because the agent worked in a clone of it, even if its hooks ran there.
 			- Activity in a folder without a GitLab project, such as your home folder, is not uploaded, then or later.
-			- If a project does not accept the session, for example because AI governance is off there, while another project does, the activity in that project is not uploaded, then or later. If no project accepts the session, it is retried, so it uploads once governance is turned on.
+			- Activity in a project where AI Governance or external agent capture is off is not uploaded, unless the session is still being retried for another of its projects when they are turned on. If a project refuses the session for another reason, such as a role that is too low, while another project accepts it, the activity in that project is not uploaded, then or later. If no project accepts the session, it is retried.
 
 			With %[1]s--all%[1]s, syncs every session the hooks have recorded, each to the projects of the folders it worked in. Sessions inactive for 24 hours are marked completed. A completed session that its agent resumes syncs again, and is marked completed again in the same way. Sessions from agents that use hooks are skipped while the glab hooks are missing, so removing the hooks pauses them, including an agent session that was already open and still runs them. The fallback periodic sync installed by %[1]sglab minder setup%[1]s runs this, and %[1]sglab minder doctor%[1]s shows the result of its last run.
 
@@ -416,7 +416,8 @@ type partOutcome int
 
 const (
 	partSynced partOutcome = iota
-	// partNotEnabled: AI agent governance is off for the project.
+	// partNotEnabled: AI agent governance is off for the project, which only
+	// the governance gate's 404 says. Any other 404 is a partFailed.
 	partNotEnabled
 	// partRefused: the project refused to create the session, for example
 	// because the user's role there is too low.
@@ -504,11 +505,15 @@ func (r *pushResult) refuseForbidden() {
 // settled reports whether the cursor can move past the events read for the
 // parts, project being the session's own project.
 //
+// A project with AI agent governance off does not hold the cursor. GitLab
+// collects nothing from it while it is off, so its events are dropped. The
+// cursor is shared by all parts, though: while another part holds it, the
+// events are read again, and upload if governance is turned on meanwhile.
+//
 // A project that refuses its part holds the cursor only while no other part
-// is posted. A session that works in one project with governance off then
-// uploads its activity once governance is turned on, as before the split, but
-// a project that refuses does not make the others post the same events again
-// on every run.
+// is posted, so that a session whose only project refuses uploads once the
+// refusal is gone, but a project that refuses does not make the others post
+// the same events again on every run.
 //
 // A 404 for the session's own project holds the cursor, because a missing
 // token causes it too. Another project is one the agent named in a folder's
@@ -518,7 +523,7 @@ func (r pushResult) settled(project projectRef) bool {
 	posted := slices.ContainsFunc(r.parts, func(p partResult) bool { return p.outcome == partSynced })
 	for _, p := range r.parts {
 		switch p.outcome {
-		case partNotEnabled, partRefused:
+		case partRefused:
 			if !posted {
 				return false
 			}
@@ -633,10 +638,11 @@ func (s *syncer) pushSession(ctx context.Context, sessionID, agentType string, s
 //
 // A 404 for a session the part reused can mean that GitLab no longer has it.
 // The part then creates it again under its key and completes the new session.
-// When creating it answers 404 too, governance is off, and the session is not
-// completed until it is back on. A failure that can pass also leaves it open.
-// A project that is gone or refuses the session ends the part, as it does
-// when the part is pushed.
+// The governance gate's 404 means governance is off, and activity from while it
+// is off is not collected, so the part counts as completed without being
+// created again. Any other failure, including another 404 when creating it,
+// leaves the session open. A project that is gone or refuses the session ends
+// the part, as it does when the part is pushed.
 func (s *syncer) completeParts(ctx context.Context, res *pushResult, src transcript, sessionID, agentType string, meta *sessionMeta) {
 	sum, err := src.checksum(ctx)
 	if err != nil && !s.opts.silent {
@@ -649,9 +655,9 @@ func (s *syncer) completeParts(ctx context.Context, res *pushResult, src transcr
 			continue
 		}
 		err := completeSession(ctx, part.client, part.projectID, part.glSessionID, sum)
-		if err != nil && part.reused && gitlab.HasStatusCode(err, http.StatusNotFound) {
+		if err != nil && part.reused && gitlab.HasStatusCode(err, http.StatusNotFound) && !governanceOff(err) {
 			if !s.recreatePart(ctx, part, sessionID, agentType, meta) {
-				res.completed = res.completed && part.outcome != partNotEnabled && part.outcome != partFailed
+				res.completed = res.completed && part.outcome != partFailed
 				continue
 			}
 			err = completeSession(ctx, part.client, part.projectID, part.glSessionID, sum)
@@ -703,12 +709,11 @@ func (s *syncer) pushPart(ctx context.Context, sessionID, agentType string, part
 		res.client, res.projectID, res.glSessionID = client, recorded.ProjectID, recorded.SessionID
 		res.reused = true
 		s.postEvents(ctx, &res, agentType, part.data)
-		if res.outcome != partNotEnabled {
+		if !gitlab.HasStatusCode(res.err, http.StatusNotFound) || governanceOff(res.err) {
 			return res
 		}
-		// GitLab also answers 404 for a session it no longer has, for example
-		// past its retention. Creating it again under its key tells the two
-		// apart, as that answers 404 only while governance is off.
+		// GitLab answers 404 for a session it no longer has, for example past
+		// its retention. Creating it again under its key brings it back.
 	}
 	return s.createPart(ctx, sessionID, agentType, part, meta)
 }
@@ -815,9 +820,20 @@ func (s *syncer) identity(ctx context.Context, t target, p projectRef, agentType
 	return lookup.id, lookup.err
 }
 
+// governanceOff reports whether err is the 404 that the governance endpoints
+// answer, with "AI agent governance" in its message, while AI agent governance
+// or external agent capture is off for the project. Another 404, such as an
+// agent identity that is revoked or belongs to another user, is not that.
+func governanceOff(err error) bool {
+	resp, ok := errors.AsType[*gitlab.ErrorResponse](err)
+	return ok && resp.HasStatusCode(http.StatusNotFound) &&
+		strings.Contains(resp.Message, "AI agent governance")
+}
+
 // partFailure returns how a part ends when a governance endpoint of project p
-// answers err, and the error to report. The endpoints answer 404 while AI
-// agent governance is off for the project. A 403 also comes from the user's
+// answers err, and the error to report. Only the governance gate's 404 means
+// AI agent governance is off, see governanceOff. Any other 404, such as an
+// agent identity that is gone, is retried. A 403 also comes from the user's
 // account or the group's rules, such as terms not accepted, SAML or an IP
 // allowlist, so it is retried, except when creating the session after the
 // agent identity was registered, where it means that the project does not let
@@ -826,7 +842,7 @@ func partFailure(p projectRef, err error, creatingSession bool) (partOutcome, er
 	switch {
 	case unsupportedAgentType(err):
 		return partUnsupported, err
-	case gitlab.HasStatusCode(err, http.StatusNotFound):
+	case governanceOff(err):
 		return partNotEnabled, err
 	case creatingSession && gitlab.HasStatusCode(err, http.StatusForbidden):
 		return partRefused, fmt.Errorf("project %s refused the session: %w", p, err)
@@ -1194,8 +1210,9 @@ type sessionResponse struct {
 	ID int `json:"id"`
 }
 
-const governanceNotEnabled = "AI Governance is not turned on for this project. " +
-	"Ask a group Owner or administrator to turn it on. It is not available for personal projects on GitLab.com."
+const governanceNotEnabled = "AI Governance or external agent capture is not turned on for this project, " +
+	"so activity from while they are off is not uploaded. " +
+	"Ask a group Owner or administrator to turn them on. AI Governance is not available for personal projects on GitLab.com."
 
 // syncTypeFor reports which path is syncing the session. GitLab keeps the value
 // sent when it creates the session. The hooks are the only callers that pass
@@ -1246,7 +1263,7 @@ func ensureSession(ctx context.Context, client *api.Client, projectID int64, req
 	}
 
 	var resp sessionResponse
-	if _, err := client.Lab().Do(req, &resp); err != nil {
+	if err := gaig.Do(client, req, &resp); err != nil {
 		return 0, fmt.Errorf("could not create session: %w", err)
 	}
 
@@ -1462,8 +1479,7 @@ func (p auditEventPoster) postBatchOnce(ctx context.Context, events []auditEvent
 		return fmt.Errorf("could not create audit events request: %w", err)
 	}
 
-	_, err = p.client.Lab().Do(req, nil)
-	return err
+	return gaig.Do(p.client, req, nil)
 }
 
 // completeRequest is the body for PATCH /ai_agent/sessions/:id.
@@ -1489,7 +1505,7 @@ func completeSession(ctx context.Context, client *api.Client, projectID int64, s
 		return fmt.Errorf("could not create complete request: %w", err)
 	}
 
-	if _, err := client.Lab().Do(req, nil); err != nil {
+	if err := gaig.Do(client, req, nil); err != nil {
 		return fmt.Errorf("could not complete session: %w", err)
 	}
 

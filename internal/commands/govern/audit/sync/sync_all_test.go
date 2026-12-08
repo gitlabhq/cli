@@ -85,12 +85,16 @@ type fakeGitLab struct {
 	// projectStatus, when set, answers lookups of unknown projects with that
 	// HTTP status instead of 404.
 	projectStatus int
-	// identityBody, when set, is the body sent with identityStatus.
+	// identityBody and sessionBody, when set, are the bodies sent with
+	// identityStatus and sessionStatus.
 	identityBody string
+	sessionBody  string
 	// maxElements, when set, replaces the 5,000 JSON elements GitLab accepts
 	// in an audit events request.
 	maxElements int
-	// auditStatus, when set, answers audit event requests with that status.
+	// auditStatus, when set, answers audit event requests with that status, and
+	// completeStatusFor the completion of a project's session; both answer a 404
+	// as the governance gate does.
 	auditStatus int
 	// tooLargeToolCall, when set, makes any audit events request with an event
 	// for that tool call exceed GitLab's JSON limits.
@@ -149,7 +153,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, f.identityBody)
 				return
 			}
-			writeStatus(w, status)
+			writeGovernanceStatus(w, status)
 			return
 		}
 		if f.identityStatus != 0 {
@@ -158,7 +162,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, f.identityBody)
 				return
 			}
-			writeStatus(w, f.identityStatus)
+			writeGovernanceStatus(w, f.identityStatus)
 			return
 		}
 		_, _ = io.WriteString(w, `{"id": 7}`)
@@ -167,11 +171,16 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status := f.sessionStatusFor[projectID(path)]; status != 0 {
-			writeStatus(w, status)
+			writeGovernanceStatus(w, status)
 			return
 		}
 		if f.sessionStatus != 0 {
-			writeStatus(w, f.sessionStatus)
+			if f.sessionBody != "" {
+				w.WriteHeader(f.sessionStatus)
+				_, _ = io.WriteString(w, f.sessionBody)
+				return
+			}
+			writeGovernanceStatus(w, f.sessionStatus)
 			return
 		}
 		var body sessionRequest
@@ -198,7 +207,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.auditStatus != 0 {
-			writeStatus(w, f.auditStatus)
+			writeGovernanceStatus(w, f.auditStatus)
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
@@ -224,7 +233,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status := f.completeStatusFor[projectID(path)]; status != 0 {
-			writeStatus(w, status)
+			writeGovernanceStatus(w, status)
 			return
 		}
 		id, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
@@ -332,6 +341,17 @@ func eventNames(events []auditEventRequest) []string {
 		names = append(names, e.EventName)
 	}
 	return names
+}
+
+// writeGovernanceStatus answers a governance endpoint with status. GitLab
+// answers 404 with "AI agent governance" while governance is off.
+func writeGovernanceStatus(w http.ResponseWriter, status int) {
+	if status != http.StatusNotFound {
+		writeStatus(w, status)
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `{"message":"404 AI agent governance Not Found"}`)
 }
 
 func writeStatus(w http.ResponseWriter, code int) {
@@ -543,7 +563,7 @@ func TestSyncAll_GovernanceNotEnabledIsNotAnError(t *testing.T) {
 			env := newSyncAllEnv(t, true)
 			env.fake.identityStatus = tc.identity
 			env.fake.sessionStatus = tc.session
-			env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+			transcript := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
 			env.writeClaudeSession(t, "sess-2", "my-group/my-project", "toolu_2")
 
 			_, err := env.exec("--all")
@@ -552,9 +572,52 @@ func TestSyncAll_GovernanceNotEnabledIsNotAnError(t *testing.T) {
 			status := readStatus(t)
 			assert.Empty(t, status.Errors, "a project without governance is expected, not a failure")
 			assert.Equal(t, []string{testHost + "/my-group/my-project"}, status.GovernanceNotEnabled)
-			cursor, err := syncstate.ReadPosition("sess-1")
+			assertCursorAtEnd(t, transcript)
+
+			env.fake.identityStatus = 0
+			env.fake.sessionStatus = 0
+			_, err = env.exec("--all")
 			require.NoError(t, err)
-			assert.Zero(t, cursor, "the session syncs once governance is enabled")
+
+			assert.Empty(t, env.fake.sessionsCreated, "activity from while governance was off is not uploaded once it is on")
+			assert.Zero(t, env.fake.eventsPosted)
+			assert.Empty(t, readStatus(t).GovernanceNotEnabled)
+		})
+	}
+}
+
+func TestSyncAll_A404ThatIsNotGovernanceHoldsTheCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		identity int
+		session  int
+	}{
+		{name: "identity registration", identity: http.StatusNotFound},
+		{name: "session creation", session: http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSyncAllEnv(t, true)
+			env.fake.identityStatus = tc.identity
+			env.fake.sessionStatus = tc.session
+			env.fake.identityBody = `{"message":"404 Agent identity not found"}`
+			env.fake.sessionBody = `{"message":"404 Agent identity not found"}`
+			transcript := env.writeClaudeSession(t, "sess-1", "my-group/my-project", "toolu_1")
+
+			_, err := env.exec("--all")
+			require.NoError(t, err)
+
+			status := readStatus(t)
+			assert.Empty(t, status.GovernanceNotEnabled, "a revoked identity is not governance being off")
+			assert.NotEmpty(t, status.Errors)
+			assertCursorAt(t, "sess-1", 0)
+
+			env.fake.identityStatus = 0
+			env.fake.sessionStatus = 0
+			_, err = env.exec("--all")
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{"sess-1"}, env.fake.sessionsCreated, "the activity is retried")
+			assertCursorAtEnd(t, transcript)
 		})
 	}
 }
@@ -2147,4 +2210,20 @@ func TestSyncAll_ReportsSessionWithoutGitLabRemoteWhoseTranscriptIsGone(t *testi
 	assert.Equal(t, []string{notSyncedWithoutRemote}, status.Skipped)
 	_, err = readSessionMeta("sess-1")
 	assert.NoError(t, err, "unlike a session with a project, it is not forgotten when its transcript is gone")
+}
+
+func TestRunSync_A404ThatIsNotGovernanceIsAWarning(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	env.fake.identityStatus = http.StatusNotFound
+	env.fake.identityBody = `{"message":"404 Agent identity not found"}`
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+	writeHookTranscript(t, "toolu_1")
+
+	out, err := env.exec("-R my-group/my-project")
+	require.NoError(t, err)
+
+	assert.NotContains(t, out.String(), governanceNotEnabled)
+	assert.Contains(t, out.Stderr(), "warning: ")
+	assert.Contains(t, out.Stderr(), "Agent identity not found")
+	assertCursorAt(t, "sess-1", 0)
 }
