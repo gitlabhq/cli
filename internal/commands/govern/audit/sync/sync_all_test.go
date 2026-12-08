@@ -99,7 +99,16 @@ type fakeGitLab struct {
 	// tooLargeToolCall, when set, makes any audit events request with an event
 	// for that tool call exceed GitLab's JSON limits.
 	tooLargeToolCall string
-	auditRequests    int
+	// maxDetailsBytes, when set, replaces the 32 KB of encoded details GitLab
+	// accepts for each event.
+	maxDetailsBytes int
+	// unstatedDetailsLimit leaves the limit out of the details error, as
+	// GitLab could.
+	unstatedDetailsLimit bool
+	// statedDetailsBytes, when set, is the limit the details error states in
+	// place of maxDetailsBytes.
+	statedDetailsBytes int
+	auditRequests      int
 	// rateLimited is how many audit event requests GitLab answers with 429
 	// before it accepts them.
 	rateLimited int
@@ -314,6 +323,13 @@ func (f *fakeGitLab) exceededJSONLimit(raw []byte, body auditEventsRequest) stri
 		return e.Details["tool_call_id"] == f.tooLargeToolCall
 	}):
 		return "Hash parameter too large"
+	case slices.ContainsFunc(body.Events, func(e auditEventRequest) bool {
+		return encodedLen(e.Details) > cmp.Or(f.maxDetailsBytes, 32*1024)
+	}):
+		if f.unstatedDetailsLimit {
+			return detailsTooLargeError
+		}
+		return fmt.Sprintf("details payload too large (max %d KB per event)", cmp.Or(f.statedDetailsBytes, f.maxDetailsBytes, 32*1024)/1024)
 	}
 	return ""
 }
@@ -1599,7 +1615,7 @@ func openCodeExportJSON(t *testing.T, updated time.Time, callIDs ...string) []by
 			"type":   "tool",
 			"callID": id,
 			"tool":   "bash",
-			"state":  map[string]any{"status": "completed", "time": map[string]any{"start": updated.UnixMilli()}},
+			"state":  map[string]any{"status": "completed", "output": "output of " + id, "time": map[string]any{"start": updated.UnixMilli()}},
 		})
 	}
 	data, err := json.Marshal(map[string]any{
@@ -1658,6 +1674,8 @@ func TestOpenCodeTranscript_Read(t *testing.T) {
 	assert.Equal(t, "call_1", data.ToolCalls[0].ID)
 	assert.Equal(t, "bash", data.ToolCalls[0].Name)
 	assert.Equal(t, updated, data.ToolCalls[0].Timestamp)
+	require.Len(t, data.ToolResults, 3)
+	assert.Equal(t, "output of call_1", data.ToolResults[0].Output)
 	assert.Equal(t, int64(3), cursor)
 
 	data, cursor, err = src.read(t.Context(), 2)
@@ -1794,7 +1812,7 @@ func openCodeV2ExportJSON(t *testing.T, created time.Time) []byte {
 					{"type": "text", "text": "I'll look at the files."},
 					{
 						"type": "tool", "id": "call_ls", "name": "shell",
-						"state": map[string]any{"status": "completed", "input": map[string]any{"command": "ls -la"}, "content": []any{map[string]any{"type": "text"}}},
+						"state": map[string]any{"status": "completed", "input": map[string]any{"command": "ls -la"}, "content": []any{map[string]any{"type": "text", "text": "README.md"}, map[string]any{"type": "text", "text": "go.mod"}}},
 						"time":  map[string]any{"created": ms(2 * time.Second), "ran": ms(2*time.Second + 100*time.Millisecond), "completed": ms(2*time.Second + 300*time.Millisecond)},
 					},
 					{
@@ -1858,8 +1876,10 @@ func TestOpenCodeTranscript_ReadOpenCode2(t *testing.T) {
 	require.Len(t, data.ToolResults, 3, "a streaming call has no result yet")
 	assert.False(t, data.ToolResults[0].IsError)
 	assert.Equal(t, 200*time.Millisecond, data.ToolResults[0].Duration)
+	assert.Equal(t, "README.md\ngo.mod", data.ToolResults[0].Output)
 	assert.True(t, data.ToolResults[1].IsError)
 	assert.Equal(t, "File not found", data.ToolResults[1].Error)
+	assert.Equal(t, "File not found", data.ToolResults[1].Output, "a failed call's output is its error")
 	assert.Equal(t, 50*time.Millisecond, data.ToolResults[1].Duration)
 	assert.Equal(t, "aborted", data.ToolResults[2].Error, "an error without a message reports its type")
 
@@ -2087,6 +2107,80 @@ func TestAuditEventPoster_SplitsOnlyOutsideHooks(t *testing.T) {
 			assert.Equal(t, tt.wantRequests, fake.auditRequests)
 		})
 	}
+}
+
+func TestAuditEventPoster_FitsHalvesToALimitLearnedWhileSplitting(t *testing.T) {
+	fake := newFakeGitLab(nil)
+	fake.maxDetailsBytes = 10 * 1024
+	at := time.Now()
+	data := &sessionData{}
+	for i := range 8 {
+		data.ToolResults = append(data.ToolResults, toolResult{CallID: fmt.Sprintf("call_%d", i), Output: strings.Repeat("x", 20*1024), Timestamp: at})
+	}
+	events := auditEvents("claude-code", data, at)
+	fake.maxElements = auditEventsRequestElements
+	for _, e := range events[:6] {
+		fake.maxElements += auditEventElements(e)
+	}
+	poster := newTestPoster(t, fake, &options{all: true})
+
+	tooLarge, err := poster.post(t.Context(), events)
+
+	require.NoError(t, err)
+	assert.Zero(t, tooLarge)
+	assert.Equal(t, 8, fake.eventsPosted)
+	assert.Equal(t, 4, fake.auditRequests, "the second half is fitted to the limit the first half learned")
+}
+
+func TestAuditEventPoster_DoesNotRetryWhatTheStatedLimitLeavesAsItIs(t *testing.T) {
+	fake := newFakeGitLab(nil)
+	fake.maxDetailsBytes = 10 * 1024
+	fake.statedDetailsBytes = 32 * 1024
+	at := time.Now()
+	events := auditEvents("claude-code", &sessionData{ToolResults: []toolResult{
+		{CallID: "call_1", Output: strings.Repeat("x", 20*1024), Timestamp: at},
+		{CallID: "call_2", Output: strings.Repeat("x", 20*1024), Timestamp: at},
+	}}, at)
+	poster := newTestPoster(t, fake, &options{all: true})
+
+	tooLarge, err := poster.post(t.Context(), events)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, tooLarge)
+	assert.Equal(t, 3, fake.auditRequests, "the batch and each event are posted once, as fitting them to the stated limit changes nothing")
+}
+
+func TestStatedDetailsLimit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		message string
+		want    int
+		wantOK  bool
+	}{
+		{message: "details payload too large (max 10 KB per event)", want: 10 * 1024, wantOK: true},
+		{message: "details payload too large (max 32 KB per event)", want: 32 * 1024, wantOK: true},
+		{message: "details payload too large (max 999999 KB per event)", want: 999999 * 1024, wantOK: true},
+		{message: "details payload too large (max 1234567 KB per event)"},
+		{message: "details payload too large (max 0 KB per event)"},
+		{message: "details payload too large (max 1 MB per event)"},
+		{message: "details payload too large (max 10 KiB per event)"},
+		{message: "details payload too large"},
+		{message: "Too many total parameters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.message, func(t *testing.T) {
+			t.Parallel()
+			got, ok := statedDetailsLimit(&gitlab.ErrorResponse{StatusCode: http.StatusBadRequest, Message: tt.message})
+			assert.Equal(t, tt.wantOK, ok)
+			if tt.wantOK {
+				assert.Equal(t, tt.want, got)
+			}
+		})
+	}
+
+	_, ok := statedDetailsLimit(&gitlab.ErrorResponse{StatusCode: http.StatusUnprocessableEntity, Message: "details payload too large (max 10 KB per event)"})
+	assert.False(t, ok, "only a 400 states the limit")
 }
 
 func newTestPoster(t *testing.T, fake *fakeGitLab, opts *options) auditEventPoster {

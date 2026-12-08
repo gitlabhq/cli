@@ -1027,7 +1027,7 @@ func TestSetupPrompt(t *testing.T) {
 
 	assert.Equal(t,
 		"glab will install agent session hooks in ~/.claude/settings.json and a systemd user timer (~/.config/systemd/user/glab-govern-audit-sync.timer) that syncs sessions in the background every 30 minutes, replacing any existing job.\n\n"+
-			"Agent sessions will be uploaded to the GitLab project of the repository they run in, including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. "+
+			"Agent sessions will be uploaded to the GitLab project of the repository they run in, including your prompts, the agent's responses, and each tool call's arguments and output, such as commands and their output and the contents of files the agent reads and writes. "+
 			"When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. "+
 			"Common token and key formats are replaced first, but other secrets in them are uploaded unchanged. "+
 			"Only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume.\n\n"+
@@ -1037,12 +1037,12 @@ func TestSetupPrompt(t *testing.T) {
 	assert.Contains(t, setupPrompt("linux", "~/cc/settings.json", true, plan{claudeHooks: true}), "glab will install agent session hooks in ~/cc/settings.json.", "the file Claude Code reads")
 
 	withAgents := setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, discovered: []string{"codex", "cursor"}, uploads: uploadScope{fromNow: []string{"claude-code", "codex", "cursor"}}})
-	assert.Contains(t, withAgents, "including your prompts and each tool call's arguments, such as commands and the contents of files the agent writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded unchanged")
+	assert.Contains(t, withAgents, "including your prompts, the agent's responses, and each tool call's arguments and output, such as commands and their output and the contents of files the agent reads and writes. When the agent works in more than one repository, a session is split across their projects that are on the same GitLab instance and in the same top-level group as the project the session started in, and the session's activity in other repositories is not uploaded. Common token and key formats are replaced first, but other secrets in them are uploaded unchanged")
 	assert.Contains(t, withAgents, "with the session ID, the agent, the transcript path, how much of the session has been synced, and the folders the hooks ran in and their projects,")
 	assert.Contains(t, withAgents, "Only new activity will be uploaded, not earlier sessions or the earlier turns of sessions you resume. The job will also upload your codex and cursor sessions the same way.\n\n")
 
 	hooksOnly := setupPrompt("linux", "~/.claude/settings.json", true, plan{claudeHooks: true, discovered: []string{"codex"}})
-	assert.Contains(t, hooksOnly, "including your prompts and each tool call's arguments")
+	assert.Contains(t, hooksOnly, "including your prompts, the agent's responses, and each tool call's arguments and output")
 	assert.NotContains(t, hooksOnly, "codex", "without the job, enabled agents are not synced")
 
 	assert.Contains(t, setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, openCodePlugin: "/h/.config/opencode/plugins/glab-govern.js"}),

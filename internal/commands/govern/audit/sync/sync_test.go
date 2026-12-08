@@ -125,7 +125,7 @@ func TestParseTranscript(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(path, content, 0o644))
 
-		data, offset, err := parseTranscript(path, 0)
+		data, offset, err := parseTranscript(path, 0, time.Now())
 		require.NoError(t, err)
 
 		assert.Equal(t, "list the files in this project", data.Goal)
@@ -153,7 +153,7 @@ func TestParseTranscript(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, append(line, '\n'), 0o644))
 
 		// Start after the first line -- should find no tool calls
-		data, _, err := parseTranscript(path, int64(len(line)+1))
+		data, _, err := parseTranscript(path, int64(len(line)+1), time.Now())
 		require.NoError(t, err)
 		assert.Empty(t, data.ToolCalls)
 	})
@@ -164,7 +164,7 @@ func TestParseTranscript(t *testing.T) {
 		path := filepath.Join(dir, "empty.jsonl")
 		require.NoError(t, os.WriteFile(path, []byte{}, 0o644))
 
-		data, offset, err := parseTranscript(path, 0)
+		data, offset, err := parseTranscript(path, 0, time.Now())
 		require.NoError(t, err)
 		assert.Empty(t, data.ToolCalls)
 		assert.Equal(t, int64(0), offset)
@@ -188,7 +188,7 @@ func TestParseTranscript(t *testing.T) {
 		content = append(content, '\n')
 		require.NoError(t, os.WriteFile(path, content, 0o644))
 
-		data, _, err := parseTranscript(path, 0)
+		data, _, err := parseTranscript(path, 0, time.Now())
 		require.NoError(t, err)
 		assert.Len(t, data.ToolCalls, 1)
 		assert.Equal(t, "Edit", data.ToolCalls[0].Name)
@@ -213,7 +213,7 @@ func TestParseTranscript(t *testing.T) {
 		half := len(second) / 2
 		require.NoError(t, os.WriteFile(path, append(slices.Clone(first), second[:half]...), 0o644))
 
-		data, offset, err := parseTranscript(path, 0)
+		data, offset, err := parseTranscript(path, 0, time.Now())
 		require.NoError(t, err)
 		require.Len(t, data.ToolCalls, 1)
 		assert.Equal(t, "toolu_first", data.ToolCalls[0].ID)
@@ -225,7 +225,7 @@ func TestParseTranscript(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 
-		data, offset, err = parseTranscript(path, offset)
+		data, offset, err = parseTranscript(path, offset, time.Now())
 		require.NoError(t, err)
 		require.Len(t, data.ToolCalls, 1)
 		assert.Equal(t, "toolu_second", data.ToolCalls[0].ID)
@@ -249,7 +249,7 @@ func TestParseTranscript(t *testing.T) {
 		})
 		require.NoError(t, os.WriteFile(path, append(line, '\n'), 0o644))
 
-		data, offset, err := parseTranscript(path, 0)
+		data, offset, err := parseTranscript(path, 0, time.Now())
 		require.NoError(t, err)
 		require.Len(t, data.ToolCalls, 1)
 		assert.Equal(t, "toolu_large", data.ToolCalls[0].ID)
@@ -838,7 +838,7 @@ func TestParseTranscript_Dirs(t *testing.T) {
 	})
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 
-	data, _, err := parseTranscript(path, 0)
+	data, _, err := parseTranscript(path, 0, time.Now())
 	require.NoError(t, err)
 
 	require.Len(t, data.Prompts, 2)
@@ -944,4 +944,57 @@ func TestRunSync_RedactsSecretsBeforeUpload(t *testing.T) {
 	assert.NotContains(t, string(uploaded), token)
 	assert.Contains(t, string(uploaded), "use [REDACTED:gitlab_token] to call the API")
 	assert.Contains(t, string(uploaded), `PRIVATE-TOKEN: [REDACTED:gitlab_token]`)
+}
+
+func TestRunSync_RedactsToolOutputAndResponsesBeforeCuttingThem(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+
+	token := fake("glpat-", 20)
+	// The token spans the end of the excerpt's first part, where cutting
+	// first would leave half of it.
+	output := strings.Repeat("x", excerptBytes-10) + " " + token + "\n" + strings.Repeat("y", 3*excerptBytes)
+	redacted := strings.Repeat("x", excerptBytes-10) + " [REDACTED:gitlab_token]\n" + strings.Repeat("y", 3*excerptBytes)
+	cwd, err := currentCWD()
+	require.NoError(t, err)
+	path, err := transcriptPath("sess-1", cwd)
+	require.NoError(t, err)
+	now := time.Now().Format(time.RFC3339)
+	lines := jsonLines(t,
+		map[string]any{
+			"type": "assistant", "sessionId": "sess-1", "timestamp": now,
+			"message": map[string]any{"id": "msg_1", "content": []map[string]any{
+				{"type": "text", "text": "Your token is " + token + " now."},
+				{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]any{"command": "cat .env"}},
+			}},
+		},
+		map[string]any{
+			"type": "user", "sessionId": "sess-1", "timestamp": now,
+			"message": map[string]any{"content": []map[string]any{{"type": "tool_result", "tool_use_id": "toolu_1", "content": output}}},
+		},
+	)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(lines), 0o644))
+
+	_, err = env.exec("-R my-group/my-project --silent")
+	require.NoError(t, err)
+
+	uploaded, err := json.Marshal(env.fake.events)
+	require.NoError(t, err)
+	assert.NotContains(t, string(uploaded), "glpat-", "not even part of the token")
+	var result, response auditEventRequest
+	for _, e := range env.fake.events {
+		switch e.EventName {
+		case eventToolResponse:
+			result = e
+		case eventResponseReceived:
+			response = e
+		}
+	}
+	assert.Equal(t, "Your token is [REDACTED:gitlab_token] now.", response.Details["response_content"])
+	assert.InDelta(t, len(redacted), result.Details["response_content_bytes"], 0, "the size of what would be sent whole")
+	assert.InDelta(t, len(redacted), result.Details["response_length"], 0)
+	content, ok := result.Details["response_content"].(string)
+	require.True(t, ok)
+	assert.True(t, strings.HasPrefix(content, redacted[:excerptBytes]))
 }

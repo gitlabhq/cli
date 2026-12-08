@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 	"unicode/utf8"
@@ -25,13 +26,18 @@ const (
 	eventUserInput        = "ai_user_input_received"
 	eventResponseReceived = "ai_llm_response_received"
 
-	// GitLab rejects an event whose encoded details exceed 10 KB, which makes
-	// it reject the whole batch. Large values are capped below that, leaving
-	// room for the other details, and the details as a whole are checked too.
-	// Sizes are measured on the JSON encoding, because escaping lengthens
-	// quotes, backslashes, newlines, and the <, > and & that GitLab escapes.
+	// GitLab rejects an event whose encoded details exceed 32 KiB (32,768
+	// bytes), which makes it reject the whole batch. Large values are capped
+	// below that, leaving room for the other details, and the details as a
+	// whole are fitted to detailsMargin under the limit. Sizes are measured on
+	// the JSON encoding, because escaping lengthens quotes, backslashes,
+	// newlines, and the <, > and & that GitLab escapes.
 	maxValueBytes   = 8 * 1024
-	maxDetailsBytes = 10*1024 - 512
+	detailsMargin   = 512
+	maxDetailsBytes = 32*1024 - detailsMargin
+	// excerptBytes is how much of the start and of the end of a tool output
+	// or response is kept when it is cut, as Duo Agent Platform does.
+	excerptBytes = 8 * 1024
 	// errorMessageLimit matches the MCP server's limit.
 	errorMessageLimit = 255
 )
@@ -48,20 +54,17 @@ func auditEvents(agentType string, data *sessionData, now time.Time) []auditEven
 			return
 		}
 		details["agent_name"] = agentType
-		if encodedLen(details) > maxDetailsBytes {
-			if _, ok := details["tool_args"]; ok {
-				details["tool_args"] = argumentsOmitted
-			}
-			if _, ok := details["content"]; ok {
-				details["content"], details["content_truncated"] = "", true
-			}
-		}
-		events = append(events, auditEventRequest{
+		event := auditEventRequest{
 			EventName:    name,
 			CloudEventID: deterministicUUID(id),
 			OccurredAt:   at.UTC().Format(time.RFC3339),
 			Details:      details,
-		})
+		}
+		if text, ok := details["response_content"].(string); ok {
+			event.responseContent = &text
+		}
+		fitDetails(details, event.responseContent, maxDetailsBytes)
+		events = append(events, event)
 	}
 
 	for _, p := range data.Prompts {
@@ -113,12 +116,21 @@ func auditEvents(agentType string, data *sessionData, now time.Time) []auditEven
 		if r.Duration > 0 {
 			details["duration_s"] = r.Duration.Seconds()
 		}
+		details["response_content"] = r.Output
+		details["response_length"] = utf8.RuneCountInString(r.Output)
 		add(name, r.CallID+":result", r.Timestamp, details)
 	}
 	for _, r := range data.Responses {
-		details := map[string]any{"prompt_token_count": r.Usage.InputTokens, "completion_token_count": r.Usage.OutputTokens}
+		details := map[string]any{"response_content": r.Text}
+		if !r.UsageUnknown {
+			details["prompt_token_count"] = r.Usage.InputTokens
+			details["completion_token_count"] = r.Usage.OutputTokens
+		}
 		if r.Model != "" {
 			details["model_name"] = r.Model
+		}
+		if r.FinishReason != "" {
+			details["finish_reason"] = r.FinishReason
 		}
 		if r.Usage.CacheReadInputTokens > 0 {
 			details["cache_read_input_tokens"] = r.Usage.CacheReadInputTokens
@@ -129,6 +141,82 @@ func auditEvents(agentType string, data *sessionData, now time.Time) []auditEven
 		add(eventResponseReceived, "response:"+r.ID, r.Timestamp, details)
 	}
 	return events
+}
+
+// fitDetails fits details into limit encoded bytes where it can: the
+// response content is cut from response, the full text, and if that is not
+// enough, the tool arguments are omitted and the prompt is emptied.
+func fitDetails(details map[string]any, response *string, limit int) {
+	if response != nil {
+		setResponseContent(details, *response, limit)
+	}
+	if encodedLen(details) > limit {
+		if _, ok := details["tool_args"]; ok {
+			details["tool_args"] = argumentsOmitted
+		}
+		if _, ok := details["content"]; ok {
+			details["content"], details["content_truncated"] = "", true
+		}
+	}
+}
+
+// setResponseContent sets the response content details for text. Text over
+// twice excerptBytes keeps only its first and last excerptBytes, and less if
+// the details would still be over limit, so that the event is sent with less
+// of its content rather than not at all.
+func setResponseContent(details map[string]any, text string, limit int) {
+	details["response_content_bytes"] = len(text)
+	details["response_content"] = ""
+	// false encodes longer than true, so the budget holds either.
+	details["response_content_truncated"] = false
+	budget := limit - encodedLen(details) + encodedLen("")
+	content := excerpt(text, excerptBytes)
+	if encodedLen(content) > budget {
+		// The encoded excerpt grows with keep, apart from the digits of the
+		// marker's count, so binary search finds about the largest that fits.
+		// Only a keep that was checked is used, so the result always fits.
+		lo, hi := 0, excerptBytes
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if encodedLen(excerpt(text, mid)) <= budget {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		content = excerpt(text, lo)
+		if encodedLen(content) > budget {
+			content = ""
+		}
+	}
+	details["response_content"] = content
+	details["response_content_truncated"] = content != text
+}
+
+// excerpt returns s, or if it is longer than twice keep bytes, its first and
+// last keep bytes, without splitting a character, and a marker between them
+// that says how many bytes it leaves out, in the format Duo Agent Platform
+// uses.
+func excerpt(s string, keep int) string {
+	if len(s) <= 2*keep {
+		return s
+	}
+	head := s[:runeStart(s, keep)]
+	tailStart := len(s) - keep
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	tail := s[tailStart:]
+	return fmt.Sprintf("%s\n...[%d bytes omitted]...\n%s", head, len(s)-len(head)-len(tail), tail)
+}
+
+// runeStart returns cut, or if it is in the middle of a character in s, the
+// start of that character.
+func runeStart(s string, cut int) int {
+	for cut > 0 && cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return cut
 }
 
 // cappedArguments returns a tool call's arguments with their secrets
@@ -208,24 +296,18 @@ func truncateEncoded(s string, limit int) (string, bool) {
 	if encodedLen(s) <= limit {
 		return s, false
 	}
-	runeStart := func(cut int) int {
-		for cut > 0 && cut < len(s) && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		return cut
-	}
 	// The encoded length only grows as the cut moves right, so the longest
 	// prefix that fits is found by binary search.
 	lo, hi := 0, len(s)
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
-		if encodedLen(s[:runeStart(mid)]) <= limit {
+		if encodedLen(s[:runeStart(s, mid)]) <= limit {
 			lo = mid
 		} else {
 			hi = mid - 1
 		}
 	}
-	return s[:runeStart(lo)], true
+	return s[:runeStart(s, lo)], true
 }
 
 // truncateRunes shortens s to at most limit characters, and reports whether

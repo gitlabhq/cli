@@ -323,6 +323,9 @@ type codexReader struct {
 	goalFound bool
 	calls     map[string]toolCall
 	model     string
+	// text is the assistant text since the last token count, which follows
+	// the response it counts.
+	text string
 	// cwd is the folder of the current turn, from the session_meta and
 	// turn_context lines, or for a read that starts mid-rollout, from the last
 	// of them before the cursor, or unknownFolder if that is not found.
@@ -343,6 +346,7 @@ type codexLine struct {
 		Model     string          `json:"model"`
 		Arguments json.RawMessage `json:"arguments"`
 		Input     string          `json:"input"`
+		Output    json.RawMessage `json:"output"`
 		Action    json.RawMessage `json:"action"`
 		Content   []struct {
 			Type string `json:"type"`
@@ -395,9 +399,11 @@ func (r *codexReader) parseLine(line []byte, lineOffset int64) {
 				ID:        lineID,
 				Model:     r.model,
 				Usage:     tokenUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadInputTokens: u.CachedInputTokens},
+				Text:      r.text,
 				Timestamp: ts,
 				CWD:       r.cwd,
 			})
+			r.text = ""
 		}
 	case "response_item":
 		r.parseResponseItem(p.Type, entry, lineID, ts)
@@ -408,6 +414,14 @@ func (r *codexReader) parseResponseItem(itemType string, entry codexLine, lineID
 	p := entry.Payload
 	switch itemType {
 	case "message":
+		if p.Role == "assistant" {
+			for _, c := range p.Content {
+				if c.Type == "output_text" {
+					r.text = joinLines(r.text, c.Text)
+				}
+			}
+			return
+		}
 		if !r.paginated || p.Role != "user" {
 			return
 		}
@@ -440,7 +454,7 @@ func (r *codexReader) parseResponseItem(itemType string, entry codexLine, lineID
 		r.data.ToolCalls = append(r.data.ToolCalls, call)
 	case "function_call_output", "custom_tool_call_output":
 		// Codex does not record whether a call succeeded.
-		result := toolResult{CallID: p.CallID, Outcome: "completed", Timestamp: ts, CWD: r.cwd}
+		result := toolResult{CallID: p.CallID, Outcome: "completed", Output: codexOutput(p.Output), Timestamp: ts, CWD: r.cwd}
 		if call, ok := r.calls[p.CallID]; ok {
 			result.Name = call.Name
 			result.Namespace = call.Namespace
@@ -534,6 +548,30 @@ func codexArguments(arguments json.RawMessage, input string, action json.RawMess
 	default:
 		return action
 	}
+}
+
+// codexOutput returns the text of a tool call's output, which is a string or a
+// list of content items.
+func codexOutput(output json.RawMessage) string {
+	var text string
+	if len(output) == 0 || json.Unmarshal(output, &text) == nil {
+		return text
+	}
+	var items []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(output, &items); err != nil {
+		dbg.Debugf("skipping a Codex tool output that is neither text nor content items: %v", err)
+		return ""
+	}
+	var b strings.Builder
+	for _, item := range items {
+		if item.Type == "input_text" || item.Type == "output_text" {
+			b.WriteString(item.Text)
+		}
+	}
+	return b.String()
 }
 
 func marshalString(s string) json.RawMessage {

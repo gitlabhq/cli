@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -84,7 +85,11 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Long: heredoc.Docf(`
 			Read new entries from the local agent transcript since the last sync and POST them to GitLab as audit events.
 
-			The audit events contain the prompts you type, each tool call with its arguments (such as commands, file paths, and edits, replaced with a marker when over 8 KB), each tool call's outcome, duration, and error message, and the model and token usage of each response. Tool output and the text of responses are not sent.
+			The audit events contain the prompts you type, each tool call with its arguments (such as commands, file paths, and edits, replaced with a marker when over 8 KiB), each tool call's outcome, duration, output (such as command output and the contents of files the agent reads), and error message, and the text, model, token usage, and finish reason of each response. The agent's thinking is not sent.
+
+			A tool output or response text over 16 KiB keeps only its first and last 8 KiB, less if the event would otherwise exceed the GitLab limit of 32 KiB per event, and its full size is sent with it. GitLab before 19.6 accepts 10 KiB per event, so less of the content is kept there.
+
+			When a top-level group turns off audit event content for external agents (GitLab 19.7 and later), GitLab keeps only the metadata of these events, such as tool names, outcomes, durations, sizes, and token counts.
 
 			Before anything is sent, glab replaces common secret formats with a marker such as %[1]s[REDACTED:gitlab_token]%[1]s: GitLab, GitHub, Slack, npm and PyPI tokens, AWS, Google, Stripe, OpenAI and Anthropic API keys, JWTs, private keys, credentials in Authorization and token headers or under credential-like keys, and passwords in URLs. This is best effort: other secrets in prompts, commands, or file contents are sent as they are.
 
@@ -92,9 +97,9 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			Some agents record less:
 
-			- OpenCode: prompts and responses are not sent, and a tool call's outcome is sent only if the call had finished when it was first synced.
-			- Codex: a tool call's outcome is "completed", because Codex does not record whether it succeeded.
-			- Cursor: only prompts and tool calls are sent, timed by the transcript's last modification, because Cursor records no results, token usage, timestamps, or version. For a Cursor session that started before Cursor was set up, only what was added after setup is uploaded. A Cursor session is not synced if the files its tool calls read or write are outside the workspace glab finds, or if several directories match the workspace's name and those files don't show which, so that it is not uploaded to the wrong project.
+			- OpenCode: prompts and responses are not sent, and a tool call's outcome and output are sent only if the call had finished when it was first synced.
+			- Codex: a tool call's outcome is "completed", because Codex does not record whether it succeeded, and responses have no finish reason. The text of a response is sent with its token count, which Codex records later, so it is not sent if a sync reads the response but not yet its token count.
+			- Cursor: only prompts, tool calls, and the text of responses are sent, timed by the transcript's last modification, because Cursor records no tool results, token usage, models, timestamps, or version. For a Cursor session that started before Cursor was set up, only what was added after setup is uploaded. A Cursor session is not synced if the files its tool calls read or write are outside the workspace glab finds, or if several directories match the workspace's name and those files don't show which, so that it is not uploaded to the wrong project.
 
 			If a GitLab instance does not accept an agent's sessions yet, they are not uploaded, then or after the instance is upgraded. Sessions from after the upgrade are.
 
@@ -338,14 +343,17 @@ type syncer struct {
 	targets    map[string]targetLookup
 	identities map[string]identityLookup
 	folders    *folderProjects
+	// detailsLimits holds each host's auditEventPoster.detailsLimit.
+	detailsLimits map[string]int
 }
 
 func newSyncer(opts *options) *syncer {
 	return &syncer{
-		opts:       opts,
-		targets:    map[string]targetLookup{},
-		identities: map[string]identityLookup{},
-		folders:    newFolderProjects(opts.executor, opts.config),
+		opts:          opts,
+		targets:       map[string]targetLookup{},
+		identities:    map[string]identityLookup{},
+		folders:       newFolderProjects(opts.executor, opts.config),
+		detailsLimits: map[string]int{},
 	}
 }
 
@@ -772,8 +780,12 @@ func (s *syncer) postEvents(ctx context.Context, res *partResult, agentType stri
 	if len(events) == 0 {
 		return
 	}
-	poster := auditEventPoster{client: res.client, projectID: res.projectID, sessionID: res.glSessionID, opts: s.opts}
+	poster := auditEventPoster{
+		client: res.client, projectID: res.projectID, sessionID: res.glSessionID, opts: s.opts,
+		detailsLimit: s.detailsLimits[res.project.Host],
+	}
 	tooLarge, err := poster.post(ctx, events)
+	s.detailsLimits[res.project.Host] = poster.detailsLimit
 	res.eventsTooLarge = tooLarge
 	if err != nil {
 		res.outcome, res.err = partFailure(res.project, fmt.Errorf("could not post audit events: %w", err), false)
@@ -851,16 +863,23 @@ func partFailure(p projectRef, err error, creatingSession bool) (partOutcome, er
 	}
 }
 
-// redactSessionData replaces the secrets in the prompts and error messages
-// that glab sends from data. The goal is redacted when it is read, because it
-// is shortened then, and tool arguments when their size is checked, because a
-// marker can be longer than the secret it replaces.
+// redactSessionData replaces the secrets in the prompts, tool output, error
+// messages and responses that glab sends from data. Text is redacted whole,
+// before it is cut to fit an event, so that a secret split by the cut cannot
+// slip past the patterns, and so that the sizes sent are those of the redacted
+// text. The goal is redacted when it is read, because it is shortened then, and
+// tool arguments when their size is checked, because a marker can be longer
+// than the secret it replaces.
 func redactSessionData(data *sessionData) {
 	for i := range data.Prompts {
 		data.Prompts[i].Text = redact.Secrets(data.Prompts[i].Text)
 	}
 	for i := range data.ToolResults {
 		data.ToolResults[i].Error = redact.Secrets(data.ToolResults[i].Error)
+		data.ToolResults[i].Output = redact.Secrets(data.ToolResults[i].Output)
+	}
+	for i := range data.Responses {
+		data.Responses[i].Text = redact.Secrets(data.Responses[i].Text)
 	}
 }
 
@@ -1290,6 +1309,9 @@ type auditEventRequest struct {
 	CloudEventID string         `json:"cloud_event_id"`
 	OccurredAt   string         `json:"occurred_at"`
 	Details      map[string]any `json:"details"`
+	// responseContent is the full text that Details["response_content"] is
+	// cut from, kept to fit the event again to a smaller limit.
+	responseContent *string
 }
 
 // auditEventsRequest is the body for POST /ai_agent/audit_events.
@@ -1310,14 +1332,27 @@ const (
 )
 
 // jsonLimitErrors are the errors GitLab's JSON validation returns for a
-// request over one of its limits.
+// request over one of its limits, and detailsTooLargeError.
 var jsonLimitErrors = []string{
 	"Too many total parameters",
 	"JSON body too large",
 	"Array parameter too large",
 	"Hash parameter too large",
 	"Parameters nested too deeply",
+	detailsTooLargeError,
 }
+
+// detailsTooLargeError is the error GitLab returns for an event whose details
+// are too large, which GitLab before 19.6 does from 10 KiB rather than 32 KiB.
+const detailsTooLargeError = "details payload too large"
+
+// detailsLimitMessage matches the limit that detailsTooLargeError states, such
+// as "(max 10 KB per event)", in KB of 1,024 bytes.
+var detailsLimitMessage = regexp.MustCompile(`details payload too large \(max (\d{1,6}) KB per event\)`)
+
+// olderMaxDetailsBytes is maxDetailsBytes for GitLab before 19.6, for an error
+// that does not state its limit.
+const olderMaxDetailsBytes = 10*1024 - detailsMargin
 
 // auditEventPoster posts a session's audit events to GitLab.
 type auditEventPoster struct {
@@ -1325,15 +1360,18 @@ type auditEventPoster struct {
 	projectID int64
 	sessionID int
 	opts      *options
+	// detailsLimit is the encoded details limit of each event that GitLab
+	// stated, or 0 until it rejects an event for its details.
+	detailsLimit int
 }
 
 // post posts events in batches GitLab accepts, and returns how many events
 // were too large for GitLab to accept. If a batch fails, earlier batches stay
 // posted; GitLab deduplicates them by cloud_event_id when they are retried.
-func (p auditEventPoster) post(ctx context.Context, events []auditEventRequest) (int, error) {
+func (p *auditEventPoster) post(ctx context.Context, events []auditEventRequest) (int, error) {
 	tooLarge := 0
 	for _, batch := range auditEventBatches(events) {
-		n, err := p.postSplitting(ctx, batch)
+		n, err := p.postFitted(ctx, batch, false)
 		tooLarge += n
 		if err != nil {
 			return tooLarge, err
@@ -1367,31 +1405,78 @@ func auditEventBatches(events []auditEventRequest) [][]auditEventRequest {
 	return batches
 }
 
-// postSplitting posts events, and posts each half separately if GitLab finds
-// the request over one of its JSON limits. An event over a limit on its own
-// can never be posted, so it is skipped and counted rather than blocking the
-// rest of the session.
+// postFitted posts events fitted to the details limit GitLab stated, if it
+// has, without the events that cannot fit. A hook that leaves them to the
+// fallback sync returns an error instead, so that the fallback sync records
+// them in the status file that glab minder doctor reads.
+func (p *auditEventPoster) postFitted(ctx context.Context, events []auditEventRequest, refitted bool) (int, error) {
+	if p.detailsLimit == 0 {
+		return p.postSplitting(ctx, events, refitted)
+	}
+	fit, _ := fitEvents(events, p.detailsLimit)
+	tooLarge := len(events) - len(fit)
+	if tooLarge > 0 && p.leavesToFallbackSync() {
+		return 0, fmt.Errorf("%d audit events are over GitLab's limit of %d bytes of details", tooLarge, p.detailsLimit)
+	}
+	if len(fit) == 0 {
+		return tooLarge, nil
+	}
+	n, err := p.postSplitting(ctx, fit, refitted)
+	return tooLarge + n, err
+}
+
+// postSplitting posts events. If GitLab rejects an event's details and states
+// its limit, the poster keeps the limit for the rest of the run and, if that
+// fits or drops any of the events, posts them once more fitted to it, from a
+// hook too. Each batch is refitted at most once, so a GitLab that states
+// another limit each time does not make it retry without end.
 //
-// A hook returns the error instead when the fallback sync is installed. It
-// leaves the cursor where it is, so the fallback sync splits the batch and
-// records any skipped events in the status file that glab minder doctor reads,
-// without the hook using up the rate limit.
-func (p auditEventPoster) postSplitting(ctx context.Context, events []auditEventRequest) (int, error) {
+// Otherwise it posts each half separately if GitLab finds the request over one
+// of its JSON limits. When GitLab does not state its details limit, an event
+// whose details are too large on their own is posted again fitted to the
+// limit of GitLab before 19.6. An event that is still over a limit can never
+// be posted, so it is skipped and counted rather than blocking the rest of the
+// session.
+//
+// A hook does not split when the fallback sync is installed, and returns the
+// error. It leaves the cursor where it is, so the fallback sync splits the
+// batch and records any skipped events in the status file that glab minder
+// doctor reads, without the hook using up the rate limit.
+func (p *auditEventPoster) postSplitting(ctx context.Context, events []auditEventRequest, refitted bool) (int, error) {
 	err := p.postBatch(ctx, events)
-	if !requestTooLarge(err) || (syncTypeFor(p.opts) == "hook" && fallbackSyncInstalled()) {
+	if limit, ok := statedDetailsLimit(err); ok && !refitted {
+		p.detailsLimit = limit
+		if _, changed := fitEvents(events, limit); changed {
+			return p.postFitted(ctx, events, true)
+		}
+	}
+	if !requestTooLarge(err) || p.leavesToFallbackSync() {
 		return 0, err
 	}
 	if len(events) == 1 {
+		if p.detailsLimit == 0 && badRequestWith(err, detailsTooLargeError) {
+			if event, ok := fitted(events[0], olderMaxDetailsBytes); ok {
+				if err = p.postBatch(ctx, []auditEventRequest{event}); !requestTooLarge(err) {
+					return 0, err
+				}
+			}
+		}
 		dbg.Debugf("skipping audit event %s that is too large for GitLab: %v", events[0].CloudEventID, err)
 		return 1, nil
 	}
 	half := len(events) / 2
-	tooLarge, err := p.postSplitting(ctx, events[:half])
+	tooLarge, err := p.postFitted(ctx, events[:half], refitted)
 	if err != nil {
 		return tooLarge, err
 	}
-	n, err := p.postSplitting(ctx, events[half:])
+	n, err := p.postFitted(ctx, events[half:], refitted)
 	return tooLarge + n, err
+}
+
+// leavesToFallbackSync reports whether this sync is a hook that leaves
+// splitting and skipping events to the fallback sync.
+func (p *auditEventPoster) leavesToFallbackSync() bool {
+	return syncTypeFor(p.opts) == "hook" && fallbackSyncInstalled()
 }
 
 // fallbackSyncInstalled reports whether the fallback sync job is installed for
@@ -1405,12 +1490,67 @@ func fallbackSyncInstalled() bool {
 	return !errors.Is(err, fallbacksync.ErrNotInstalled) && !errors.Is(err, fallbacksync.ErrUnsupportedOS)
 }
 
+// statedDetailsLimit returns the encoded details limit of each event that err
+// states, if it is GitLab rejecting an event for its details.
+func statedDetailsLimit(err error) (int, bool) {
+	var resp *gitlab.ErrorResponse
+	if !badRequestWith(err, detailsTooLargeError) || !errors.As(err, &resp) {
+		return 0, false
+	}
+	match := detailsLimitMessage.FindStringSubmatch(resp.Message)
+	if match == nil {
+		dbg.Debugf("GitLab does not state its audit event details limit: %v", err)
+		return 0, false
+	}
+	kb, _ := strconv.Atoi(match[1])
+	return kb * 1024, kb > 0
+}
+
+// fitEvents fits the details of events to detailsMargin under limit, and drops
+// the events whose details are still over limit. It reports whether it fitted
+// or dropped any.
+func fitEvents(events []auditEventRequest, limit int) ([]auditEventRequest, bool) {
+	fit := make([]auditEventRequest, 0, len(events))
+	changed := false
+	for _, event := range events {
+		event, smaller := fitted(event, limit-detailsMargin)
+		changed = changed || smaller
+		if encodedLen(event.Details) > limit {
+			dbg.Debugf("audit event %s is over GitLab's limit of %d bytes of details", event.CloudEventID, limit)
+			continue
+		}
+		fit = append(fit, event)
+	}
+	return fit, changed || len(fit) < len(events)
+}
+
+// fitted returns event with its details fitted to limit, and whether that
+// made them smaller.
+func fitted(event auditEventRequest, limit int) (auditEventRequest, bool) {
+	if encodedLen(event.Details) <= limit {
+		return event, false
+	}
+	details := maps.Clone(event.Details)
+	fitDetails(details, event.responseContent, limit)
+	if encodedLen(details) >= encodedLen(event.Details) {
+		return event, false
+	}
+	event.Details = details
+	return event, true
+}
+
 func requestTooLarge(err error) bool {
+	return badRequestWith(err, jsonLimitErrors...)
+}
+
+// badRequestWith reports whether err is a 400 from GitLab whose message
+// contains one of msgs.
+func badRequestWith(err error, msgs ...string) bool {
 	var resp *gitlab.ErrorResponse
 	if !errors.As(err, &resp) || resp.StatusCode != http.StatusBadRequest {
 		return false
 	}
-	return slices.ContainsFunc(jsonLimitErrors, func(msg string) bool {
+	return slices.ContainsFunc(msgs, func(msg string) bool {
 		return strings.Contains(resp.Message, msg)
 	})
 }
@@ -1429,7 +1569,7 @@ const (
 // postBatch posts events in one request. The API client returns GitLab's
 // rate limit without waiting, so a sync other than a hook, which must finish
 // quickly, waits as GitLab asks.
-func (p auditEventPoster) postBatch(ctx context.Context, events []auditEventRequest) error {
+func (p *auditEventPoster) postBatch(ctx context.Context, events []auditEventRequest) error {
 	for waits := 0; ; waits++ {
 		err := p.postBatchOnce(ctx, events)
 		wait, limited := rateLimitWait(err)
@@ -1463,7 +1603,7 @@ func rateLimitWait(err error) (time.Duration, bool) {
 	return wait, true
 }
 
-func (p auditEventPoster) postBatchOnce(ctx context.Context, events []auditEventRequest) error {
+func (p *auditEventPoster) postBatchOnce(ctx context.Context, events []auditEventRequest) error {
 	reqBody := auditEventsRequest{
 		SessionID: p.sessionID,
 		Events:    events,

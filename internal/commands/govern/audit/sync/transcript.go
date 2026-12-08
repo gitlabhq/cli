@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -108,10 +109,11 @@ type transcriptEntry struct {
 
 // assistantMessage represents the message field of an assistant entry.
 type assistantMessage struct {
-	ID      string         `json:"id"`
-	Model   string         `json:"model"`
-	Content []contentBlock `json:"content"`
-	Usage   tokenUsage     `json:"usage"`
+	ID         string         `json:"id"`
+	Model      string         `json:"model"`
+	Content    []contentBlock `json:"content"`
+	Usage      tokenUsage     `json:"usage"`
+	StopReason string         `json:"stop_reason"`
 }
 
 type tokenUsage struct {
@@ -178,9 +180,12 @@ type toolResult struct {
 	Namespace string
 	// Outcome overrides the outcome derived from IsError, for agents that do
 	// not record whether a call succeeded.
-	Outcome   string
-	IsError   bool
-	Error     string
+	Outcome string
+	IsError bool
+	Error   string
+	// Output is the text the tool returned, which for a failed call is its
+	// error output.
+	Output    string
 	Duration  time.Duration
 	Timestamp time.Time
 	CWD       string
@@ -194,13 +199,18 @@ type prompt struct {
 	CWD       string
 }
 
-// llmResponse is the metadata of one model response, without its content.
+// llmResponse is one model response.
 type llmResponse struct {
-	ID        string
-	Model     string
-	Usage     tokenUsage
-	Timestamp time.Time
-	CWD       string
+	ID    string
+	Model string
+	Usage tokenUsage
+	// UsageUnknown is set for agents that record no token usage, so that none
+	// is sent rather than zero.
+	UsageUnknown bool
+	Text         string
+	FinishReason string
+	Timestamp    time.Time
+	CWD          string
 }
 
 // unknownFolder is the folder of an entry that the transcript recorded in a
@@ -361,16 +371,52 @@ func goalFromText(text string) string {
 	return text
 }
 
+// maxStreamingPause is how long after its newest entry an assistant message
+// that may still be streaming is held back.
+const maxStreamingPause = time.Minute
+
+// trailingMessage is the last assistant message in a read that no user entry
+// follows, which Claude Code may still be writing.
+type trailingMessage struct {
+	id string
+	// offset is where its first entry starts, and toolCalls and responses how
+	// many of each the read had found before it.
+	offset               int64
+	toolCalls, responses int
+	hasText, hasToolUse  bool
+	stopReason           string
+	newest               time.Time
+}
+
+// mayBeIncomplete reports whether entries of m with more of its blocks may
+// still follow. Claude Code writes the stop reason on every entry of a
+// message, so a message that stops for a tool use is complete once it has
+// one, and any other once it has text.
+func (m *trailingMessage) mayBeIncomplete() bool {
+	switch m.stopReason {
+	case "":
+		return true
+	case "tool_use":
+		return !m.hasToolUse
+	default:
+		return !m.hasText
+	}
+}
+
 // parseTranscript reads the complete entries of the transcript file after
 // startOffset, extracts session data, and returns the offset after the last
 // complete entry, so an entry that is still being written is read next time.
-func parseTranscript(path string, startOffset int64) (*sessionData, int64, error) {
+// Claude Code writes each content block of a message as its own entry with the
+// same message ID, so a last message that may still be streaming at now is
+// left out and read whole next time.
+func parseTranscript(path string, startOffset int64, now time.Time) (*sessionData, int64, error) {
 	data := &sessionData{}
 	goalFound := startOffset > 0 // if we have a cursor, we already captured the goal
 	calls := map[string]toolCall{}
 	responses := map[string]int{}
+	var trailing trailingMessage
 
-	offset, err := scanJSONL(path, startOffset, func(line []byte, _ int64) {
+	offset, err := scanJSONL(path, startOffset, func(line []byte, lineOffset int64) {
 		var entry transcriptEntry
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return // skip malformed lines
@@ -384,12 +430,14 @@ func parseTranscript(path string, startOffset int64) (*sessionData, int64, error
 		}
 
 		ts, err := time.Parse(time.RFC3339Nano, entry.Timestamp)
-		if err != nil {
-			ts = time.Now() // fallback: use current time if timestamp is malformed
+		timed := err == nil
+		if !timed {
+			ts = now // fallback: use current time if timestamp is malformed
 		}
 
 		switch entry.Type {
 		case "user":
+			trailing = trailingMessage{}
 			var msg assistantMessage
 			// A prompt's content can be a plain string, which fails to decode
 			// as blocks and holds no tool results.
@@ -406,8 +454,9 @@ func parseTranscript(path string, startOffset int64) (*sessionData, int64, error
 					result.Duration = ts.Sub(call.Timestamp)
 					result.CWD = call.CWD
 				}
+				result.Output = toolResultText(block.Content)
 				if block.IsError {
-					result.Error = toolResultText(block.Content)
+					result.Error = result.Output
 				}
 				data.ToolResults = append(data.ToolResults, result)
 			}
@@ -430,22 +479,46 @@ func parseTranscript(path string, startOffset int64) (*sessionData, int64, error
 			if err := json.Unmarshal(entry.Message, &msg); err != nil {
 				return
 			}
+			if _, seen := responses[msg.ID]; msg.ID != "" && !seen {
+				trailing = trailingMessage{id: msg.ID, offset: lineOffset, toolCalls: len(data.ToolCalls), responses: len(data.Responses)}
+			}
+			isTrailing := msg.ID != "" && msg.ID == trailing.id
+			if isTrailing {
+				trailing.stopReason = cmp.Or(msg.StopReason, trailing.stopReason)
+				// The fallback time would hold the message back on every read.
+				if timed && ts.After(trailing.newest) {
+					trailing.newest = ts
+				}
+			}
 
+			var text string
 			for _, block := range msg.Content {
-				if block.Type == "tool_use" {
+				switch block.Type {
+				case "tool_use":
 					call := toolCall{ID: block.ID, Name: block.Name, Input: block.Input, Timestamp: ts, CWD: cleanCWD(entry.CWD)}
 					calls[block.ID] = call
 					data.ToolCalls = append(data.ToolCalls, call)
+					trailing.hasToolUse = trailing.hasToolUse || isTrailing
+				case "text":
+					text = joinLines(text, block.Text)
+					trailing.hasText = trailing.hasText || isTrailing
 				}
 			}
 
 			// A response is streamed as several entries with the same message
-			// ID. The usage of the latest entry is the most complete.
+			// ID, each with some of its blocks. The usage of the latest entry
+			// is the most complete.
 			if msg.ID != "" {
-				response := llmResponse{ID: msg.ID, Model: msg.Model, Usage: msg.Usage, Timestamp: ts, CWD: cleanCWD(entry.CWD)}
+				response := llmResponse{
+					ID: msg.ID, Model: msg.Model, Usage: msg.Usage, Text: text,
+					FinishReason: msg.StopReason, Timestamp: ts, CWD: cleanCWD(entry.CWD),
+				}
 				if i, ok := responses[msg.ID]; ok {
-					response.Timestamp = data.Responses[i].Timestamp
-					response.CWD = data.Responses[i].CWD
+					earlier := data.Responses[i]
+					response.Timestamp = earlier.Timestamp
+					response.CWD = earlier.CWD
+					response.Text = joinLines(earlier.Text, text)
+					response.FinishReason = cmp.Or(response.FinishReason, earlier.FinishReason)
 					data.Responses[i] = response
 				} else {
 					responses[msg.ID] = len(data.Responses)
@@ -456,6 +529,9 @@ func parseTranscript(path string, startOffset int64) (*sessionData, int64, error
 		case "system":
 			// Session summary entry signals completion
 			if entry.DurationMs > 0 {
+				// Claude Code writes it when a turn ends, after the turn's
+				// last message.
+				trailing = trailingMessage{}
 				data.IsComplete = true
 				if ts, err := time.Parse(time.RFC3339Nano, entry.Timestamp); err == nil {
 					data.EndedAt = ts
@@ -465,6 +541,13 @@ func parseTranscript(path string, startOffset int64) (*sessionData, int64, error
 	})
 	if err != nil {
 		return nil, offset, err
+	}
+	// Everything from the trailing message's first entry on is read again next
+	// time. Prompts and results come only from user entries, which end it.
+	if trailing.id != "" && trailing.mayBeIncomplete() && now.Sub(trailing.newest) < maxStreamingPause {
+		data.ToolCalls = data.ToolCalls[:trailing.toolCalls]
+		data.Responses = data.Responses[:trailing.responses]
+		offset = trailing.offset
 	}
 
 	return data, offset, nil
@@ -488,6 +571,14 @@ func toolResultText(raw json.RawMessage) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// joinLines joins two pieces of text with a line break, leaving out an empty one.
+func joinLines(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "\n" + b
 }
 
 // sha256File computes the SHA-256 hex string of a file's contents.
@@ -740,7 +831,7 @@ func (t claudeTranscript) read(_ context.Context, cursor int64) (*sessionData, i
 	if _, err := os.Stat(t.path); errors.Is(err, fs.ErrNotExist) {
 		return nil, cursor, errTranscriptNotFound
 	}
-	return parseTranscript(t.path, cursor)
+	return parseTranscript(t.path, cursor, time.Now())
 }
 
 func (t claudeTranscript) lastActivity(context.Context) (time.Time, error) {
