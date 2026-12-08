@@ -59,9 +59,18 @@ var agentHookFlags = map[string]string{
 	"govern audit sync": "hook",
 }
 
+// agentHookCommands run only from an agent's hook that waits for them, on
+// every tool call.
+var agentHookCommands = map[string]struct{}{
+	"minder policy pre-tool-use": {},
+}
+
 // runByAgentHook reports whether cmd ran from an agent's hook that waits for it.
 func runByAgentHook(cmd *cobra.Command) bool {
 	_, _, fullCommand := parseCommand(strings.Split(cmd.CommandPath(), " "))
+	if _, ok := agentHookCommands[fullCommand]; ok {
+		return true
+	}
 	flag, ok := agentHookFlags[fullCommand]
 	return ok && cmd.Flags().Changed(flag)
 }

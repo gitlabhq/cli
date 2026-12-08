@@ -146,3 +146,19 @@ func TestRunHelp_FallsBackToGlabTextWhenBinaryIsMissing(t *testing.T) {
 	require.NoError(t, opts.runHelp(t.Context()))
 	assert.True(t, helpRendered)
 }
+
+func TestNewCmd_ForwardsHookToTheAgentClient(t *testing.T) {
+	t.Parallel()
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	cmd := NewCmd(cmdtest.NewTestFactory(ios))
+
+	found, args, err := cmd.Find([]string{"hook", "claude-code"})
+
+	require.NoError(t, err)
+	assert.Equal(t, cmd, found, "a glab subcommand named hook would shadow the agent-client's")
+	assert.Equal(t, []string{"hook", "claude-code"}, args)
+
+	policy, _, err := cmd.Find([]string{"policy", "pre-tool-use"})
+	require.NoError(t, err)
+	assert.Equal(t, "pre-tool-use", policy.Name())
+}

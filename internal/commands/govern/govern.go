@@ -1,6 +1,7 @@
 // Package govern holds the AI governance commands of glab minder: setup,
-// audit, and doctor. They change other tools' configuration and upload those
-// tools' session transcripts, so they keep to these rules:
+// audit, doctor, and policy. They change other tools' configuration, upload
+// those tools' session transcripts, and block agents' tool calls, so they keep
+// to these rules:
 //
 //   - Nothing installs, upgrades, or re-enables them without setup, and only
 //     a person at an interactive terminal is meant to start setup: by running
@@ -12,7 +13,10 @@
 //   - Setup never writes trust or approval state into an agent's
 //     configuration, such as Codex's hooks.state or trusted_hash.
 //   - Hooks and plugins never inject instructions or context into an agent's
-//     session. They only start a sync in the background.
+//     session, with one exception: when the policy hook blocks a tool call,
+//     the agent is told why, with the names of the deciding policies and the
+//     messages their authors wrote in GitLab. The audit hooks and plugins
+//     only start a sync in the background.
 package govern
 
 import (
@@ -21,15 +25,17 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	governAuditCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/audit"
 	governDoctorCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/doctor"
+	governPolicyCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/policy"
 	governSetupCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setup"
 	setupPromptCheckCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setupprompt/check"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 )
 
-// AddSubcommands adds the audit, doctor and setup subcommands of glab minder
-// to cmd, and the hidden setup-prompt-check.
+// AddSubcommands adds the audit, doctor, policy and setup subcommands of glab
+// minder to cmd, and the hidden setup-prompt-check.
 func AddSubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	addLegacySubcommands(cmd, f)
+	cmd.AddCommand(governPolicyCmd.NewCmd(f))
 	cmd.AddCommand(setupPromptCheckCmd.NewCmd(f))
 }
 

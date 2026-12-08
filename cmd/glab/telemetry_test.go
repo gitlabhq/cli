@@ -360,6 +360,31 @@ func Test_sendTelemetryData_skipsAgentHookRuns(t *testing.T) {
 	})
 }
 
+func Test_sendTelemetryData_skipsThePolicyHook(t *testing.T) {
+	f, sent := telemetryServer(t)
+	cmd := &cobra.Command{Use: "glab"}
+	for _, part := range []string{"minder", "policy", "pre-tool-use"} {
+		child := &cobra.Command{Use: part}
+		cmd.AddCommand(child)
+		cmd = child
+	}
+
+	sendTelemetryData(f, cmd)
+
+	require.Empty(t, sent(), "the hook runs before every tool call, which must not wait on the network")
+}
+
+func Test_ranFromAgentHook_policyHook(t *testing.T) {
+	root := &cobra.Command{Use: "glab"}
+	group := &cobra.Command{Use: "minder"}
+	policy := &cobra.Command{Use: "policy"}
+	root.AddCommand(group)
+	group.AddCommand(policy)
+	policy.AddCommand(&cobra.Command{Use: "pre-tool-use"})
+
+	assert.True(t, ranFromAgentHook(root, []string{"minder", "policy", "pre-tool-use"}), "the update check would delay every tool call")
+}
+
 func Test_ranFromAgentHook(t *testing.T) {
 	for _, name := range []string{"minder", "govern"} {
 		t.Run(name, func(t *testing.T) {

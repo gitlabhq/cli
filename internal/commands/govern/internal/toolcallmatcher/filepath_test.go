@@ -84,6 +84,14 @@ func TestFilePathForms(t *testing.T) {
 	}
 }
 
+func TestFilePathForms_ExpandsTheUsersHomeFolder(t *testing.T) {
+	t.Parallel()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+
+	assert.Contains(t, FilePathForms("~/.ssh/id_rsa", t.TempDir()), filepath.ToSlash(filepath.Join(home, ".ssh", "id_rsa")))
+}
+
 func TestFilePathForms_ExpandsTheHomeFolderBeforeTheSeparator(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
