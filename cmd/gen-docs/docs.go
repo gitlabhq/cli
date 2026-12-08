@@ -484,7 +484,7 @@ func updateReadme(content []byte, cmd *cobra.Command) ([]byte, error) {
 
 // printRootOptions is like printOptions but without the leading newline for root command
 func printRootOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
-	flags := cmd.NonInheritedFlags()
+	flags := withoutBoolFlagMarkers(cmd.NonInheritedFlags())
 	flags.SetOutput(buf)
 	if flags.HasAvailableFlags() {
 		buf.WriteString("## Options\n\n```plaintext\n")
@@ -492,7 +492,7 @@ func printRootOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
 		buf.WriteString("```\n")
 	}
 
-	parentFlags := cmd.InheritedFlags()
+	parentFlags := withoutBoolFlagMarkers(cmd.InheritedFlags())
 	parentFlags.SetOutput(buf)
 	if parentFlags.HasAvailableFlags() {
 		buf.WriteString("\n## Options inherited from parent commands\n\n```plaintext\n")
@@ -647,7 +647,7 @@ func GenMarkdownCustom(cmd *cobra.Command, w io.Writer) error {
 
 // adapted from: github.com/spf13/cobra/blob/main/doc/md_docs.go
 func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
-	flags := cmd.NonInheritedFlags()
+	flags := withoutBoolFlagMarkers(cmd.NonInheritedFlags())
 	flags.SetOutput(buf)
 	if flags.HasAvailableFlags() {
 		buf.WriteString("\n## Options\n\n```plaintext\n")
@@ -655,7 +655,7 @@ func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
 		buf.WriteString("```\n")
 	}
 
-	parentFlags := cmd.InheritedFlags()
+	parentFlags := withoutBoolFlagMarkers(cmd.InheritedFlags())
 	parentFlags.SetOutput(buf)
 	if parentFlags.HasAvailableFlags() {
 		buf.WriteString("\n## Options inherited from parent commands\n\n```plaintext\n")
@@ -663,6 +663,24 @@ func printOptions(buf *bytes.Buffer, cmd *cobra.Command) error {
 		buf.WriteString("```\n")
 	}
 	return nil
+}
+
+// plainValue hides the IsBoolFlag method of the wrapped value. pflag v1.1.0
+// prints flags that implement it as "--flag[=true|false]"; hiding it keeps
+// the documented form "--flag".
+type plainValue struct{ pflag.Value }
+
+func withoutBoolFlagMarkers(fs *pflag.FlagSet) *pflag.FlagSet {
+	out := pflag.NewFlagSet(fs.Name(), pflag.ContinueOnError)
+	out.SortFlags = fs.SortFlags
+	fs.VisitAll(func(f *pflag.Flag) {
+		c := *f
+		if c.Value.Type() == "bool" {
+			c.Value = plainValue{f.Value}
+		}
+		out.AddFlag(&c)
+	})
+	return out
 }
 
 // GenRootMarkdownCustom creates custom markdown for the root command with preserved intro content

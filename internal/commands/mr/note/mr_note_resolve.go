@@ -66,8 +66,7 @@ func newResolveCmd(f cmdutils.Factory, resolve bool) *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		// fang moves bracketed args to the end unless one trails them
-		Use:   fmt.Sprintf("%s [<id> | <branch>] <discussion-id> [-R <repo>]", action),
+		Use:   fmt.Sprintf("%s [<id> | <branch>] <discussion-id>", action),
 		Short: fmt.Sprintf("%s a discussion on a merge request. (EXPERIMENTAL)", capitalize(action)),
 		Long: heredoc.Docf(`
 			%s a discussion on a merge request.

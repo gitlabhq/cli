@@ -208,8 +208,6 @@ func TestNewCmdRootDoesNotProbeTerminalBackground(t *testing.T) {
 	assert.Zero(t, calls)
 }
 
-// fang's help renderer moves bracketed args after required ones unless a
-// bracketed token trails them.
 func TestMRNoteHelpKeepsMergeRequestBeforeID(t *testing.T) {
 	tests := []struct {
 		args []string
