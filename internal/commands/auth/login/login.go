@@ -179,7 +179,7 @@ func NewCmdLogin(f cmdutils.Factory) *cobra.Command {
 			mcpannotations.Exclude: "true",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !opts.IO.PromptEnabled() && !tokenStdin && opts.Token == "" && opts.JobToken == "" && !opts.WebLogin && !opts.DeviceLogin {
+			if !opts.IO.IsInteractive() && !tokenStdin && opts.Token == "" && opts.JobToken == "" && !opts.WebLogin && !opts.DeviceLogin {
 				return &cmdutils.FlagError{Err: errors.New("'--stdin', '--token', '--job-token', '--web', or '--device' required when not running interactively")}
 			}
 
@@ -193,9 +193,12 @@ func NewCmdLogin(f cmdutils.Factory) *cobra.Command {
 					return fmt.Errorf("failed to read token from STDIN: %w", err)
 				}
 				opts.Token = strings.TrimSpace(string(token))
+				if opts.Token == "" {
+					return &cmdutils.FlagError{Err: errors.New("'--stdin' received an empty token")}
+				}
 			}
 
-			if opts.IO.PromptEnabled() && opts.Token == "" && opts.JobToken == "" && opts.IO.IsaTTY {
+			if opts.IO.IsInteractive() && opts.Token == "" && opts.JobToken == "" {
 				opts.Interactive = true
 			}
 
