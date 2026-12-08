@@ -339,14 +339,11 @@ func (c *fileConfig) GetWithSource(hostname, key string, searchENVVars bool) (st
 
 	source := ConfigFile()
 
-	// State glab maintains for itself, and settings glab also writes itself,
-	// are written to the global file only, so a value sitting in a
-	// repository's local file would win every read while every write went to
-	// a file that is never read. Skip the local file for
-	// those keys rather than let a stale copy shadow the real one. Keys naming
-	// a program are skipped too: the local file may come from an untrusted
-	// checkout.
-	skipLocal := IsGlobalOnlyKey(key) || IsRunsProgramKey(key)
+	// Global-only keys (glab-managed state and programs glab runs) are never
+	// read from the local file. glab writes them to the global file only, so a
+	// local copy would shadow the real value, and the local file may come from
+	// an untrusted checkout.
+	skipLocal := IsGlobalOnlyKey(key)
 
 	var (
 		value string

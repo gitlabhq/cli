@@ -214,6 +214,12 @@ func TestConfigSet_GlobalOnlyKeyWritesGloballyWithoutTheFlag(t *testing.T) {
 		{key: "duo_cli_binary_version", value: "9.26.0"},
 		// glab also sets it when the user answers Never to the minder setup prompt.
 		{key: "no_minder_prompt", value: "true"},
+		// A repository's local file must not choose a program glab runs.
+		{key: "editor", value: "vim"},
+		{key: "visual", value: "vim"},
+		{key: "glab_editor", value: "vim"},
+		{key: "browser", value: "vim"},
+		{key: "glab_pager", value: "vim"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -238,34 +244,20 @@ func TestConfigSet_GlobalOnlyKeyWritesGloballyWithoutTheFlag(t *testing.T) {
 // is not worth a line on every opt-out.
 func TestConfigSet_GlobalOnlyKeyOutsideARepositorySaysNothing(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cfg := configStub{}
-	exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
 
-	out, err := exec("no_minder_prompt true")
-	require.NoError(t, err)
-
-	assert.Empty(t, out.Stderr())
-	assert.Equal(t, "true", cfg["no_minder_prompt"])
-	assert.Equal(t, "true", cfg["_written"])
-}
-
-// configStub.Local returns nil, so the value only reaches cfg if the write was
-// routed to the global config.
-func TestConfigSet_RunsProgramKeyWritesGloballyWithoutTheFlag(t *testing.T) {
-	t.Parallel()
-
-	for _, key := range []string{"editor", "visual", "glab_editor", "browser", "glab_pager"} {
-		t.Run(key, func(t *testing.T) {
-			t.Parallel()
-
+	for _, tt := range []struct{ key, value string }{
+		{key: "no_minder_prompt", value: "true"},
+		{key: "editor", value: "vim"},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
 			cfg := configStub{}
 			exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
 
-			out, err := exec(key + " vim")
+			out, err := exec(tt.key + " " + tt.value)
 			require.NoError(t, err)
 
-			assert.Contains(t, out.Stderr(), "names a program glab runs")
-			assert.Equal(t, "vim", cfg[key])
+			assert.Empty(t, out.Stderr())
+			assert.Equal(t, tt.value, cfg[tt.key])
 			assert.Equal(t, "true", cfg["_written"])
 		})
 	}

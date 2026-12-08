@@ -1188,7 +1188,7 @@ func Test_GetWithSource_GlobalOnlyKeySkipsLocalConfig(t *testing.T) {
 
 // A repository's local file can arrive with an untrusted checkout, so it must
 // not choose a program glab executes.
-func Test_GetWithSource_RunsProgramKeySkipsLocalConfig(t *testing.T) {
+func Test_GetWithSource_ProgramKeySkipsLocalConfig(t *testing.T) {
 	for _, key := range []string{"editor", "browser", "glab_pager"} {
 		t.Run(key, func(t *testing.T) {
 			t.Run("global value wins", func(t *testing.T) {
