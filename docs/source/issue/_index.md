@@ -56,7 +56,7 @@ Specify an issue in one of the following formats:
 - [`create`](create.md)
 - [`delete`](delete.md)
 - [`list`](list.md)
-- [`note`](note.md)
+- [`note`](note/_index.md)
 - [`reopen`](reopen.md)
 - [`subscribe`](subscribe.md)
 - [`unsubscribe`](unsubscribe.md)
