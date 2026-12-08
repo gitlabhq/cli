@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"sort"
+	"strconv"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 )
@@ -82,4 +85,68 @@ func PipelineJobsWithID(client *gitlab.Client, pid any, ppid int64) ([]*gitlab.J
 	sort.Sort(jobSort{Jobs: jobsList})
 	sort.Sort(bridgeSort{Bridges: bridgesList})
 	return jobsList, bridgesList, nil
+}
+
+// PipelineStageNames returns the pipeline stages in the server's display order.
+func PipelineStageNames(ctx context.Context, client *gitlab.Client, projectID, pipelineIID int64) ([]string, error) {
+	project, _, err := client.Projects.GetProject(projectID, &gitlab.GetProjectOptions{}, gitlab.WithContext(ctx), WithSafeRetries())
+	if err != nil {
+		return nil, err
+	}
+
+	query := gitlab.GraphQLQuery{
+		Query: `query PipelineStageNames($path: ID!, $iid: ID!, $after: String) {
+			project(fullPath: $path) {
+				pipeline(iid: $iid) {
+					stages(first: 100, after: $after) {
+						nodes { name }
+						pageInfo { endCursor hasNextPage }
+					}
+				}
+			}
+		}`,
+		Variables: map[string]any{"path": project.PathWithNamespace, "iid": strconv.FormatInt(pipelineIID, 10)},
+	}
+
+	var names []string
+	for {
+		var response struct {
+			Data struct {
+				Project *struct {
+					Pipeline *struct {
+						Stages *struct {
+							Nodes    []struct{ Name string }
+							PageInfo struct {
+								EndCursor   string
+								HasNextPage bool
+							}
+						}
+					}
+				}
+			}
+			Errors []struct{ Message string }
+		}
+		if _, err := client.GraphQL.Do(query, &response, gitlab.WithContext(ctx), WithSafeRetries()); err != nil {
+			return nil, err
+		}
+		if len(response.Errors) > 0 {
+			return nil, errors.New(response.Errors[0].Message)
+		}
+		project := response.Data.Project
+		if project == nil || project.Pipeline == nil || project.Pipeline.Stages == nil {
+			return nil, errors.New("pipeline stages are unavailable")
+		}
+		stages := project.Pipeline.Stages
+		for _, stage := range stages.Nodes {
+			names = append(names, stage.Name)
+		}
+		if !stages.PageInfo.HasNextPage {
+			return names, nil
+		}
+		next := stages.PageInfo.EndCursor
+		if next == "" || next == query.Variables["after"] {
+			return nil, errors.New("pipeline stage pagination did not advance")
+		}
+		query.Variables["after"] = next
+	}
 }

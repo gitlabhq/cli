@@ -2,6 +2,7 @@ package view
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +30,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/ci/ciutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -251,7 +254,7 @@ func (o *options) run(ctx context.Context) error {
 
 	var navi navigator
 	app.SetInputCapture(inputCapture(ctx, app, root, &navi, inputCh, forceUpdateCh, o, client))
-	go updateJobs(app, jobsCh, forceUpdateCh, client)
+	go updateJobs(ctx, app, jobsCh, forceUpdateCh, client)
 	go func() {
 		defer recoverPanic(app)
 		for {
@@ -1071,14 +1074,21 @@ func recoverPanic(app *tview.Application) {
 	}
 }
 
+const maxStageLookupAttempts = 3
+
 func updateJobs(
+	ctx context.Context,
 	app *tview.Application,
 	jobsCh chan<- []*ViewJob,
 	forceUpdateCh <-chan bool,
 	apiClient *gitlab.Client,
 ) {
 	defer recoverPanic(app)
-	for {
+	var previousPipelineID int64
+	var stageNames []string
+	var retryStagesAt time.Time
+	var stageAttempts int
+	for ctx.Err() == nil {
 		if modalVisible {
 			time.Sleep(time.Second * 1)
 			continue
@@ -1111,13 +1121,59 @@ func updateJobs(
 		for _, b := range bridges {
 			viewJobs = append(viewJobs, ViewJobFromBridge(b))
 		}
-		jobsCh <- latestJobs(viewJobs)
+		if pipeline.ID != previousPipelineID {
+			stageAttempts = 0
+			retryStagesAt = time.Time{}
+		}
+		if pipeline.ID != previousPipelineID || (!retryStagesAt.IsZero() && !time.Now().Before(retryStagesAt)) {
+			stageCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			names, stageErr := api.PipelineStageNames(stageCtx, apiClient, pipeline.ProjectID, pipeline.IID)
+			cancel()
+			stageNames = names
+			retryStagesAt = time.Time{}
+			if stageErr != nil {
+				dbg.Debugf("failed to fetch pipeline stages, using first-seen stage order: %v", stageErr)
+				stageAttempts++
+				if stageAttempts < maxStageLookupAttempts {
+					retryStagesAt = time.Now().Add(30 * time.Second)
+				}
+			} else {
+				stageAttempts = 0
+			}
+			previousPipelineID = pipeline.ID
+		}
+		displayJobs := latestJobs(viewJobs)
+		orderJobsByStage(displayJobs, stageNames)
 		select {
+		case jobsCh <- displayJobs:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
 		case <-forceUpdateCh:
 		case <-time.After(time.Second * 5):
 		}
 
 	}
+}
+
+func orderJobsByStage(jobs []*ViewJob, stageNames []string) {
+	rank := make(map[string]int, len(stageNames))
+	for i, name := range stageNames {
+		rank[name] = i
+	}
+	next := len(stageNames)
+	for _, job := range jobs {
+		if _, exists := rank[job.Stage]; !exists {
+			rank[job.Stage] = next
+			next++
+		}
+	}
+	slices.SortStableFunc(jobs, func(a, b *ViewJob) int {
+		return cmp.Compare(rank[a.Stage], rank[b.Stage])
+	})
 }
 
 func linkJobsView(app *tview.Application) func(screen tcell.Screen) {
