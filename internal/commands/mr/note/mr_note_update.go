@@ -47,8 +47,7 @@ func NewCmdUpdate(f cmdutils.Factory) *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		// fang moves bracketed args to the end unless one trails them
-		Use:   "update [<id> | <branch>] <note-id> [-R <repo>]",
+		Use:   "update [<id> | <branch>] <note-id>",
 		Short: "Update the body of a note on a merge request. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
 			Replace the body of an existing note on a merge request.

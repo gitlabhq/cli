@@ -45,8 +45,7 @@ func NewCmdDelete(f cmdutils.Factory) *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		// fang moves bracketed args to the end unless one trails them
-		Use:   "delete [<id> | <branch>] <note-id> [-R <repo>]",
+		Use:   "delete [<id> | <branch>] <note-id>",
 		Short: "Delete a note from a merge request. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
 			Permanently delete a note from a merge request.
