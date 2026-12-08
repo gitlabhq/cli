@@ -81,6 +81,14 @@ func Test_NewCmdLogin(t *testing.T) {
 			stdinTTY: true,
 		},
 		{
+			name:     "tty, stdin, empty token",
+			stdin:    "  \n",
+			cli:      "--stdin",
+			stdinTTY: true,
+			wantsErr: true,
+			err:      "'--stdin' received an empty token",
+		},
+		{
 			name: "nontty, hostname",
 			cli:  "--hostname salsa.debian.org --token dummy-token",
 			wants: LoginOptions{
@@ -288,6 +296,12 @@ func Test_NewCmdLogin(t *testing.T) {
 				ApiProtocol: "https",
 				GitProtocol: "ssh",
 			},
+		},
+		{
+			name:     "stdin not a terminal, no flags",
+			cli:      "",
+			wantsErr: true,
+			err:      "required when not running interactively",
 		},
 		{
 			name: "container-registry-domains flag",
@@ -1076,6 +1090,46 @@ func Test_deviceLoginWithKeyringAndNoStoredToken(t *testing.T) {
 
 	useKeyring, _ := cfg.Get(hostname, "use_keyring")
 	assert.Equal(t, "true", useKeyring)
+}
+
+// With stdout and stderr on a terminal but stdin not, a prompt could never be
+// answered, so --device must skip the login prompts (such as the API hostname
+// prompt for a self-managed host) and fail fast with the client_id hint.
+func Test_deviceLoginWithoutStdinTTYDoesNotPrompt(t *testing.T) {
+	keyring.MockInit()
+	clearDefaultHostEnv(t)
+	t.Setenv("GITLAB_CLIENT_ID", "")
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+	}))
+	t.Cleanup(server.Close)
+	hostname := strings.TrimPrefix(server.URL, "https://")
+
+	d := t.TempDir()
+	t.Setenv("GLAB_CONFIG_DIR", d)
+	cfg := config.NewBlankConfigInDir(d)
+	require.NoError(t, cfg.Set(hostname, "skip_tls_verify", "true"))
+
+	io, _, stdout, stderr := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true), iostreams.WithStdin(nil, false))
+	f := cmdtest.NewTestFactory(io, cmdtest.WithConfig(cfg), currentUserFactoryOption(t))
+
+	cmd := NewCmdLogin(f)
+	cmd.Flags().BoolP("help", "x", false, "")
+	cmd.SetArgs([]string{"--hostname", hostname, "--device"})
+	cmd.SetIn(&bytes.Buffer{})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	_, err := cmd.ExecuteContextC(ctx)
+	require.ErrorContains(t, err, "glab config set client_id")
+	require.NoError(t, ctx.Err(), "login should fail fast instead of waiting on a prompt")
+	assert.NotContains(t, stdout.String()+stderr.String(), "API hostname")
 }
 
 // clearDefaultHostEnv unsets what updateDefaultHost skips on, so a test does not

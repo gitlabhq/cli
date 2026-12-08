@@ -153,6 +153,32 @@ func Test_HelperFunctions(t *testing.T) {
 		})
 	})
 
+	t.Run("IsInteractive()", func(t *testing.T) {
+		allTTY := *ios
+		allTTY.promptDisabled = false
+		allTTY.IsInTTY = true
+		allTTY.IsaTTY = true
+		allTTY.IsErrTTY = true
+
+		t.Run("true", func(t *testing.T) {
+			ios := allTTY
+			assert.True(t, ios.IsInteractive())
+		})
+
+		t.Run("false", func(t *testing.T) {
+			t.Run("IsInTTY=false", func(t *testing.T) {
+				ios := allTTY
+				ios.IsInTTY = false
+				assert.False(t, ios.IsInteractive())
+			})
+			t.Run("promptDisabled=true", func(t *testing.T) {
+				ios := allTTY
+				ios.promptDisabled = true
+				assert.False(t, ios.IsInteractive())
+			})
+		})
+	})
+
 	t.Run("SetPrompt()", func(t *testing.T) {
 		t.Run("disabled", func(t *testing.T) {
 			t.Run("true", func(t *testing.T) {
