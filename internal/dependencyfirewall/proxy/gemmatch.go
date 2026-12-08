@@ -15,6 +15,22 @@ type GemMatcher struct{}
 
 const gemSuffix = ".gem"
 
+// gemDownloadDirs are the directories rubygems.org serves gem downloads from.
+// "/gems/<name>-<version>.gem" and "/downloads/<name>-<version>.gem" return
+// the same file.
+var gemDownloadDirs = []string{"gems", "downloads"}
+
+// isGemDownloadDir reports whether dir is a gem download directory or ends in
+// one, so a mirror path prefix in front of it still matches.
+func isGemDownloadDir(dir string) bool {
+	for _, d := range gemDownloadDirs {
+		if dir == d || strings.HasSuffix(dir, "/"+d) {
+			return true
+		}
+	}
+	return false
+}
+
 func (GemMatcher) Match(req *http.Request) Match {
 	if req == nil {
 		return Match{}
@@ -42,12 +58,14 @@ func (GemMatcher) Match(req *http.Request) Match {
 	if _, after, ok := strings.CutLast(path, "/"); ok {
 		file = after
 	}
-	// Only the "gems/" directory serves .gem downloads; guard against
-	// matching unrelated ".gem" paths. Require "gems" to be the file's
-	// immediate parent directory, not merely present anywhere in the path,
-	// so a path like "vendor/gems/subdir/rails-7.1.3.gem" does not match.
+	// rubygems.org serves a gem download from two directories, "gems/" and
+	// "downloads/", and both name the coordinate in the filename. Guard
+	// against matching unrelated ".gem" paths by requiring one of them to be
+	// the file's immediate parent directory, not merely present anywhere in
+	// the path, so a path like "vendor/gems/subdir/rails-7.1.3.gem" does not
+	// match.
 	dir := strings.TrimSuffix(strings.TrimSuffix(path, file), "/")
-	if dir != "gems" && !strings.HasSuffix(dir, "/gems") {
+	if !isGemDownloadDir(dir) {
 		return Match{}
 	}
 	splits := splitGemNameVersion(strings.TrimSuffix(file, gemSuffix))

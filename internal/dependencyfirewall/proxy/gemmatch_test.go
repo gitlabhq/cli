@@ -25,6 +25,24 @@ func TestGemMatchDownload(t *testing.T) {
 	assert.Equal(t, policy.Download, m.Operation)
 }
 
+func TestGemMatchDownloadFromDownloadsDir(t *testing.T) {
+	t.Parallel()
+	// rubygems.org serves the same gem file from "/downloads/" as from
+	// "/gems/", so a download there carries the same coordinate.
+	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/downloads/rails-7.1.3.gem"))
+	assert.True(t, m.Matched)
+	assert.Equal(t, policy.Coordinate{Ecosystem: "gem", Name: "rails", Version: "7.1.3"}, m.Coordinate)
+	assert.Equal(t, policy.Download, m.Operation)
+}
+
+func TestGemDownloadDirMustBeImmediateParent(t *testing.T) {
+	t.Parallel()
+	// As with "gems", "downloads" must be the .gem file's immediate parent
+	// directory, not merely an ancestor.
+	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/downloads/subdir/rails-7.1.3.gem"))
+	assert.False(t, m.Matched, "downloads must be the immediate parent directory of the .gem file")
+}
+
 func TestGemMatchPlatformSuffix(t *testing.T) {
 	t.Parallel()
 	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/gems/nokogiri-1.16.0-x86_64-linux.gem"))
