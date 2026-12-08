@@ -273,6 +273,9 @@
       url: 'cli/issue/list/'
     - title: glab issue note
       url: 'cli/issue/note/'
+      submenu:
+        - title: glab issue note update
+          url: 'cli/issue/note/update/'
     - title: glab issue reopen
       url: 'cli/issue/reopen/'
     - title: glab issue subscribe

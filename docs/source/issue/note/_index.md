@@ -69,3 +69,7 @@ glab issue note 123 < comment.md
   -h, --help          Show help for this command.
   -R, --repo string   Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
 ```
+
+## Subcommands
+
+- [`update`](update.md)
