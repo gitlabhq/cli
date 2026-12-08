@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
@@ -17,7 +18,7 @@ func TestAddSubcommands_AttachesGovernanceCommands(t *testing.T) {
 	cmd := &cobra.Command{Use: "minder <command>"}
 	AddSubcommands(cmd, f)
 
-	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"setup"}, {"setup-prompt-check"}} {
+	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"policy", "pre-tool-use"}, {"setup"}, {"setup-prompt-check"}} {
 		found, _, err := cmd.Find(args)
 		if assert.NoError(t, err) {
 			assert.Equal(t, args[len(args)-1], found.Name())
@@ -43,7 +44,10 @@ func TestNewLegacyCmd_RunsTheGovernanceCommands(t *testing.T) {
 		}
 	}
 	_, _, err := legacy.Find([]string{"setup-prompt-check"})
-	assert.Error(t, err, "only this glab starts the check, and it runs glab minder")
+	require.Error(t, err, "only this glab starts the check, and it runs glab minder")
+
+	_, _, err = legacy.Find([]string{"policy", "pre-tool-use"})
+	assert.ErrorContains(t, err, `unknown command "policy"`, "glab govern has only the commands that earlier glab versions installed")
 }
 
 func TestNewLegacyCmd_IsExcludedFromMCP(t *testing.T) {
@@ -57,4 +61,20 @@ func TestNewLegacyCmd_IsExcludedFromMCP(t *testing.T) {
 		}
 	}
 	walk(NewLegacyCmd(f), true)
+}
+
+func TestAddSubcommands_HidesThePolicyHookFromHelpAndMCP(t *testing.T) {
+	f := cmdtest.NewTestFactory(nil)
+	cmd := &cobra.Command{Use: "minder <command>"}
+	AddSubcommands(cmd, f)
+
+	policy, _, err := cmd.Find([]string{"policy"})
+	if assert.NoError(t, err) {
+		assert.True(t, policy.Hidden, "tool-call policies are an experiment")
+		assert.Equal(t, "true", policy.Annotations[mcpannotations.Exclude])
+	}
+	hook, _, err := cmd.Find([]string{"policy", "pre-tool-use"})
+	if assert.NoError(t, err) {
+		assert.Equal(t, "true", hook.Annotations[mcpannotations.Exclude], "an agent hook is not a tool for an agent")
+	}
 }
