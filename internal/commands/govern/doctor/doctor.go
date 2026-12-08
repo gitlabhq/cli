@@ -553,8 +553,8 @@ func describeLastRun(s *fallbacksync.Status, now time.Time) string {
 		desc += "; not synced: " + strings.Join(s.Skipped, "; ")
 	}
 	if n := len(s.GovernanceNotEnabled); n > 0 {
-		desc += fmt.Sprintf("; governance not enabled for %s (%s), ask a group Owner or administrator to turn it on "+
-			"(not available for personal projects on GitLab.com)",
+		desc += fmt.Sprintf("; AI Governance or external agent capture not enabled for %s (%s), so activity from while they are off is not uploaded; "+
+			"ask a group Owner or administrator to turn them on (AI Governance is not available for personal projects on GitLab.com)",
 			plural(n, "project"), strings.Join(s.GovernanceNotEnabled, ", "))
 	}
 	if n := len(s.ProjectNotFound); n > 0 {

@@ -648,10 +648,11 @@ type Status struct {
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 	Paused     []string  `json:"paused,omitempty"`
-	// GovernanceNotEnabled lists the projects, as host/path, whose sessions
-	// were not synced because GitLab has AI agent governance turned off for
-	// them. These are expected for a user who works in many projects, so they
-	// are not errors.
+	// GovernanceNotEnabled lists the projects, as host/path, whose activity
+	// was not uploaded because GitLab has AI Governance or external agent
+	// capture turned off for them. That activity is dropped, not uploaded
+	// once they are turned on. These are expected for a user who works in many
+	// projects, so they are not errors.
 	GovernanceNotEnabled []string `json:"governance_not_enabled,omitempty"`
 	// ProjectNotFound lists the projects, as host/path, that GitLab answered
 	// 404 for: deleted, renamed, or not visible to the user. Like

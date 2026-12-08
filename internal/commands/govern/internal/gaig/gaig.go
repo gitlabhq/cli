@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/denisbrodbeck/machineid"
+	"github.com/hashicorp/go-retryablehttp"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
@@ -213,7 +215,7 @@ func RegisterIdentity(
 	}
 
 	var resp registerResponse
-	_, err = client.Lab().Do(req, &resp)
+	err = Do(client, req, &resp)
 	if err != nil {
 		return nil, fmt.Errorf("could not register agent identity: %w", err)
 	}
@@ -264,4 +266,29 @@ func GovernanceOn(ctx context.Context, client *api.Client, path string) (bool, e
 
 func noRetry(ctx context.Context, _ *http.Response, _ error) (bool, error) {
 	return false, ctx.Err()
+}
+
+// Do sends req and returns the error GitLab answers it with. The client drops
+// the body of a 404, so it is read here to keep the message that tells a
+// project where AI agent governance is off from any other 404.
+func Do(client *api.Client, req *retryablehttp.Request, v any) error {
+	var body []byte
+	req.SetResponseHandler(func(resp *http.Response) error {
+		if resp.StatusCode == http.StatusNotFound {
+			body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+		}
+		return nil
+	})
+	_, err := client.Lab().Do(req, v)
+	if err == nil || len(body) == 0 || !errors.Is(err, gitlab.ErrNotFound) {
+		return err
+	}
+	msg := strings.TrimSpace(string(body))
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.Message != "" {
+		msg = parsed.Message
+	}
+	return &gitlab.ErrorResponse{StatusCode: http.StatusNotFound, Message: msg, Body: body}
 }

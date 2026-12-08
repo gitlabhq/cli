@@ -644,6 +644,28 @@ func TestSyncAll_FolderWhoseProjectDoesNotExist(t *testing.T) {
 	assert.Zero(t, env.fake.sessionIn(43, "sess-1-43"), "activity from before the project existed is not uploaded once it does")
 }
 
+func TestSyncAll_GovernanceOffWithTheSessionsOwnProjectMissingHoldsTheCursor(t *testing.T) {
+	env := newSyncAllEnv(t, true)
+	delete(env.fake.projects, "my-group/my-project")
+	env.fake.projects["my-group/off"] = 44
+	env.fake.sessionStatusFor = map[int64]int{44: http.StatusNotFound}
+	env.expectRemote("/work/a", "my-group/my-project")
+	env.expectRemote("/work/c", "my-group/off")
+	transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_1", "/work/a"}, claudeCall{"toolu_3", "/work/c"})
+	require.NoError(t, writeSessionMeta("sess-1", sessionMeta{
+		AgentType: "claude-code", PathWithNamespace: "my-group/my-project", Host: testHost, Transcript: transcript,
+	}))
+
+	_, err := env.exec("--all")
+	require.NoError(t, err)
+
+	status := readStatus(t)
+	assert.Equal(t, []string{testHost + "/my-group/my-project"}, status.ProjectNotFound)
+	assert.Equal(t, []string{testHost + "/my-group/off"}, status.GovernanceNotEnabled)
+	assert.Empty(t, env.fake.sessionsCreated)
+	assertCursorAt(t, "sess-1", 0)
+}
+
 func TestSyncAll_ResultOfACallReadInAnEarlierSync(t *testing.T) {
 	env := newSyncAllEnv(t, true)
 	env.fake.projects["my-group/other"] = 43
@@ -1049,7 +1071,7 @@ func TestSync_GitLabSessionThatIsGoneIsCreatedAgainToComplete(t *testing.T) {
 	}
 }
 
-func TestSync_SessionIsNotCompletedWhileGovernanceIsOff(t *testing.T) {
+func TestSync_SessionIsCompletedLocallyWhileGovernanceIsOff(t *testing.T) {
 	for _, path := range claudeSyncPaths {
 		t.Run(path.name, func(t *testing.T) {
 			env := newSyncAllEnv(t, true)
@@ -1064,21 +1086,10 @@ func TestSync_SessionIsNotCompletedWhileGovernanceIsOff(t *testing.T) {
 			assert.Empty(t, env.fake.completedSessions)
 			meta, err := readSessionMeta("sess-1")
 			require.NoError(t, err)
-			assert.Nil(t, meta.CompletedAt, "the session waits until governance is back on")
+			assert.NotNil(t, meta.CompletedAt, "activity from while governance is off is not collected, so nothing keeps the session open")
 			if path.name != "hook" {
 				assert.NotEmpty(t, readStatusIfAny(t).GovernanceNotEnabled)
 			}
-
-			env.fake.sessionStatus = 0
-			env.fake.identityStatus = 0
-			completeWithoutNewActivity(t, env, path.name, transcript)
-
-			again := env.fake.sessionIn(42, "sess-1-42")
-			require.NotZero(t, again)
-			assert.Equal(t, []int{again}, env.fake.completedSessions)
-			meta, err = readSessionMeta("sess-1")
-			require.NoError(t, err)
-			assert.NotNil(t, meta.CompletedAt)
 		})
 	}
 }
@@ -1130,4 +1141,74 @@ func readStatusIfAny(t *testing.T) *fallbacksync.Status {
 	}
 	require.NoError(t, err)
 	return status
+}
+
+func TestSync_GitLabSessionThatIsGoneAndCannotBeCreatedAgain(t *testing.T) {
+	tests := []struct {
+		name string
+		// body is the answer to creating the session again, the governance
+		// gate's 404 when empty.
+		body       string
+		wantCursor bool
+	}{
+		{name: "governance gate answers", wantCursor: true},
+		{name: "another 404 answers", body: `{"message":"404 Agent identity not found"}`},
+	}
+	for _, path := range claudeSyncPaths {
+		for _, tt := range tests {
+			t.Run(path.name+"/"+tt.name, func(t *testing.T) {
+				env := newSyncAllEnv(t, true)
+				transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_1", ""})
+				path.sync(t, env)
+				before, err := syncstate.ReadPosition("sess-1")
+				require.NoError(t, err)
+				env.fake.deleteSession(env.fake.sessionIn(42, "sess-1-42"))
+				env.fake.sessionStatus = http.StatusNotFound
+				env.fake.sessionBody = tt.body
+
+				appendToFile(t, transcript, claudeTranscriptIn(t, claudeCall{"toolu_2", ""}))
+				path.sync(t, env)
+
+				if tt.wantCursor {
+					assertCursorAtEnd(t, transcript)
+				} else {
+					assertCursorAt(t, "sess-1", before)
+				}
+			})
+		}
+	}
+}
+
+func TestSync_GovernanceOffOnAReusedSessionDoesNotCreateItAgain(t *testing.T) {
+	for _, path := range claudeSyncPaths {
+		t.Run(path.name+"/audit events", func(t *testing.T) {
+			env := newSyncAllEnv(t, true)
+			transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_1", ""})
+			path.sync(t, env)
+			created := len(env.fake.sessionRequests)
+			env.fake.auditStatus = http.StatusNotFound
+
+			appendToFile(t, transcript, claudeTranscriptIn(t, claudeCall{"toolu_2", ""}))
+			path.sync(t, env)
+
+			assert.Len(t, env.fake.sessionRequests, created, "the governance gate's 404 does not create the session again")
+			assert.Equal(t, []string{eventToolInvoked + " toolu_1", eventToolResponse + " toolu_1"}, env.fake.postedTo(42, "sess-1-42"))
+			assertCursorAtEnd(t, transcript)
+		})
+		t.Run(path.name+"/completion", func(t *testing.T) {
+			env := newSyncAllEnv(t, true)
+			transcript := writeClaudeTranscriptIn(t, claudeCall{"toolu_1", ""})
+			path.sync(t, env)
+			created := len(env.fake.sessionRequests)
+			env.fake.completeStatusFor = map[int64]int{42: http.StatusNotFound}
+
+			completeWithoutNewActivity(t, env, path.name, transcript)
+
+			assert.Len(t, env.fake.sessionRequests, created, "the governance gate's 404 does not create the session again")
+			assert.Empty(t, env.fake.completedSessions)
+			meta, err := readSessionMeta("sess-1")
+			require.NoError(t, err)
+			assert.NotNil(t, meta.CompletedAt, "the session completes locally")
+		})
+	}
 }
