@@ -39,7 +39,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		io:        f.IO(),
 		apiClient: f.ApiClient,
 		bareClient: func(repoHost string) (*api.Client, error) {
-			return artifactregistry.NewBareClient(repoHost, f.Config(), f.BuildInfo().UserAgent())
+			return artifactregistry.NewBareClient(repoHost, f.Config(), f.BuildInfo().UserAgent(), api.WithHTTPDebugWriter(f.HTTPDebugWriter()))
 		},
 		defaultHostname: f.DefaultHostname(),
 	}

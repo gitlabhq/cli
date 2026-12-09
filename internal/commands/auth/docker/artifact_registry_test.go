@@ -3,11 +3,14 @@
 package docker
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/docker/docker-credential-helpers/credentials"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,12 +172,18 @@ hosts:
     api_host: ` + apiHost(t, srv) + `
     api_protocol: http
 `)
-		helper := Helper{cfg: cfg}
-
-		gotUser, gotToken, err := helper.getArtifactRegistryToken(t.Context(), "registry.gitlab.example.com")
+		var debug bytes.Buffer
+		exec := cmdtest.SetupCmdForTest(t, NewCmdCredentialHelper, false,
+			cmdtest.WithConfig(cfg), cmdtest.WithStdin("registry.gitlab.example.com"), cmdtest.WithHTTPDebugWriter(&debug))
+		out, err := exec("get")
 		require.NoError(t, err)
-		assert.Equal(t, "__token__", gotUser)
-		assert.Equal(t, wantToken, gotToken)
+		var got credentials.Credentials
+		require.NoError(t, json.Unmarshal([]byte(out.String()), &got))
+		assert.Equal(t, "__token__", got.Username)
+		assert.Equal(t, wantToken, got.Secret)
+		assert.Contains(t, debug.String(), "/api/v4/token_exchange")
+		assert.Contains(t, debug.String(), "[REDACTED]")
+		assert.NotContains(t, debug.String(), "token1")
 		assert.EqualValues(t, 1, count.Load())
 		// Pins artifactregistry.DockerHelperDuration's value at 1 hour (in
 		// seconds, the wire format): without this, the request body is never

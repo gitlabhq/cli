@@ -3,6 +3,7 @@
 package login
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -1039,12 +1040,17 @@ func TestLogin_Docker_VerificationUsesTheStoredCredential(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"token":"` + token + `"}`))
 	})
-	exec := newTestExec(t, newServerConfig(t, srv, glinstance.DefaultHostname))
+	var debug bytes.Buffer
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, false,
+		cmdtest.WithConfig(newServerConfig(t, srv, glinstance.DefaultHostname)), cmdtest.WithHTTPDebugWriter(&debug))
 
 	_, err := exec("--docker --registry registry.example.com")
 	require.NoError(t, err)
 
 	assert.Equal(t, storedToken, gotToken)
+	assert.Contains(t, debug.String(), "/api/v4/token_exchange")
+	assert.Contains(t, debug.String(), "[REDACTED]")
+	assert.NotContains(t, debug.String(), storedToken)
 }
 
 // TestLogin_Docker_VerificationFailsWhenOnlyTheEnvironmentHasAToken is the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -40,7 +41,8 @@ type Helper struct {
 	// userAgent is used only when building the artifact-registry API client,
 	// since that client is built fresh per-host rather than reused from the
 	// caller's default-host client.
-	userAgent string
+	userAgent       string
+	httpDebugWriter io.Writer
 	// ctx is the command's context, so a cancellation or deadline set by the
 	// caller (rather than a fresh, unrelated context.Background()) governs the
 	// artifact-registry exchange. Get is a fixed third-party interface method

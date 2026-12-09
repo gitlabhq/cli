@@ -24,11 +24,18 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/oauth2"
-	"gitlab.com/gitlab-org/cli/internal/utils"
 )
 
-// ClientOption represents a function that configures a Client
-type ClientOption func(*Client) error
+// ClientOption configures a Client.
+type ClientOption interface {
+	applyClient(*Client) error
+}
+
+type clientOptionFunc func(*Client) error
+
+func (f clientOptionFunc) applyClient(c *Client) error {
+	return f(c)
+}
 
 type BuildInfo struct {
 	Version, Commit, Platform, Architecture string
@@ -65,7 +72,8 @@ type Client struct {
 
 	allowInsecure bool
 
-	userAgent string
+	userAgent       string
+	httpDebugWriter io.Writer
 
 	customHeaders          map[string]string
 	customHeaderExtraHosts map[string]struct{}
@@ -111,7 +119,7 @@ func NewClient(newAuthSource newAuthSource, options ...ClientOption) (*Client, e
 
 	// 1. apply provided option functions to populate client
 	for _, option := range options {
-		if err := option(client); err != nil {
+		if err := option.applyClient(client); err != nil {
 			return nil, fmt.Errorf("failed to apply client option: %w", err)
 		}
 	}
@@ -200,8 +208,8 @@ func (c *Client) initializeHTTPClient() error {
 		rt = t
 	}
 
-	if enabled, found := utils.IsEnvVarEnabled("GLAB_DEBUG_HTTP"); found && enabled {
-		rt = &debugTransport{rt: rt, w: os.Stderr}
+	if c.httpDebugWriter != nil {
+		rt = &debugTransport{rt: rt, w: c.httpDebugWriter}
 	}
 
 	if len(c.customHeaders) > 0 {
@@ -221,47 +229,68 @@ func (c *Client) initializeHTTPClient() error {
 	return nil
 }
 
+// HTTPDebugWriterOption is returned by WithHTTPDebugWriter. It is both a
+// ClientOption and a FromConfigOption, so the same option works with
+// NewClient and NewClientFromConfig.
+type HTTPDebugWriterOption struct {
+	w io.Writer
+}
+
+func (o HTTPDebugWriterOption) applyClient(c *Client) error {
+	c.httpDebugWriter = o.w
+	return nil
+}
+
+func (o HTTPDebugWriterOption) applyFromConfig(f *fromConfigOptions) {
+	f.clientOptions = append(f.clientOptions, o)
+}
+
+// WithHTTPDebugWriter writes redacted HTTP diagnostics to w. A nil writer disables them.
+func WithHTTPDebugWriter(w io.Writer) HTTPDebugWriterOption {
+	return HTTPDebugWriterOption{w: w}
+}
+
 // WithProxy routes requests through proxyURL. A nil proxyURL uses the proxy
 // from the environment.
 func WithProxy(proxyURL *url.URL) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.proxyURL = proxyURL
 		return nil
-	}
+	})
 }
 
 // WithCustomHeaders sets custom headers for requests to the client's base URL.
 // extraHosts covers destinations the base URL does not, notably the OAuth refresh
 // endpoint, which uses the configured host even when api_host points elsewhere.
 func WithCustomHeaders(headers map[string]string, extraHosts ...string) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.customHeaders = headers
 		c.customHeaderExtraHosts = make(map[string]struct{}, len(extraHosts))
 		for _, host := range extraHosts {
 			c.customHeaderExtraHosts[strings.ToLower(host)] = struct{}{}
 		}
 		return nil
-	}
+	})
 }
 
 // WithCustomCA configures the client to use a custom CA certificate
 func WithCustomCA(caFile string) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.caFile = caFile
 		return nil
-	}
+	})
 }
 
 // WithClientCertificate configures the client to use client certificates for mTLS.
 // An empty keyFile means certFile is tried as a PKCS#12 bundle, and if it is not
 // one, no certificate is sent. password is called only for a bundle that needs one.
 func WithClientCertificate(certFile, keyFile string, password func() (string, error)) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.clientCertFile = certFile
 		c.clientKeyFile = keyFile
 		c.clientCertPassword = password
 		return nil
-	}
+	})
 }
 
 // WithSafeRetries overrides gitlab.WithOnlyIdempotentRetries and
@@ -296,49 +325,60 @@ func safeRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool,
 
 // WithInsecureSkipVerify configures the client to skip TLS verification
 func WithInsecureSkipVerify(skip bool) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.allowInsecure = skip
 		return nil
-	}
+	})
 }
 
 // WithHTTPClient configures the HTTP client
 func WithHTTPClient(httpClient *http.Client) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.httpClient = httpClient
 		return nil
-	}
+	})
 }
 
 // WithGitLabClient configures the GitLab client
 func WithGitLabClient(client *gitlab.Client) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.gitlabClient = client
 		return nil
-	}
+	})
 }
 
 // WithBaseURL configures the base URL for the GitLab instance
 func WithBaseURL(baseURL string) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.baseURL = baseURL
 		return nil
-	}
+	})
 }
 
 // WithUserAgent configures the user agent to use
 func WithUserAgent(userAgent string) ClientOption {
-	return func(c *Client) error {
+	return clientOptionFunc(func(c *Client) error {
 		c.userAgent = userAgent
 		return nil
-	}
+	})
 }
 
 // FromConfigOption customizes how NewClientFromConfig resolves credentials
-// out of config and how it builds the client. Distinct from ClientOption,
-// which configures the client that has already been built: this affects
-// resolution that happens before a Client exists.
-type FromConfigOption func(*fromConfigOptions)
+// out of config and how it builds the client.
+//
+// A ClientOption is not a FromConfigOption in general, so callers can't
+// override settings that come from config, such as the API host, TLS, or
+// custom headers. Only options that config never sets, such as
+// WithHTTPDebugWriter, implement both interfaces.
+type FromConfigOption interface {
+	applyFromConfig(*fromConfigOptions)
+}
+
+type fromConfigOptionFunc func(*fromConfigOptions)
+
+func (f fromConfigOptionFunc) applyFromConfig(o *fromConfigOptions) {
+	f(o)
+}
 
 type fromConfigOptions struct {
 	// searchEnvForIdentity controls whether the access token and the
@@ -359,6 +399,11 @@ type fromConfigOptions struct {
 	verifyTLS bool
 
 	transports *TransportCache
+
+	// clientOptions are applied after the config-derived options. Only
+	// options that implement both ClientOption and FromConfigOption, such
+	// as HTTPDebugWriterOption, end up here.
+	clientOptions []ClientOption
 }
 
 // WithoutTokenFromEnvironment resolves the access token and the is_oauth2
@@ -371,9 +416,9 @@ type fromConfigOptions struct {
 // or which auth flow (OAuth2 vs. PAT) it uses. job_token is unaffected, so
 // CI_JOB_TOKEN authentication keeps working under CI auto-login.
 func WithoutTokenFromEnvironment() FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.searchEnvForIdentity = false
-	}
+	})
 }
 
 // WithoutAuthentication builds an unauthenticated client that still uses the
@@ -387,9 +432,9 @@ func WithoutTokenFromEnvironment() FromConfigOption {
 // where only the host's transport is needed, such as the Docker credential
 // helper.
 func WithoutAuthentication() FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.withoutAuthentication = true
-	}
+	})
 }
 
 // WithFallbackCAFile trusts the certificates in path, in addition to the
@@ -397,9 +442,9 @@ func WithoutAuthentication() FromConfigOption {
 // read or holds no certificate is ignored, so the client trusts the system
 // pool alone.
 func WithFallbackCAFile(path string) FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.fallbackCAFile = path
-	}
+	})
 }
 
 // WithSameHostRedirectsOnly makes the client refuse any redirect to a host
@@ -408,18 +453,18 @@ func WithFallbackCAFile(path string) FromConfigOption {
 // Use it where a credential travels in a header net/http does not strip on a
 // cross-domain redirect.
 func WithSameHostRedirectsOnly() FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.sameHostRedirectsOnly = true
-	}
+	})
 }
 
 // WithAPIBaseURL makes the client call baseURL instead of the REST endpoint
 // that the host's api_protocol, api_host and subfolder settings give. An empty
 // baseURL keeps those settings. It has no effect on a GraphQL client.
 func WithAPIBaseURL(baseURL string) FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.apiBaseURL = baseURL
-	}
+	})
 }
 
 // WithVerifiedTLS ignores the host's skip_tls_verify and keeps the rest of its
@@ -429,17 +474,17 @@ func WithAPIBaseURL(baseURL string) FromConfigOption {
 // skip_tls_verify was never meant to apply, such as the Artifact Registry
 // requests that decide which signing keys apt trusts.
 func WithVerifiedTLS() FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.verifyTLS = true
-	}
+	})
 }
 
 // WithTransportCache makes the client share its connection pool with other
 // clients built with the same cache and the same transport settings.
 func WithTransportCache(cache *TransportCache) FromConfigOption {
-	return func(o *fromConfigOptions) {
+	return fromConfigOptionFunc(func(o *fromConfigOptions) {
 		o.transports = cache
-	}
+	})
 }
 
 // organizationIDHeader is spelled as it goes out on the wire. GitLab's
@@ -464,7 +509,7 @@ func validateOrganizationID(id string) error {
 func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, userAgent string, opts ...FromConfigOption) (*Client, error) {
 	fromCfg := fromConfigOptions{searchEnvForIdentity: true}
 	for _, opt := range opts {
-		opt(&fromCfg)
+		opt.applyFromConfig(&fromCfg)
 	}
 
 	apiHost, _ := cfg.Get(repoHost, "api_host")
@@ -527,11 +572,11 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	options := []ClientOption{
 		WithUserAgent(userAgent),
 		WithProxy(proxyURL),
-		func(c *Client) error {
+		clientOptionFunc(func(c *Client) error {
 			c.transports = fromCfg.transports
 			c.sameHostRedirectsOnly = fromCfg.sameHostRedirectsOnly
 			return nil
-		},
+		}),
 	}
 
 	headers, err := config.ResolveCustomHeaders(cfg, repoHost)
@@ -666,7 +711,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 		options = append(options, WithInsecureSkipVerify(skipTlsVerify))
 	}
 
-	return NewClient(newAuthSource, options...)
+	return NewClient(newAuthSource, append(options, fromCfg.clientOptions...)...)
 }
 
 // SkipsTLSVerify reports whether repoHost's skip_tls_verify is set, from the

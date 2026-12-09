@@ -150,31 +150,26 @@ func TestCustomHeadersTransport(t *testing.T) {
 }
 
 func TestDebugTransportIncludesCustomHeaders(t *testing.T) {
-	t.Setenv("GLAB_DEBUG_HTTP", "true")
+	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
 
+	var output bytes.Buffer
 	client, err := NewClient(
 		func(*http.Client) (gitlab.AuthSource, error) {
 			return gitlab.Unauthenticated{}, nil
 		},
 		WithBaseURL(server.URL+"/api/v4/"),
+		WithHTTPDebugWriter(&output),
 		WithCustomHeaders(map[string]string{
 			"X-Debug-Header":      "visible-value",
 			"Proxy-Authorization": "Bearer secret-value",
 		}),
 	)
 	require.NoError(t, err)
-
-	customTransport, ok := client.HTTPClient().Transport.(*customHeadersTransport)
-	require.True(t, ok, "custom header transport should be the outer transport")
-	debug, ok := customTransport.rt.(*debugTransport)
-	require.True(t, ok, "debug transport should receive the injected custom headers")
-	var output bytes.Buffer
-	debug.w = &output
 
 	resp, err := client.HTTPClient().Get(server.URL)
 	require.NoError(t, err)
@@ -183,6 +178,17 @@ func TestDebugTransportIncludesCustomHeaders(t *testing.T) {
 	assert.Contains(t, output.String(), "X-Debug-Header: visible-value")
 	assert.Contains(t, output.String(), "Proxy-Authorization: [REDACTED]")
 	assert.NotContains(t, output.String(), "secret-value")
+}
+
+func TestNewClientFromConfigIgnoresHTTPDebugEnvironment(t *testing.T) {
+	t.Setenv("GLAB_DEBUG_HTTP", "true")
+	t.Setenv("GITLAB_ORGANIZATION_ID", "")
+	t.Setenv("DUO_WORKFLOW_WORKFLOW_ID", "")
+
+	client, err := NewClientFromConfig("gitlab.example.com", config.NewBlankConfig(), false, "test-agent",
+		WithoutAuthentication())
+	require.NoError(t, err)
+	assert.IsType(t, &http.Transport{}, client.HTTPClient().Transport)
 }
 
 func TestCustomHeadersCoverAuthSourceAndAPIRequests(t *testing.T) {
@@ -300,4 +306,26 @@ func TestClientInitializationWithNoCustomHeaders(t *testing.T) {
 
 	_, wrapped := client.HTTPClient().Transport.(*customHeadersTransport)
 	assert.False(t, wrapped)
+}
+
+func TestOnlyHTTPDebugWriterIsAFromConfigOption(t *testing.T) {
+	var (
+		_ ClientOption     = WithHTTPDebugWriter(nil)
+		_ FromConfigOption = WithHTTPDebugWriter(nil)
+	)
+
+	// Options that NewClientFromConfig derives from config must not be
+	// accepted there, or a caller could silently override the API host,
+	// TLS settings, or custom headers.
+	configDerived := map[string]ClientOption{
+		"WithBaseURL":            WithBaseURL("https://gitlab.example.com/api/v4/"),
+		"WithInsecureSkipVerify": WithInsecureSkipVerify(false),
+		"WithCustomHeaders":      WithCustomHeaders(map[string]string{"X-Test": "1"}),
+		"WithCustomCA":           WithCustomCA("ca.pem"),
+		"WithUserAgent":          WithUserAgent("test-agent"),
+	}
+	for name, option := range configDerived {
+		_, ok := option.(FromConfigOption)
+		assert.False(t, ok, "%s must not be a FromConfigOption", name)
+	}
 }

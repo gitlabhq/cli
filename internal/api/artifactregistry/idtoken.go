@@ -94,13 +94,15 @@ const tokenExpiryMargin = time.Minute
 // configuration. An api_protocol the user set for host replaces that scheme, so
 // the ID token check against CI_SERVER_URL refuses a mismatch instead of the
 // client following CI_SERVER_URL to plain http.
-func NewBareClient(host string, cfg config.Config, userAgent string) (*api.Client, error) {
-	return api.NewClientFromConfig(host, cfg, false, userAgent,
+func NewBareClient(host string, cfg config.Config, userAgent string, opts ...api.FromConfigOption) (*api.Client, error) {
+	clientOpts := append([]api.FromConfigOption{
 		api.WithoutAuthentication(),
 		api.WithFallbackCAFile(os.Getenv(ciServerCAEnv)),
 		api.WithSameHostRedirectsOnly(),
 		api.WithAPIBaseURL(ciServerAPIURL(host, cfg)),
-	)
+	}, opts...)
+
+	return api.NewClientFromConfig(host, cfg, false, userAgent, clientOpts...)
 }
 
 // ciServerAPIURL returns the API endpoint of the CI_SERVER_URL instance, or ""

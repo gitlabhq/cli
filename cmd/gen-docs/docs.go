@@ -543,6 +543,8 @@ func (f *factory) Branch() (string, error) {
 	return "", errors.New("not implemented")
 }
 
+func (f *factory) HTTPDebugWriter() io.Writer { return nil }
+
 func (f *factory) IO() *iostreams.IOStreams {
 	return f.io
 }

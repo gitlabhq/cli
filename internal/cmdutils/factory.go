@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,6 +38,7 @@ type Factory interface {
 	Config() config.Config
 	Branch() (string, error)
 	IO() *iostreams.IOStreams
+	HTTPDebugWriter() io.Writer
 	DefaultHostname() string
 	BuildInfo() api.BuildInfo
 	Executor() Executor
@@ -48,6 +50,7 @@ type Factory interface {
 
 type DefaultFactory struct {
 	io              *iostreams.IOStreams
+	httpDebugWriter io.Writer
 	config          config.Config
 	resolveRepos    bool
 	buildInfo       api.BuildInfo
@@ -74,6 +77,10 @@ func NewFactory(io *iostreams.IOStreams, resolveRepos bool, cfg config.Config, b
 		transports:   api.NewTransportCache(),
 	}
 
+	if enabled, _ := utils.IsEnvVarEnabled("GLAB_DEBUG_HTTP"); enabled && io != nil {
+		f.httpDebugWriter = io.StdErr
+	}
+
 	f.defaultHostname, f.defaultProtocol, f.hostEnvVar = hostDefaults(cfg)
 
 	baseRepo, err := f.BaseRepo()
@@ -82,6 +89,10 @@ func NewFactory(io *iostreams.IOStreams, resolveRepos bool, cfg config.Config, b
 	}
 
 	return f
+}
+
+func (f *DefaultFactory) HTTPDebugWriter() io.Writer {
+	return f.httpDebugWriter
 }
 
 // hostDefaults returns the default host and protocol, and the environment
@@ -125,6 +136,7 @@ func (f *DefaultFactory) GitLabComClient() (*api.Client, error) {
 	opts := []api.ClientOption{
 		api.WithBaseURL(glinstance.APIEndpoint(glinstance.DefaultHostname, glinstance.DefaultProtocol, "", "")),
 		api.WithUserAgent(f.buildInfo.UserAgent()),
+		api.WithHTTPDebugWriter(f.httpDebugWriter),
 	}
 
 	return api.NewClient(
@@ -139,7 +151,7 @@ func (f *DefaultFactory) ApiClient(repoHost string) (*api.Client, error) {
 	if repoHost == "" {
 		repoHost = f.defaultHostname
 	}
-	c, err := api.NewClientFromConfig(repoHost, f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports))
+	c, err := api.NewClientFromConfig(repoHost, f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports), api.WithHTTPDebugWriter(f.httpDebugWriter))
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +208,7 @@ func (f *DefaultFactory) GitLabClient() (*gitlab.Client, error) {
 		dbg.Debug("The current command request Factory.GitLabClient() without being able to resolve a base repository. The command should probably use Factory.ApiClient() instead")
 	}
 
-	c, err := api.NewClientFromConfig(repoHost, f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports))
+	c, err := api.NewClientFromConfig(repoHost, f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports), api.WithHTTPDebugWriter(f.httpDebugWriter))
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +252,7 @@ func (f *DefaultFactory) resolveBaseRepoFromRemotes(ctx context.Context) (glrepo
 		return remotes[0], nil
 	}
 
-	ac, err := api.NewClientFromConfig(remotes[0].RepoHost(), f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports))
+	ac, err := api.NewClientFromConfig(remotes[0].RepoHost(), f.config, false, f.buildInfo.UserAgent(), api.WithTransportCache(f.transports), api.WithHTTPDebugWriter(f.httpDebugWriter))
 	if err != nil {
 		return nil, err
 	}

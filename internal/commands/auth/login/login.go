@@ -69,7 +69,7 @@ func NewCmdLogin(f cmdutils.Factory) *cobra.Command {
 		// loginRun sets use_keyring before the OAuth2 flow stores a token, so
 		// f.ApiClient would fail here on the missing keyring token.
 		unauthenticatedAPIClient: func(repoHost string) (*api.Client, error) {
-			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutAuthentication())
+			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutAuthentication(), api.WithHTTPDebugWriter(f.HTTPDebugWriter()))
 		},
 	}
 

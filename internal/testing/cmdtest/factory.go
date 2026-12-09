@@ -43,6 +43,7 @@ type Factory struct {
 	ConfigStub          func() config.Config
 	BranchStub          func() (string, error)
 	IOStub              *iostreams.IOStreams
+	HTTPDebugStub       io.Writer
 	BuildInfoStub       api.BuildInfo
 	ExecutorStub        cmdutils.Executor
 	GitRunnerStub       git.GitRunner
@@ -188,6 +189,14 @@ func (f *Factory) Config() config.Config {
 
 func (f *Factory) Branch() (string, error) {
 	return f.BranchStub()
+}
+
+func (f *Factory) HTTPDebugWriter() io.Writer { return f.HTTPDebugStub }
+
+func WithHTTPDebugWriter(w io.Writer) FactoryOption {
+	return func(f *Factory) {
+		f.HTTPDebugStub = w
+	}
 }
 
 func (f *Factory) IO() *iostreams.IOStreams {

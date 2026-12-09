@@ -395,7 +395,7 @@ func TestNewRegistryAPIClient_RefusesUnverifiedTLS(t *testing.T) {
 	hostname := strings.TrimPrefix(server.URL, "https://")
 	cfg := config.NewFromString(fmt.Sprintf("---\nhosts:\n  %s:\n    skip_tls_verify: \"true\"\n", hostname))
 
-	client, err := newRegistryAPIClient(cfg, "test-agent")(hostname)
+	client, err := newRegistryAPIClient(cfg, "test-agent", nil)(hostname)
 	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
 	require.NoError(t, err)
@@ -405,6 +405,24 @@ func TestNewRegistryAPIClient_RefusesUnverifiedTLS(t *testing.T) {
 	}
 	require.Error(t, err, "skip_tls_verify must not reach the registry client")
 	assert.Contains(t, err.Error(), "certificate")
+}
+
+func TestNewRegistryAPIClientWritesHTTPDebugOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	var output bytes.Buffer
+	hostname := strings.TrimPrefix(server.URL, "http://")
+	client, err := newRegistryAPIClient(config.NewBlankConfig(), "test-agent", &output)(hostname)
+	require.NoError(t, err)
+	resp, err := client.HTTPClient().Get(server.URL)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	assert.Contains(t, output.String(), "REQUEST:")
+	assert.Contains(t, output.String(), "RESPONSE:")
 }
 
 // TestLogin_Apt_RunRefusesUnverifiedTLS leaves registryHTTPClient nil, so run
