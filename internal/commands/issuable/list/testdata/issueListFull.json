@@ -18,6 +18,7 @@
     "subscribed": false,
     "closed_by": null,
     "labels":[],
+    "lock_version": null,
     "milestone": null,
     "assignees":
     [],
