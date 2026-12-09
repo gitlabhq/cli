@@ -146,8 +146,9 @@ func TestInstallGlabHooks_ReplacesLegacyHooks(t *testing.T) {
 	assert.True(t, LegacyHookPresent(hooks))
 	assert.True(t, GlabHookPresent(hooks, "Stop"), "legacy hooks still sync")
 
-	assert.True(t, InstallGlabHooks(hooks))
-	assert.False(t, InstallGlabHooks(hooks), "installing again changes nothing")
+	assert.True(t, InstallGlabHooks(hooks, false))
+	assert.False(t, InstallGlabHooks(hooks, false), "installing again changes nothing")
+	assert.False(t, GlabHookPresent(hooks, "PreToolUse"), "policy hooks are opt-in")
 
 	assert.False(t, LegacyHookPresent(hooks))
 	assert.True(t, HookPresent(hooks, "Stop", StopHookCommand))
@@ -188,6 +189,33 @@ func TestGlabHookPresent_MatchesAnyGlabPath(t *testing.T) {
 		assert.True(t, GlabHookPresent(hooks, "Stop"), command)
 		assert.False(t, GlabHookPresent(hooks, "SessionEnd"), command)
 		assert.Equal(t, MatchesGlabCommand(command, legacyStopHookArgs), LegacyHookPresent(hooks), command)
+	}
+}
+
+func TestAnyGlabHookPresent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                string
+		event, command      string
+		present, policyHook bool
+	}{
+		{name: "none", event: "Stop", command: "other-tool sync"},
+		{name: "a session hook", event: "SessionEnd", command: "glab " + SessionEndHookArgs, present: true},
+		{name: "a legacy session hook", event: "Stop", command: "glab " + legacyStopHookArgs, present: true},
+		{name: "only a policy hook", event: "PreToolUse", command: "/opt/glab " + PolicyPreToolUseHookArgs, present: true, policyHook: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			hooks := map[string][]HookGroup{}
+			AddHook(hooks, tt.event, tt.command)
+
+			present, policyHook := AnyGlabHookPresent(hooks)
+
+			assert.Equal(t, tt.present, present)
+			assert.Equal(t, tt.policyHook, policyHook)
+		})
 	}
 }
 
@@ -266,4 +294,38 @@ func TestDisplayPath(t *testing.T) {
 
 	t.Setenv("HOME", home)
 	assert.Equal(t, filepath.Join(home, ".claude", "settings.json"), displayPath("windows", filepath.Join(home, ".claude", "settings.json")), "Windows paths are not shortened to ~/")
+}
+
+func TestInstallGlabHooks_PolicyHooks(t *testing.T) {
+	t.Parallel()
+
+	hooks := map[string][]HookGroup{}
+	assert.True(t, InstallGlabHooks(hooks, true))
+	assert.False(t, InstallGlabHooks(hooks, true), "installing again changes nothing")
+	assert.False(t, InstallGlabHooks(hooks, false), "a setup without policies keeps them")
+
+	assert.True(t, HookPresent(hooks, "SessionStart", "glab minder policy fetch --hook"))
+	assert.Equal(t, "startup|resume|clear", hooks["SessionStart"][0].Matcher, "a compaction does not wait for a refresh")
+
+	hooks["SessionStart"][0].Matcher = ""
+	assert.True(t, InstallGlabHooks(hooks, false), "a policy hook without the matcher is replaced")
+	assert.Len(t, hooks["SessionStart"], 1)
+	assert.Equal(t, "startup|resume|clear", hooks["SessionStart"][0].Matcher)
+	assert.True(t, HookPresent(hooks, "PreToolUse", "glab minder policy pre-tool-use"))
+	assert.True(t, GlabHookPresent(hooks, "PreToolUse"))
+	assert.False(t, LegacyHookPresent(hooks), "policy hooks have no legacy form")
+
+	AddHook(hooks, "PreToolUse", "/opt/glab/bin/glab "+PolicyPreToolUseHookArgs)
+	assert.True(t, InstallGlabHooks(hooks, false), "a duplicate is replaced, even without policies")
+	assert.Len(t, hooks["PreToolUse"], 1)
+
+	RemoveHook(hooks, "SessionStart", "glab "+PolicyFetchHookArgs)
+	assert.True(t, InstallGlabHooks(hooks, false), "the policy hooks are installed as a pair")
+	assert.True(t, HookPresent(hooks, "SessionStart", "glab "+PolicyFetchHookArgs))
+	RemoveHook(hooks, "PreToolUse", "glab "+PolicyPreToolUseHookArgs)
+	assert.True(t, InstallGlabHooks(hooks, false), "the policy hooks are installed as a pair")
+	assert.True(t, HookPresent(hooks, "PreToolUse", "glab "+PolicyPreToolUseHookArgs))
+
+	assert.True(t, RemoveGlabHooks(hooks))
+	assert.Empty(t, hooks)
 }

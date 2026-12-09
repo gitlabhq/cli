@@ -1044,31 +1044,37 @@ func TestSetupPrompt(t *testing.T) {
 	hooksOnly := setupPrompt("linux", "~/.claude/settings.json", true, plan{claudeHooks: true, discovered: []string{"codex"}})
 	assert.Contains(t, hooksOnly, "including your prompts, the agent's responses, and each tool call's arguments and output")
 	assert.NotContains(t, hooksOnly, "codex", "without the job, enabled agents are not synced")
+	assert.NotContains(t, hooksOnly, "block the tool calls")
 
 	assert.Contains(t, setupPrompt("linux", "~/.claude/settings.json", false, plan{claudeHooks: true, openCodePlugin: "/h/.config/opencode/plugins/glab-govern.js"}),
 		"glab will install agent session hooks in ~/.claude/settings.json, an OpenCode plugin in /h/.config/opencode/plugins/glab-govern.js that runs for all your OpenCode sessions, and a systemd user timer")
 	assert.Contains(t, setupPrompt("linux", "~/.claude/settings.json", true, plan{openCodePlugin: "/p.js"}),
 		"glab will install an OpenCode plugin in /p.js that runs for all your OpenCode sessions.\n\nAgent sessions")
+	withPolicies := setupPrompt("linux", "~/.claude/settings.json", true, plan{claudeHooks: true, policyHooks: true})
+	assert.Contains(t, withPolicies, "glab will install agent session and tool-call policy hooks in ~/.claude/settings.json.")
+	assert.Contains(t, withPolicies, "The tool-call policy hooks fetch the AI tool-call policies of the GitLab project when a Claude Code session starts, and block the tool calls those policies deny.")
 }
 
 func TestUninstallPrompt(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "glab will remove the agent session hooks from ~/.claude/settings.json and the fallback periodic sync job. Do you wish to continue?", uninstallPrompt("~/.claude/settings.json", "", true, nil, false))
-	assert.Equal(t, "glab will remove the fallback periodic sync job. Do you wish to continue?", uninstallPrompt("", "", true, nil, false))
+	assert.Equal(t, "glab will remove the agent session hooks from ~/.claude/settings.json and the fallback periodic sync job. Do you wish to continue?", uninstallPrompt("~/.claude/settings.json", false, "", true, nil, false))
+	assert.Equal(t, "glab will remove the fallback periodic sync job. Do you wish to continue?", uninstallPrompt("", false, "", true, nil, false))
 	assert.Equal(t, "glab will remove the agent session hooks from ~/.claude/settings.json and the fallback periodic sync job. It will also stop syncing codex and cursor sessions. Do you wish to continue?",
-		uninstallPrompt("~/.claude/settings.json", "", true, []string{"codex", "cursor"}, false))
+		uninstallPrompt("~/.claude/settings.json", false, "", true, []string{"codex", "cursor"}, false))
 	assert.Equal(t, "glab will remove the agent session hooks from ~/.claude/settings.json, the OpenCode plugin at /p.js, and the fallback periodic sync job. It will also stop syncing codex sessions. Do you wish to continue?",
-		uninstallPrompt("~/.claude/settings.json", "/p.js", true, []string{"codex"}, false))
+		uninstallPrompt("~/.claude/settings.json", false, "/p.js", true, []string{"codex"}, false))
 	assert.Equal(t, "glab will remove the fallback periodic sync job and glab's local records of your agent sessions. Do you wish to continue?",
-		uninstallPrompt("", "", true, nil, true))
-	assert.Equal(t, "glab will remove the agent session hooks from ~/cc/settings.json. Do you wish to continue?", uninstallPrompt("~/cc/settings.json", "", false, nil, false), "the file that holds the hooks")
+		uninstallPrompt("", false, "", true, nil, true))
+	assert.Equal(t, "glab will remove the agent session hooks from ~/cc/settings.json. Do you wish to continue?", uninstallPrompt("~/cc/settings.json", false, "", false, nil, false), "the file that holds the hooks")
 	assert.Equal(t, "glab will remove glab's local records of your agent sessions. Do you wish to continue?",
-		uninstallPrompt("", "", false, nil, true), "a job that isn't installed isn't listed")
+		uninstallPrompt("", false, "", false, nil, true), "a job that isn't installed isn't listed")
 	assert.Equal(t, "glab will stop syncing codex sessions. Do you wish to continue?",
-		uninstallPrompt("", "", false, []string{"codex"}, false))
+		uninstallPrompt("", false, "", false, []string{"codex"}, false))
 	assert.Equal(t, "glab will turn off session discovery. Do you wish to continue?",
-		uninstallPrompt("", "", false, nil, false))
+		uninstallPrompt("", false, "", false, nil, false))
+	assert.Equal(t, "glab will remove the agent session and tool-call policy hooks from ~/.claude/settings.json and the fallback periodic sync job. Tool-call policies will no longer be enforced on this computer. Do you wish to continue?",
+		uninstallPrompt("~/.claude/settings.json", true, "", true, nil, false), "uninstall says that it ends policy enforcement")
 }
 
 func TestRunSetup_NamesAgentsEnabledEarlier(t *testing.T) {
@@ -1910,6 +1916,106 @@ func TestRunUninstall_PutsOffTheSetupOffer(t *testing.T) {
 			at, err := time.Parse(time.RFC3339, snoozedAt)
 			require.NoError(t, err)
 			assert.WithinDuration(t, time.Now(), at, time.Minute)
+		})
+	}
+}
+
+func TestRunSetup_ToolCallPolicies(t *testing.T) {
+	readHooks := func(t *testing.T, path string) map[string][]claudehooks.HookGroup {
+		t.Helper()
+		raw, err := claudehooks.LoadRawSettings(path)
+		require.NoError(t, err)
+		hooks, err := claudehooks.HooksFromRaw(raw)
+		require.NoError(t, err)
+		return hooks
+	}
+	policyHooksPresent := func(hooks map[string][]claudehooks.HookGroup) (bool, bool) {
+		return claudehooks.HookPresent(hooks, "SessionStart", "glab "+claudehooks.PolicyFetchHookArgs),
+			claudehooks.HookPresent(hooks, "PreToolUse", "glab "+claudehooks.PolicyPreToolUseHookArgs)
+	}
+
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+	path := filepath.Join(dir, ".claude", "settings.json")
+
+	ios, _, stdout, _ := cmdtest.TestIOStreams()
+	opts := &options{io: ios, yes: true, noFallbackSync: true, settingsPathOverride: path}
+	require.NoError(t, runSetup(t.Context(), opts))
+	fetchHook, preToolUseHook := policyHooksPresent(readHooks(t, path))
+	assert.False(t, fetchHook, "policy hooks are opt-in")
+	assert.False(t, preToolUseHook, "policy hooks are opt-in")
+	require.NoError(t, runSetup(t.Context(), opts))
+	fetchHook, preToolUseHook = policyHooksPresent(readHooks(t, path))
+	assert.False(t, fetchHook || preToolUseHook, "a later setup does not add the policy hooks")
+	p, err := setupPlan(opts, []string{"claude-code"}, nil)
+	require.NoError(t, err)
+	assert.False(t, p.policyHooks, "the prompt names no policy hooks")
+
+	opts.toolCallPolicies = true
+	require.NoError(t, runSetup(t.Context(), opts))
+	hooks := readHooks(t, path)
+	fetchHook, preToolUseHook = policyHooksPresent(hooks)
+	assert.True(t, fetchHook)
+	assert.True(t, preToolUseHook)
+	assert.True(t, claudehooks.HookPresent(hooks, "Stop", claudehooks.StopHookCommand))
+
+	opts.toolCallPolicies = false
+	require.NoError(t, runSetup(t.Context(), opts))
+	fetchHook, preToolUseHook = policyHooksPresent(readHooks(t, path))
+	assert.True(t, fetchHook, "a later setup keeps the policy hooks")
+	assert.True(t, preToolUseHook, "a later setup keeps the policy hooks")
+	p, err = setupPlan(opts, []string{"claude-code"}, nil)
+	require.NoError(t, err)
+	assert.True(t, p.policyHooks, "the prompt names the policy hooks a later setup keeps")
+
+	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	mExec.EXPECT().
+		ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "is-active", "--quiet", "glab-govern-audit-sync.timer"}, nil).
+		Return(nil, &exec.ExitError{})
+	opts.executor = mExec
+	opts.goos = "linux"
+	require.NoError(t, runUninstall(t.Context(), opts))
+	assert.Contains(t, stdout.String(), "Hooks removed")
+	assert.Empty(t, readHooks(t, path), "uninstall removes the policy hooks too")
+}
+
+func TestSetup_ToolCallPoliciesFlag(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, false,
+		cmdtest.WithExecutor(cmdtest.NewMockExecutor(gomock.NewController(t))),
+	)
+
+	out, err := exec("--yes --no-fallback-sync --tool-call-policies")
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "Hooks installed")
+	raw, err := claudehooks.LoadRawSettings(filepath.Join(dir, ".claude", "settings.json"))
+	require.NoError(t, err)
+	hooks, err := claudehooks.HooksFromRaw(raw)
+	require.NoError(t, err)
+	assert.True(t, claudehooks.HookPresent(hooks, "SessionStart", "glab "+claudehooks.PolicyFetchHookArgs))
+	assert.True(t, claudehooks.HookPresent(hooks, "PreToolUse", "glab "+claudehooks.PolicyPreToolUseHookArgs))
+}
+
+func TestSetup_ToolCallPoliciesFlagErrors(t *testing.T) {
+	tests := []struct {
+		args    string
+		wantErr string
+	}{
+		{args: "--yes --tool-call-policies --agents opencode", wantErr: "--tool-call-policies installs Claude Code hooks"},
+		{args: "--tool-call-policies --uninstall", wantErr: "none of the others can be"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.args, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+			exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+
+			_, err := exec(tt.args)
+
+			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }

@@ -51,16 +51,17 @@ var telemetrySkippedCommands = map[string]struct{}{
 }
 
 // agentHookFlags are flags with which a command runs from an agent's hook that
-// waits for it. Such a run sends no telemetry, because the glab that it starts
-// sends its own event, and does not check for updates.
+// waits for it. Such a run sends no telemetry and does not check for updates,
+// so the agent does not wait on the network. The glab that audit sync starts
+// sends its own event.
 var agentHookFlags = map[string]string{
-	"minder audit sync": "hook",
+	"minder audit sync":   "hook",
+	"minder policy fetch": "hook",
 	// Hooks installed before the rename to glab minder still run glab govern.
 	"govern audit sync": "hook",
 }
 
-// agentHookCommands run only from an agent's hook that waits for them, on
-// every tool call.
+// agentHookCommands run only from an agent's hook, before every tool call.
 var agentHookCommands = map[string]struct{}{
 	"minder policy pre-tool-use": {},
 }

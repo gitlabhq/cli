@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policysnapshot"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/toolcallmatcher"
@@ -31,11 +32,8 @@ import (
 )
 
 const (
-	logPrefix = "glab minder policy pre-tool-use"
-	eventName = "PreToolUse"
-	// projectDirEnv is where Claude Code gives its hooks the folder the
-	// session started in.
-	projectDirEnv  = "CLAUDE_PROJECT_DIR"
+	logPrefix      = "glab minder policy pre-tool-use"
+	eventName      = "PreToolUse"
 	bashTool       = "Bash"
 	powerShellTool = "PowerShell"
 	monitorTool    = "Monitor"
@@ -90,7 +88,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		io:         f.IO(),
 		config:     f.Config,
 		executor:   f.Executor(),
-		projectDir: os.Getenv(projectDirEnv),
+		projectDir: os.Getenv(claudehooks.ProjectDirEnv),
 	}
 
 	cmd := &cobra.Command{
@@ -117,7 +115,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
-			"help:environment":     projectDirEnv + ": the folder the Claude Code session started in, which Claude Code sets for its hooks. The hook takes the project from it before the event's working directory.\n",
+			"help:environment":     claudehooks.ProjectDirEnv + ": the folder the Claude Code session started in, which Claude Code sets for its hooks. The hook takes the project from it before the event's working directory.\n",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.run(cmd.Context())

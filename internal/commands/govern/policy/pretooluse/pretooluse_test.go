@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policysnapshot"
 	"gitlab.com/gitlab-org/cli/internal/config"
@@ -669,7 +670,7 @@ func TestPreToolUse_ResolvesTheProjectFromTheSessionFolder(t *testing.T) {
 	env := newHookEnv(t)
 	env.projectDir, env.projectRemote = t.TempDir(), env.remote
 	env.remote = "git@" + testHost + ":my-group/nested.git"
-	t.Setenv(projectDirEnv, env.projectDir)
+	t.Setenv(claudehooks.ProjectDirEnv, env.projectDir)
 	realCWD, err := filepath.EvalSymlinks(env.cwd)
 	require.NoError(t, err)
 	env.writePolicies(
@@ -692,7 +693,7 @@ func TestPreToolUse_ResolvesTheProjectFromTheSessionFolder(t *testing.T) {
 func TestPreToolUse_ResolvesTheProjectFromTheEventCWDWhenTheSessionFolderHasNone(t *testing.T) {
 	env := newHookEnv(t)
 	env.projectDir = t.TempDir()
-	t.Setenv(projectDirEnv, env.projectDir)
+	t.Setenv(claudehooks.ProjectDirEnv, env.projectDir)
 	env.writePolicies(commandPolicy("No publishing", "enforce", "block", "No", `npm\s+publish`))
 
 	stdout, _ := env.run(env.bash("npm publish"))
@@ -717,7 +718,7 @@ func TestPreToolUse_SkipsARuleItCannotCompileAndEnforcesTheRest(t *testing.T) {
 	require.NotNil(t, output.HookSpecificOutput)
 	assert.Equal(t, "deny", output.HookSpecificOutput.PermissionDecision)
 	assert.Contains(t, stderr, "not enforcing part of the policy snapshot of")
-	assert.Contains(t, stderr, `("Broken") rule 0`)
+	assert.Contains(t, stderr, `("Broken") rule 1`)
 	assert.Equal(t, 1, strings.Count(stderr, "\n"), "each skipped rule fits on one line")
 }
 

@@ -16,6 +16,10 @@ import (
 	"strings"
 )
 
+// ProjectDirEnv names the folder the Claude Code session started in, which
+// Claude Code sets for its hooks.
+const ProjectDirEnv = "CLAUDE_PROJECT_DIR"
+
 const (
 	// SettingsFile is the path to the Claude Code settings file relative to
 	// the home directory, used when CLAUDE_CONFIG_DIR is not set.
@@ -28,6 +32,18 @@ const (
 	// SessionEndHookArgs are the glab arguments of the hook that fires when
 	// a Claude Code session ends.
 	SessionEndHookArgs = "minder audit sync --silent --complete >/dev/null 2>&1 &"
+
+	// PolicyFetchHookArgs are the glab arguments of the hook that saves the
+	// project's AI tool-call policy snapshot when a Claude Code session
+	// starts. Claude Code adds a SessionStart hook's plain-text output to the
+	// session's context, so --hook prints only a JSON reply for the user. It
+	// runs in the foreground, so the snapshot is saved before the first tool
+	// call.
+	PolicyFetchHookArgs = "minder policy fetch --hook"
+
+	// PolicyPreToolUseHookArgs are the glab arguments of the hook that
+	// matches every Claude Code tool call against the saved snapshot.
+	PolicyPreToolUseHookArgs = "minder policy pre-tool-use"
 
 	// StopHookCommand and SessionEndHookCommand are the hooks with a bare
 	// glab, as setup writes them. Setup, uninstall and doctor match a hook by
@@ -43,15 +59,25 @@ const (
 	legacySessionEndHookArgs = "govern audit sync --silent --complete >/dev/null 2>&1 &"
 )
 
-// glabHook is a hook that setup installs: glab with args, for event. The
-// hooks that glab versions before the rename installed run glab with
-// legacyArgs instead.
-type glabHook struct{ event, args, legacyArgs string }
+// glabHook is a hook that setup installs: glab with args, for event, in a
+// group with matcher. The hooks that glab versions before the rename
+// installed run glab with legacyArgs instead.
+type glabHook struct{ event, matcher, args, legacyArgs string }
 
 // glabHooks are the hooks that setup installs, in the order it adds them.
 var glabHooks = []glabHook{
-	{"Stop", StopHookArgs, legacyStopHookArgs},
-	{"SessionEnd", SessionEndHookArgs, legacySessionEndHookArgs},
+	{event: "Stop", args: StopHookArgs, legacyArgs: legacyStopHookArgs},
+	{event: "SessionEnd", args: SessionEndHookArgs, legacyArgs: legacySessionEndHookArgs},
+}
+
+// policyHooks are the hooks that apply GitLab AI tool-call policies to Claude
+// Code tool calls. Setup installs them only when asked to, while they are
+// experimental, and uninstall removes them with the others.
+var policyHooks = []glabHook{
+	// Compaction continues the same session in the same project, so it does
+	// not wait for a refresh.
+	{event: "SessionStart", matcher: "startup|resume|clear", args: PolicyFetchHookArgs},
+	{event: "PreToolUse", args: PolicyPreToolUseHookArgs},
 }
 
 // matches reports whether command runs glab, by any path, with the hook's
@@ -63,7 +89,7 @@ func (h glabHook) matches(command string) bool {
 // legacy reports whether command runs glab, by any path, with the hook's
 // legacy arguments.
 func (h glabHook) legacy(command string) bool {
-	return MatchesGlabCommand(command, h.legacyArgs)
+	return h.legacyArgs != "" && MatchesGlabCommand(command, h.legacyArgs)
 }
 
 // MatchesGlabCommand reports whether command runs glab, by any path, with
@@ -118,7 +144,8 @@ func (e HookEntry) MarshalJSON() ([]byte, error) {
 
 // HookGroup mirrors the Claude Code hook group format.
 type HookGroup struct {
-	// Matcher is optional and scopes the hook to specific tools.
+	// Matcher is optional and scopes the hook to specific tools, or for
+	// SessionStart, to how the session started.
 	// It must be preserved to avoid widening hook scope.
 	Matcher string      `json:"matcher,omitempty"`
 	Hooks   []HookEntry `json:"hooks"`
@@ -401,12 +428,25 @@ func SyncHookInstalled(path string) (bool, error) {
 // GlabHookPresent reports whether glab's hook for event, current or legacy,
 // is present in hooks, run by any glab path.
 func GlabHookPresent(hooks map[string][]HookGroup, event string) bool {
-	for _, h := range glabHooks {
+	for _, h := range slices.Concat(glabHooks, policyHooks) {
 		if h.event == event && hookPresentFunc(hooks, event, h.matches) {
 			return true
 		}
 	}
 	return false
+}
+
+// AnyGlabHookPresent reports whether hooks has any of glab's hooks, current or
+// legacy, and whether one of them is a tool-call policy hook.
+func AnyGlabHookPresent(hooks map[string][]HookGroup) (bool, bool) {
+	present, policies := false, false
+	for _, h := range slices.Concat(glabHooks, policyHooks) {
+		if hookPresentFunc(hooks, h.event, h.matches) {
+			present = true
+			policies = policies || slices.Contains(policyHooks, h)
+		}
+	}
+	return present, policies
 }
 
 // LegacyHookPresent reports whether hooks still has a hook that an earlier glab
@@ -421,20 +461,44 @@ func LegacyHookPresent(hooks map[string][]HookGroup) bool {
 }
 
 // InstallGlabHooks leaves one of each of glab's hooks in hooks, so that a
-// session is not synced twice. A single hook that already runs glab, by any
-// path, with the hook's arguments is kept; legacy and duplicate ones are
-// replaced. It mutates hooks in place and returns whether anything changed.
-func InstallGlabHooks(hooks map[string][]HookGroup) bool {
+// session is not synced twice, and adds the policy hooks too when policies is
+// true or one of them is already there. The policy hooks are installed as a
+// pair, because the PreToolUse hook alone would enforce a snapshot that is
+// never refreshed. A single hook that already runs glab, by any path, with
+// the hook's arguments is kept; legacy and duplicate ones are replaced. It
+// mutates hooks in place and returns whether anything changed.
+func InstallGlabHooks(hooks map[string][]HookGroup, policies bool) bool {
+	if _, policiesInstalled := AnyGlabHookPresent(hooks); policiesInstalled {
+		policies = true
+	}
 	changed := false
-	for _, h := range glabHooks {
-		if countHooks(hooks, h.event, h.matches) == 1 && !hookPresentFunc(hooks, h.event, h.legacy) {
+	for _, h := range slices.Concat(glabHooks, policyHooks) {
+		if slices.Contains(policyHooks, h) && !policies {
+			continue
+		}
+		if countHooks(hooks, h.event, h.matches) == 1 && !hookPresentFunc(hooks, h.event, h.legacy) && groupMatcher(hooks, h) == h.matcher {
 			continue
 		}
 		removeHookFunc(hooks, h.event, h.matches)
-		AddHook(hooks, h.event, "glab "+h.args)
+		hooks[h.event] = append(hooks[h.event], HookGroup{
+			Matcher: h.matcher,
+			Hooks:   []HookEntry{{Type: "command", Command: "glab " + h.args}},
+		})
 		changed = true
 	}
 	return changed
+}
+
+// groupMatcher returns the matcher of the group that holds h.
+func groupMatcher(hooks map[string][]HookGroup, h glabHook) string {
+	for _, group := range hooks[h.event] {
+		for _, hook := range group.Hooks {
+			if h.matches(hook.Command) {
+				return group.Matcher
+			}
+		}
+	}
+	return ""
 }
 
 // countHooks returns how many hooks for event match.
@@ -455,7 +519,7 @@ func countHooks(hooks map[string][]HookGroup, event string, match func(command s
 // changed.
 func RemoveGlabHooks(hooks map[string][]HookGroup) bool {
 	changed := false
-	for _, h := range glabHooks {
+	for _, h := range slices.Concat(glabHooks, policyHooks) {
 		changed = removeHookFunc(hooks, h.event, h.matches) || changed
 	}
 	return changed

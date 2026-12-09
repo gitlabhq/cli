@@ -28,7 +28,7 @@ func TestRunUninstall_WarnsAboutHooksInTheJobsConfiguration(t *testing.T) {
 	ios, _, _, stderr := cmdtest.TestIOStreams()
 	setupExec := expectLinuxInstall(t, "/usr/bin/glab")
 	require.NoError(t, runSetup(t.Context(), &options{io: ios, executor: setupExec, buildInfo: testBuild, goos: "linux", yes: true}))
-	present, err := glabHooksIn(filepath.Join(configDir, "settings.json"))
+	present, _, err := glabHooksIn(filepath.Join(configDir, "settings.json"))
 	require.NoError(t, err)
 	require.True(t, present)
 

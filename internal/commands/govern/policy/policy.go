@@ -5,6 +5,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
+	governPolicyFetchCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/policy/fetch"
 	governPreToolUseCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/policy/pretooluse"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/text"
@@ -25,6 +26,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			mcpannotations.Exclude: "true",
 		},
 	}
+	policyCmd.AddCommand(governPolicyFetchCmd.NewCmd(f))
 	policyCmd.AddCommand(governPreToolUseCmd.NewCmd(f))
 	return policyCmd
 }

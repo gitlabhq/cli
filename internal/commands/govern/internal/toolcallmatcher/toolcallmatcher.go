@@ -133,7 +133,7 @@ func Compile(snapshot *policysnapshot.Snapshot) (*Matcher, []error) {
 		for _, rule := range policy.Rules {
 			compiledRule, err := compileRule(rule)
 			if err != nil {
-				skipped = append(skipped, fmt.Errorf("policy %d (%q) rule %d: %w", policy.ID, policy.Name, rule.RuleIndex, err))
+				skipped = append(skipped, fmt.Errorf("policy %d (%q) rule %d: %w", policy.ID, policy.Name, rule.RuleIndex+1, err))
 				continue
 			}
 			compiled.rules = append(compiled.rules, compiledRule)

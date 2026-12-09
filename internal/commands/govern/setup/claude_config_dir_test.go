@@ -115,7 +115,7 @@ func TestSetupAndUninstall_MatchGlabHooksByTheirArguments(t *testing.T) {
 
 	ios, _, _, _ := cmdtest.TestIOStreams()
 	opts := &options{io: ios, executor: expectNoLinuxJob(t), goos: "linux", yes: true, noFallbackSync: true, settingsPathOverride: path}
-	present, err := claudeHooksInstalled(opts)
+	present, _, err := claudeHooksInstalled(opts)
 	require.NoError(t, err)
 	assert.True(t, present, "doctor counts these hooks, so setup and uninstall do too")
 
