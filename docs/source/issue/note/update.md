@@ -16,7 +16,7 @@ Update the body of a comment on an issue. (EXPERIMENTAL)
 
 `<note-id>` is the numeric ID at the end of the comment's URL, such as `12345` in `.../-/work_items/1#note_12345`.
 
-Without `--message`, opens an editor at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
+Without `--message`, opens an editor with the current body at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
 
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.

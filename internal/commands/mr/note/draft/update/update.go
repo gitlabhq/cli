@@ -83,7 +83,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.message, "message", "m", "", "New comment body. If omitted, opens an editor or reads from stdin.")
+	cmd.Flags().StringVarP(&opts.message, "message", "m", "", "New comment body. If omitted, opens an editor with the current body or reads from stdin.")
 	cmdutils.AddAttachFlag(cmd, &opts.attach, "comment")
 
 	return cmd
@@ -125,7 +125,7 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 
 	o.body = o.message
 	if strings.TrimSpace(o.body) == "" && !cmdutils.SkipNoteBody(o.io, o.attach) {
-		o.body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.factory.Config)
+		o.body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.factory.Config, draft.Note)
 		if err != nil {
 			return err
 		}

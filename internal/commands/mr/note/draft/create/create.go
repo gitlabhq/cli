@@ -135,7 +135,7 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 
 	o.body = o.message
 	if strings.TrimSpace(o.body) == "" && !cmdutils.SkipNoteBody(o.io, o.attach) {
-		o.body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.factory.Config)
+		o.body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.factory.Config, "")
 		if err != nil {
 			return err
 		}

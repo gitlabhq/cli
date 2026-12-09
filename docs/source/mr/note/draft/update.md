@@ -50,7 +50,7 @@ glab mr note draft update 123 456 --attach ./screenshot.png
 
 ```plaintext
       --attach stringArray   (EXPERIMENTAL) Upload a file and reference it at the end of the comment. Use "-" to read the file from standard input. Repeat the flag to attach multiple files.
-  -m, --message string       New comment body. If omitted, opens an editor or reads from stdin.
+  -m, --message string       New comment body. If omitted, opens an editor with the current body or reads from stdin.
 ```
 
 ## Options inherited from parent commands

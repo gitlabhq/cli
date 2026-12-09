@@ -74,7 +74,7 @@ func NewCmdNote(f cmdutils.Factory, issueType issuable.IssueType) *cobra.Command
 			body, _ := cmd.Flags().GetString("message")
 
 			if strings.TrimSpace(body) == "" && !cmdutils.SkipNoteBody(f.IO(), attach) {
-				body, err = cmdutils.NoteBodyFromStdinOrEditor(cmd.Context(), f.IO(), f.Config, "Message:", "Enter the note's message.")
+				body, err = cmdutils.NoteBodyFromStdinOrEditor(cmd.Context(), f.IO(), f.Config, "Message:", "Enter the note's message.", "")
 				if err != nil {
 					return err
 				}
