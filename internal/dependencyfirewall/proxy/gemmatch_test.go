@@ -160,3 +160,44 @@ func TestGemDownloadWithoutVersionTokenFailsClosed(t *testing.T) {
 		assert.False(t, m.Pass, file)
 	}
 }
+
+func TestGemDownloadDirs(t *testing.T) {
+	t.Parallel()
+	// Every directory rubygems.org serves gem downloads from must behave the
+	// same way: a plain download matches, a download under a mirror prefix
+	// matches, a download below a subdirectory does not match, and an
+	// unparseable filename fails closed. Driving the table from
+	// gemDownloadDirs means a directory added later is covered too.
+	for _, dir := range gemDownloadDirs {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			want := policy.Coordinate{Ecosystem: "gem", Name: "rails", Version: "7.1.3"}
+			for _, tc := range []struct {
+				name    string
+				path    string
+				matched bool
+				pass    bool
+				want    policy.Coordinate
+			}{
+				{name: "plain download", path: "/" + dir + "/rails-7.1.3.gem", matched: true, pass: true, want: want},
+				{name: "under mount prefix", path: "/mirror/rubygems/" + dir + "/rails-7.1.3.gem", matched: true, pass: true, want: want},
+				{name: "below subdirectory", path: "/" + dir + "/subdir/rails-7.1.3.gem", matched: false},
+				{name: "unparseable filename fails closed", path: "/" + dir + "/rails.gem", matched: true, pass: false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					m := GemMatcher{}.Match(rubygem(http.MethodGet, tc.path))
+					assert.Equal(t, tc.matched, m.Matched, tc.path)
+					if !tc.matched {
+						return
+					}
+					assert.Equal(t, tc.pass, m.Pass, tc.path)
+					if tc.pass {
+						assert.Equal(t, tc.want, m.Coordinate, tc.path)
+						assert.Equal(t, policy.Download, m.Operation, tc.path)
+					}
+				})
+			}
+		})
+	}
+}
