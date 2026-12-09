@@ -40,12 +40,9 @@ type response struct {
 //
 // Enforced because callers write this token verbatim into line-oriented
 // credential files (~/.m2/settings.xml, .npmrc and friends) or request
-// metadata, and decodeUnverifiedClaims alone does not keep line breaks out
-// of it. Go's base64 decoder skips "\r" and "\n" as insignificant whitespace,
-// so a token whose signature or payload segment carries them decodes cleanly,
-// claims and all, and reaches the writer with the breaks intact. Bytes like
-// "=", ":", '"' and " " are rejected by the base64 decode already; the line
-// breaks are the gap.
+// metadata. Go's base64 decoder skips "\r" and "\n" as insignificant
+// whitespace, and jwt/v5 only rejects them from v5.4.0, so this check keeps
+// line breaks out regardless of the library version.
 var jwtCompactRe = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
 
 // Result is the decoded result of a successful token exchange. The
