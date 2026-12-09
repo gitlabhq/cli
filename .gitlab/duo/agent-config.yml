@@ -19,8 +19,6 @@ setup_script:
   # Install all tools pinned in .tool-versions
   - mise install
   - eval "$(mise activate bash)"
-  # Install commitlint dependencies (validates conventional commit messages)
-  - cd scripts/commit-lint && npm install && cd ../..
   # Pre-download Go module dependencies
   - go mod download
   # Activate git hooks — gives the agent automatic validation on commit/push

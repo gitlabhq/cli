@@ -148,7 +148,7 @@ This project uses [Lefthook](https://github.com/evilmartians/lefthook) to manage
    lefthook install
    ```
 
-   This installs all tools defined in `.tool-versions`: Go, golangci-lint (includes gofumpt and goimports formatters), shellcheck, markdownlint-cli2, vale, lychee, rumdl, Node.js, lefthook, and commitlint dependencies.
+   This installs all tools defined in `.tool-versions`: Go, golangci-lint (includes gofumpt and goimports formatters), shellcheck, markdownlint-cli2, vale, lychee, rumdl, Node.js, and lefthook.
 
 #### Available hooks
 

@@ -23,19 +23,6 @@ fi
 
 echo ""
 
-# Install commitlint dependencies
-echo "Installing commitlint dependencies..."
-if ! command -v npm > /dev/null 2>&1; then
-    echo "⚠️  npm not found (should be installed by mise if node is in .tool-versions)"
-    exit 1
-fi
-
-if ! (cd scripts/commit-lint && npm install); then
-    echo "❌ npm install failed"
-    exit 1
-fi
-
-echo ""
 echo "✓ Bootstrap complete!"
 echo ""
 echo "To enable git hooks, run: lefthook install"
