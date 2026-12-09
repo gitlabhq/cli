@@ -102,6 +102,66 @@ func PlainHTTPUsesHTTPSProxy(manager PackageManager) bool {
 // proxy's registry traffic through the outbound proxy the manager would have
 // used for each scheme, read from environ before Run overrides it.
 func upstreamProxyOptions(manager PackageManager, environ []string, dir string, args []string) ([]proxy.Option, error) {
+	routes, err := resolveUpstreamRoutes(manager, environ, dir, args)
+	if err != nil {
+		return nil, err
+	}
+	return routeOptions(routes)
+}
+
+// JobUpstreamProxyOptions returns the proxy options for a job-level proxy
+// listener that only manager's own proxy settings point at, read from environ
+// and the user and global config files as a per-command run reads them. It
+// returns no options when manager would use the outbound proxy that
+// HTTPS_PROXY, HTTP_PROXY and NO_PROXY already give, and otherwise the
+// settings the options came from, for diagnostics. Settings scoped to a
+// command, such as pip's [install] section, are read as for an install.
+func JobUpstreamProxyOptions(manager PackageManager, environ []string, dir string) ([]proxy.Option, []string, error) {
+	routes, err := resolveUpstreamRoutes(manager, environ, dir, []string{"install"})
+	if err != nil {
+		return nil, nil, err
+	}
+	if f, ok := manager.(jobFallbackResolver); ok && len(routes) == 0 {
+		upstream, found, err := f.resolveJobFallbackProxy(environ, dir)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to read the %s proxy settings: %w", manager.Name(), err)
+		}
+		if found {
+			routes = []upstreamRoute{{"https", upstream}}
+		}
+	}
+	routes = slices.DeleteFunc(routes, func(r upstreamRoute) bool { return r.matchesEnvironment(environ) })
+	opts, err := routeOptions(routes)
+	if err != nil {
+		return nil, nil, err
+	}
+	var sources []string
+	for _, r := range routes {
+		if !slices.Contains(sources, r.upstream.Source) {
+			sources = append(sources, r.upstream.Source)
+		}
+	}
+	return opts, sources, nil
+}
+
+// jobFallbackResolver is implemented by managers whose proxy settings depend
+// on a version pinned in the project, which a job-level proxy can't see when
+// the project is below the directory it resolves from.
+type jobFallbackResolver interface {
+	// resolveJobFallbackProxy reports the HTTPS proxy the job-level proxy
+	// uses for the manager when its resolver finds none, or false.
+	resolveJobFallbackProxy(environ []string, dir string) (upstreamProxy, bool, error)
+}
+
+// upstreamRoute is the outbound proxy a manager uses for one URL scheme.
+type upstreamRoute struct {
+	scheme   string
+	upstream upstreamProxy
+}
+
+// resolveUpstreamRoutes returns the manager's own outbound proxy for each
+// scheme it has one for.
+func resolveUpstreamRoutes(manager PackageManager, environ []string, dir string, args []string) ([]upstreamRoute, error) {
 	resolver, ok := manager.(upstreamProxyResolver)
 	if !ok {
 		return nil, nil
@@ -118,27 +178,44 @@ func upstreamProxyOptions(manager PackageManager, environ []string, dir string, 
 			return nil, fmt.Errorf("failed to read the %s proxy settings: %w", manager.Name(), err)
 		}
 	}
+	var routes []upstreamRoute
+	if httpsOK {
+		routes = append(routes, upstreamRoute{"https", httpsProxy})
+	}
+	if plainOK {
+		routes = append(routes, upstreamRoute{"http", plainProxy})
+	}
+	return routes, nil
+}
+
+func routeOptions(routes []upstreamRoute) ([]proxy.Option, error) {
 	var opts []proxy.Option
-	for _, s := range []struct {
-		scheme   string
-		upstream upstreamProxy
-		ok       bool
-	}{{"https", httpsProxy, httpsOK}, {"http", plainProxy, plainOK}} {
-		if !s.ok {
-			continue
-		}
-		proxyFunc, err := s.upstream.proxyFunc()
+	for _, r := range routes {
+		proxyFunc, err := r.upstream.proxyFunc()
 		if err != nil {
-			return nil, fmt.Errorf("invalid outbound proxy in %s: %w", s.upstream.Source, err)
+			return nil, fmt.Errorf("invalid outbound proxy in %s: %w", r.upstream.Source, err)
 		}
-		if s.upstream.URL == "" {
-			dbg.Debugf("dependency firewall: reaching %s registries directly, as %s disables the proxy", s.scheme, s.upstream.Source)
+		if r.upstream.URL == "" {
+			dbg.Debugf("dependency firewall: reaching %s registries directly, as %s disables the proxy", r.scheme, r.upstream.Source)
 		} else {
-			dbg.Debugf("dependency firewall: reaching %s registries through the outbound proxy from %s", s.scheme, s.upstream.Source)
+			dbg.Debugf("dependency firewall: reaching %s registries through the outbound proxy from %s", r.scheme, r.upstream.Source)
 		}
-		opts = append(opts, proxy.WithUpstreamProxyFor(s.scheme, proxyFunc))
+		opts = append(opts, proxy.WithUpstreamProxyFor(r.scheme, proxyFunc))
 	}
 	return opts, nil
+}
+
+// matchesEnvironment reports whether the route picks the same outbound proxy
+// as the inspection proxy's default, which reads HTTPS_PROXY, HTTP_PROXY and
+// NO_PROXY and sends plain HTTP through HTTPS_PROXY when HTTP_PROXY is unset.
+func (r upstreamRoute) matchesEnvironment(environ []string) bool {
+	_, want, _ := firstSetEnv(environ, false, "HTTPS_PROXY", "https_proxy")
+	if r.scheme == "http" {
+		if _, plain, ok := firstSetEnv(environ, false, "HTTP_PROXY", "http_proxy"); ok {
+			want = plain
+		}
+	}
+	return r.upstream.URL == want && r.upstream.NoProxy == envNoProxy(environ)
 }
 
 // proxyFunc returns a proxy selector for the inspection proxy's upstream
@@ -151,7 +228,7 @@ func (u upstreamProxy) proxyFunc() (func(*http.Request) (*url.URL, error), error
 	if err := validateProxyURL(u.URL); err != nil {
 		return nil, err
 	}
-	// upstreamProxyOptions names u.Source, so only a fallback names its own.
+	// routeOptions names u.Source, so only a fallback names its own.
 	for _, f := range u.Fallbacks {
 		if err := validateProxyURL(f.URL); err != nil {
 			return nil, fmt.Errorf("invalid outbound proxy in %s: %w", f.Source, err)
@@ -321,6 +398,25 @@ func (yarnManager) resolveUpstreamProxy(environ []string, dir string, _ []string
 		return berryUpstreamProxy(environ, newConfigFiles(dir))
 	}
 	return yarnClassicUpstreamProxy(environ, newConfigFiles(dir))
+}
+
+// resolveJobFallbackProxy for Yarn reads Berry's httpsProxy from
+// ~/.yarnrc.yml. A monorepo can pin Yarn 2 or later in a subdirectory, where
+// the job-level proxy's directory resolves as Classic, and Classic reads
+// YARN_HTTPS_PROXY too, so the proxy then carries Classic's traffic as well.
+// A YARN_HTTPS_PROXY in the environment, even an empty one that only Berry
+// honors, leaves Classic's reading in place. The proxy skips NO_PROXY, which
+// Berry ignores, so that Classic keeps reaching those hosts directly as it did
+// through HTTPS_PROXY.
+func (yarnManager) resolveJobFallbackProxy(environ []string, dir string) (upstreamProxy, bool, error) {
+	for _, e := range environ {
+		if k, _, ok := strings.Cut(e, "="); ok && strings.EqualFold(k, "YARN_HTTPS_PROXY") {
+			return upstreamProxy{}, false, nil
+		}
+	}
+	upstream, found, err := berryUpstreamProxy(environ, newConfigFiles(dir))
+	upstream.NoProxy = envNoProxy(environ)
+	return upstream, found, err
 }
 
 // resolvePlainHTTPProxy for Yarn. For plain-HTTP requests Classic uses proxy,

@@ -42,14 +42,16 @@ func routingManagers() []pm.PackageManager {
 //
 // Routing points HTTP(S)_PROXY (and the per-manager routing variables) at the
 // proxy, and preserves the caller's NO_PROXY so their internal hosts still go
-// direct, adding only loopback so local traffic is never proxied.
+// direct, adding only loopback so local traffic is never proxied. A routing
+// variable of a proxy group in groupURLs points at that group's listener
+// instead (see proxyGroups).
 //
 // Trust is additive: mergedBundlePath holds the system roots, the caller's
 // existing anchors and the proxy CA, so pointing a tool's CA variable at it
 // never drops a CA the tool trusted before. Installing the proxy CA into the
 // system trust store — done separately by the command — covers everything
 // that reads the system store (git, wget, OpenSSL, apt).
-func BuildJobEnv(proxyURL, mergedBundlePath, callerNoProxy string) []string {
+func BuildJobEnv(proxyURL string, groupURLs map[string]string, mergedBundlePath, callerNoProxy string) []string {
 	vars := map[string]string{}
 
 	// Routing. Both cases are set because tools disagree on which they read.
@@ -65,6 +67,9 @@ func BuildJobEnv(proxyURL, mergedBundlePath, callerNoProxy string) []string {
 	for _, m := range routingManagers() {
 		for _, kv := range m.Environment(proxyURL) {
 			if k, v, ok := strings.Cut(kv, "="); ok {
+				if v == proxyURL {
+					v = listenerURL(k, proxyURL, groupURLs)
+				}
 				vars[k] = v
 			}
 		}

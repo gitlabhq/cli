@@ -64,11 +64,17 @@ func (uploadMatcher) Match(req *http.Request) Match {
 
 func newClient(t *testing.T, p *Proxy) *http.Client {
 	t.Helper()
+	return clientFor(t, p, p.Addr())
+}
+
+// clientFor returns a client of the proxy listening on addr, which is p's own
+// address or one Listen returned.
+func clientFor(t *testing.T, p *Proxy, addr string) *http.Client {
+	t.Helper()
 	pool := x509.NewCertPool()
 	pool.AddCert(p.CACertificate())
-	proxyURL, _ := url.Parse("http://" + p.Addr())
 	return &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyURL(proxyURL),
+		Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
 		// The proxy mints a MITM leaf for the 127.0.0.1 authority whose SAN is
 		// a DNS name, not an IP, so IP-literal verification against the CA pool
 		// cannot succeed. Trust the CA but skip hostname verification for the

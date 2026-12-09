@@ -5,6 +5,7 @@ package start
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,4 +36,24 @@ func TestStartRejectsArguments(t *testing.T) {
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
 	_, err := exec("extra")
 	assert.Error(t, err)
+}
+
+func TestRoutingEnvPointsGroupsAtTheDaemonsListeners(t *testing.T) {
+	t.Parallel()
+	const def = "http://127.0.0.1:1000"
+	stateDir := t.TempDir()
+	without, err := routingEnv(stateDir, def, "/state/ca-bundle.pem", "")
+	require.NoError(t, err)
+	assert.Contains(t, without, "PIP_PROXY="+def)
+
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, session.ListenersFile), []byte(`{"pip":"127.0.0.1:1003"}`), 0o644))
+	with, err := routingEnv(stateDir, def, "/state/ca-bundle.pem", "")
+	require.NoError(t, err)
+	assert.Contains(t, with, "PIP_PROXY=http://127.0.0.1:1003")
+	assert.Contains(t, with, "HTTPS_PROXY="+def)
+	for _, e := range with {
+		if k, _, _ := strings.Cut(e, "="); k != "PIP_PROXY" {
+			assert.Contains(t, without, e, "only pip's variables move to its listener")
+		}
+	}
 }

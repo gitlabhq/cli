@@ -81,7 +81,7 @@ func (o *options) start(ctx context.Context) error {
 	}
 	// Clear an earlier run's state: start waits for the address file, so a stale
 	// one would hand the job a dead proxy and a CA the new daemon doesn't use.
-	for _, name := range []string{session.AddrFile, session.PIDFile, session.CACertFile} {
+	for _, name := range []string{session.AddrFile, session.ListenersFile, session.NoticesFile, session.PIDFile, session.CACertFile} {
 		if err := os.Remove(filepath.Join(stateDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("clearing stale Dependency Firewall proxy state: %w", err)
 		}
@@ -101,9 +101,10 @@ func (o *options) start(ctx context.Context) error {
 	daemon := exec.Command(exe, "dependency-firewall", "job-proxy", "serve", "--state-dir", stateDir)
 	daemon.Stdout = logFile
 	daemon.Stderr = logFile
-	// The daemon keeps the caller's original HTTP(S)_PROXY/NO_PROXY so its own
-	// upstream fetches chain to a corporate egress proxy; the exports printed
-	// below only repoint the job, not the daemon.
+	// The daemon keeps the caller's original HTTP(S)_PROXY/NO_PROXY and package
+	// manager proxy settings so its own upstream fetches chain to a corporate
+	// egress proxy; the exports printed below only repoint the job, not the
+	// daemon.
 	daemon.Env = os.Environ()
 	if err := detach(daemon); err != nil {
 		return err
@@ -118,6 +119,15 @@ func (o *options) start(ctx context.Context) error {
 		return fmt.Errorf("the Dependency Firewall proxy did not become ready: %w\n--- daemon log ---\n%s", err, tail(logPath))
 	}
 	proxyURL := "http://" + strings.TrimSpace(addr)
+	// The daemon's own log only reaches the job log when start fails, so
+	// print which outbound proxy each manager's traffic uses here.
+	notices, err := session.ReadNotices(stateDir)
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		o.io.LogErrorf("%s\n", n)
+	}
 	caPath := filepath.Join(stateDir, session.CACertFile)
 
 	// Trust, additive: install into the system store (covers curl, git, apt),
@@ -136,7 +146,10 @@ func (o *options) start(ctx context.Context) error {
 	if host := os.Getenv("CI_SERVER_HOST"); host != "" {
 		noProxy = noProxy + "," + host
 	}
-	env := session.BuildJobEnv(proxyURL, mergedPath, noProxy)
+	env, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy)
+	if err != nil {
+		return err
+	}
 	// Maven/Gradle need a generated settings.xml and JVM trust store rather than
 	// the env-var routing/trust the other managers use; best-effort, so a failure
 	// here never blocks the rest of the job's coverage.
@@ -155,6 +168,17 @@ func (o *options) start(ctx context.Context) error {
 
 	o.io.LogInfof("%s", session.ShellExports(env))
 	return nil
+}
+
+// routingEnv returns the job's routing and trust variables, with each proxy
+// group's variables pointing at the listener the daemon in stateDir started
+// for it.
+func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string) ([]string, error) {
+	groupURLs, err := session.ReadListenerURLs(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy), nil
 }
 
 // waitForFile polls path until it exists and is non-empty, returning its
