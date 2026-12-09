@@ -34,7 +34,7 @@ func envMap(t *testing.T, env []string) map[string]string {
 
 func TestBuildJobEnvRoutesAndTrustsAdditively(t *testing.T) {
 	t.Parallel()
-	m := envMap(t, BuildJobEnv("http://127.0.0.1:9999", "/state/ca-bundle.pem", "corp.internal"))
+	m := envMap(t, BuildJobEnv("http://127.0.0.1:9999", nil, "/state/ca-bundle.pem", "corp.internal"))
 
 	// Plain HTTP is routed too, so a plain-HTTP registry is checked as well.
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {

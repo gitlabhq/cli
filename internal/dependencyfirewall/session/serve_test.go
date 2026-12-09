@@ -188,9 +188,70 @@ func TestServeTrustsTheJVMTrustStoreMavenAndGradleWouldLoad(t *testing.T) {
 	}
 }
 
+// Not parallel: it sets the proxy variables Serve reads from its environment.
+func TestServeRoutesAManagersOwnProxyThroughItsListener(t *testing.T) {
+	for _, v := range []string{
+		"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "PIP_CONFIG_FILE",
+	} {
+		t.Setenv(v, "")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	corporate := &recordingProxy{}
+	server := httptest.NewServer(corporate)
+	t.Cleanup(server.Close)
+	t.Setenv("PIP_PROXY", server.URL)
+
+	p := startServe(t, t.TempDir())
+
+	require.Contains(t, p.listeners, "pip", "the pip listener must be in the state file before AddrFile")
+	assert.Contains(t, p.notices, "dependency firewall: pip traffic uses the proxy settings in PIP_PROXY")
+	listenerURL, err := url.Parse(p.listeners["pip"])
+	require.NoError(t, err)
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		Proxy:           http.ProxyURL(listenerURL),
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // client -> inspection proxy hop only
+	}}
+	// The corporate proxy refuses the tunnel, so the request fails; only its
+	// destination matters.
+	if resp, err := client.Get("https://pypi.org/simple/six/"); err == nil {
+		resp.Body.Close()
+	}
+	client.CloseIdleConnections()
+	p.stop()
+
+	assert.Equal(t, []string{"pypi.org:443"}, corporate.Targets())
+}
+
+// recordingProxy records the target of each request it receives and refuses
+// it.
+type recordingProxy struct {
+	mu      sync.Mutex
+	targets []string
+}
+
+func (rp *recordingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rp.mu.Lock()
+	rp.targets = append(rp.targets, r.Host)
+	rp.mu.Unlock()
+	w.WriteHeader(http.StatusForbidden)
+}
+
+func (rp *recordingProxy) Targets() []string {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	return append([]string(nil), rp.targets...)
+}
+
 type servedProxy struct {
 	client *http.Client
-	stop   func() string
+	// listeners and notices are the daemon's state files, read as soon as
+	// AddrFile appears, which is when `job-proxy start` reads them.
+	listeners map[string]string
+	notices   []string
+	stop      func() string
 }
 
 type lockedBuffer struct {
@@ -226,13 +287,27 @@ func startServe(t *testing.T, baseDir string) servedProxy {
 	var addr []byte
 	for len(addr) == 0 {
 		addr, _ = os.ReadFile(filepath.Join(stateDir, AddrFile))
+		if len(addr) > 0 {
+			break
+		}
 		select {
 		case err := <-done:
 			t.Fatalf("Serve returned before it was ready: %v\n%s", err, stderr.String())
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond):
 		}
 		require.True(t, time.Now().Before(deadline), "Serve did not become ready")
 	}
+	addrInfo, err := os.Stat(filepath.Join(stateDir, AddrFile))
+	require.NoError(t, err)
+	for _, name := range []string{ListenersFile, NoticesFile} {
+		info, err := os.Stat(filepath.Join(stateDir, name))
+		require.NoError(t, err, "%s must be written before %s", name, AddrFile)
+		assert.False(t, info.ModTime().After(addrInfo.ModTime()), "%s must be written before %s", name, AddrFile)
+	}
+	listeners, err := ReadListenerURLs(stateDir)
+	require.NoError(t, err)
+	notices, err := ReadNotices(stateDir)
+	require.NoError(t, err)
 	proxyURL, err := url.Parse("http://" + strings.TrimSpace(string(addr)))
 	require.NoError(t, err)
 	transport := &http.Transport{
@@ -241,7 +316,9 @@ func startServe(t *testing.T, baseDir string) servedProxy {
 	}
 
 	return servedProxy{
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		client:    &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		listeners: listeners,
+		notices:   notices,
 		stop: func() string {
 			transport.CloseIdleConnections()
 			cancel()

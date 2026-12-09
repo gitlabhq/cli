@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	// AddrFile holds the proxy's listen address. It is written last — after the
-	// proxy is listening and its CA is on disk — so its presence signals
-	// readiness to `job-proxy start`.
+	// AddrFile holds the proxy's default listen address. It is written last —
+	// after the proxy and its group listeners are listening and its CA is on
+	// disk — so its presence signals readiness to `job-proxy start`.
 	AddrFile = "addr"
 	// PIDFile holds the daemon's process id, for `job-proxy stop`.
 	PIDFile = "pid"
@@ -105,6 +105,21 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(cfg.StateDir, PIDFile), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		return err
+	}
+	// The daemon has the job's environment from before the exports, so it sees
+	// the managers' own proxy settings that the exports replace.
+	listeners, notices, err := startGroupListeners(p, os.Environ(), cfg.BaseDir, pm.JobUpstreamProxyOptions)
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		cfg.IO.LogErrorf("%s\n", n)
+	}
+	if err := writeListeners(cfg.StateDir, listeners); err != nil {
+		return err
+	}
+	if err := writeNotices(cfg.StateDir, notices); err != nil {
 		return err
 	}
 	// Written last: `job-proxy start` waits for this file, so the proxy is listening

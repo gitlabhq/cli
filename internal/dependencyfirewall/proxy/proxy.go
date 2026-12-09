@@ -118,7 +118,6 @@ func (ca *certAuthority) leafFor(host string) (*tls.Certificate, error) {
 type Proxy struct {
 	ca       *certAuthority
 	listener net.Listener
-	server   *http.Server
 	upstream *http.Transport
 	matcher  Matcher
 	checker  policy.Checker
@@ -126,6 +125,12 @@ type Proxy struct {
 	// upstreamProxyCert is applied after every option has run, so it wraps
 	// whichever Proxy func and roots they set.
 	upstreamProxyCert *tls.Certificate
+	// unwrappedUpstream is upstream before upstreamProxyCert wraps it, so
+	// Listen can apply its own options first and then wrap the result.
+	unwrappedUpstream *http.Transport
+
+	serversMu sync.Mutex
+	servers   []*http.Server
 
 	projectID string
 
@@ -293,6 +298,7 @@ func New(matcher Matcher, checker policy.Checker, projectID string, opts ...Opti
 	for _, opt := range opts {
 		opt(p)
 	}
+	p.unwrappedUpstream = p.upstream.Clone()
 	if p.upstreamProxyCert != nil {
 		presentCertToProxy(p.upstream, *p.upstreamProxyCert)
 	}
@@ -314,28 +320,67 @@ func (p *Proxy) Start() error {
 		return err
 	}
 	p.listener = ln
-	p.server = &http.Server{
-		Handler:           http.HandlerFunc(p.handle),
+	p.serve(ln, p.upstream)
+	return nil
+}
+
+// Listen starts another listener on loopback and returns its address. It
+// shares the proxy's CA, matcher, policy checks and verdicts, but its upstream
+// requests use a copy of the proxy's transport with opts applied, so the
+// job-level proxy can give each package manager the outbound proxy it would
+// have used. Only options that configure the upstream transport, such as
+// WithUpstreamProxyFor, have an effect. Stop closes it with the rest.
+func (p *Proxy) Listen(opts ...Option) (string, error) {
+	scoped := &Proxy{upstream: p.unwrappedUpstream.Clone(), upstreamProxyCert: p.upstreamProxyCert}
+	for _, opt := range opts {
+		opt(scoped)
+	}
+	if scoped.upstreamProxyCert != nil {
+		presentCertToProxy(scoped.upstream, *scoped.upstreamProxyCert)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	p.serve(ln, scoped.upstream)
+	return ln.Addr().String(), nil
+}
+
+func (p *Proxy) serve(ln net.Listener, upstream *http.Transport) {
+	srv := &http.Server{
+		Handler:           p.handler(upstream),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
-	go func() { _ = p.server.Serve(ln) }()
-	return nil
+	p.serversMu.Lock()
+	p.servers = append(p.servers, srv)
+	p.serversMu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
 }
 
 func (p *Proxy) Stop() {
 	if p.cancel != nil {
 		p.cancel()
 	}
-	if p.server != nil {
+	p.serversMu.Lock()
+	servers := p.servers
+	p.servers = nil
+	p.serversMu.Unlock()
+	if len(servers) > 0 {
 		// A plain-HTTP handler forwarding an upload stays blocked reading the
 		// client's body even once cancelled, so a stalled client could hold
 		// Shutdown open forever.
 		ctx, cancel := context.WithTimeout(context.Background(), tunnelDrainTimeout)
 		defer cancel()
-		if err := p.server.Shutdown(ctx); err != nil {
-			dbg.Debugf("dependency firewall proxy shutdown: %v", err)
-			_ = p.server.Close()
+		var wg sync.WaitGroup
+		for _, srv := range servers {
+			wg.Go(func() {
+				if err := srv.Shutdown(ctx); err != nil {
+					dbg.Debugf("dependency firewall proxy shutdown: %v", err)
+					_ = srv.Close()
+				}
+			})
 		}
+		wg.Wait()
 	}
 	// Drain inflight (bounded) before the caller reads Verdicts().
 	done := make(chan struct{})
@@ -421,14 +466,16 @@ func (b *inboundBody) Read(buf []byte) (int, error) {
 	return n, err
 }
 
-func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case r.Method == http.MethodConnect:
-		p.handleConnect(w, r)
-	case r.URL.IsAbs() && r.URL.Scheme == "http":
-		p.handlePlain(w, r)
-	default:
-		http.Error(w, "only CONNECT and absolute-form http:// requests are supported", http.StatusMethodNotAllowed)
+func (p *Proxy) handler(upstream *http.Transport) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodConnect:
+			p.handleConnect(w, r, upstream)
+		case r.URL.IsAbs() && r.URL.Scheme == "http":
+			p.handlePlain(w, r, upstream)
+		default:
+			http.Error(w, "only CONNECT and absolute-form http:// requests are supported", http.StatusMethodNotAllowed)
+		}
 	}
 }
 
@@ -440,7 +487,7 @@ var errUnpromptedSwitch = errors.New("registry switched protocols without being 
 // handlePlain serves an absolute-form request for an http:// URL, which a
 // client sends to its proxy in place of CONNECT, through the same policy
 // check as a tunnelled request.
-func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
+func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request, upstream *http.Transport) {
 	p.inflight.Add(1)
 	defer p.inflight.Done()
 
@@ -477,7 +524,7 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Set(firewallHeader, "allowed")
 		},
-		Transport: p.upstream,
+		Transport: upstream,
 		// Any 101 is unprompted once Upgrade is dropped. Refusing it here makes
 		// ReverseProxy close the upstream connection, which its own 502 leaves open.
 		ModifyResponse: func(res *http.Response) error {
@@ -509,7 +556,7 @@ func (debugLog) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *http.Transport) {
 	authority := r.Host
 	if r.URL.Host != "" {
 		authority = r.URL.Host
@@ -552,10 +599,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// exits could record a Block that never reaches the CI log.
 	p.inflight.Add(1)
 	defer p.inflight.Done()
-	p.serveTunnel(p.ctx, tlsConn, authority) //nolint:contextcheck // MITM tunnel is bounded by the proxy lifetime, not the CONNECT request
+	p.serveTunnel(p.ctx, tlsConn, authority, upstream)
 }
 
-func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string) {
+func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string, upstream *http.Transport) {
 	br := bufio.NewReader(conn)
 	for {
 		req, err := http.ReadRequest(br)
@@ -580,7 +627,7 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string
 			req.Body = inbound
 		}
 
-		resp, err := p.upstream.RoundTrip(req)
+		resp, err := upstream.RoundTrip(req)
 		if err != nil {
 			dbg.Debugf("dependency firewall proxy: upstream request to %s failed: %v", authority, err)
 			// A package manager that aborts its own upload is not a registry failure.
