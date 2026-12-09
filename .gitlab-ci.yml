@@ -268,15 +268,15 @@ lint_commit:
   interruptible: true
   image: ${GITLAB_DEPENDENCY_PROXY}node:24-slim
   variables:
-    # commitlint needs the merge base with the target branch, which a shallow clone can miss.
+    # The linter needs the merge base with the target branch, which a shallow clone can miss.
     GIT_DEPTH: 0
   script:
     - apt-get update && apt-get install -y git
     - git fetch origin $CI_MERGE_REQUEST_TARGET_BRANCH_NAME $CI_COMMIT_SHA
-    - cd scripts/commit-lint && npm ci
-    - ./lint.sh
+    - node --test scripts/commit-lint/lint.test.mjs
+    - node scripts/commit-lint/lint.mjs
   rules:
-    - if: '$CI_MERGE_REQUEST_IID && $CI_PROJECT_VISIBILITY == "public"' # lint.js script makes an API call without authentication
+    - if: '$CI_MERGE_REQUEST_IID && $CI_PROJECT_VISIBILITY == "public"' # lint.mjs script makes an API call without authentication
       when: always
 
 check_go_version:

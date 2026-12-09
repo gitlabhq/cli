@@ -120,14 +120,7 @@ commit-msg:
           echo "   Skipping commit message validation..."
           exit 0
         fi
-        # Install commitlint dependencies if not already installed
-        if [ ! -d "scripts/commit-lint/node_modules" ]; then
-          echo "Installing commitlint dependencies (one-time setup)..."
-          cd scripts/commit-lint && npm install
-        else
-          cd scripts/commit-lint
-        fi
-        npx commitlint --config .commitlintrc.js --edit {1}
+        node scripts/commit-lint/lint.mjs --edit {1}
 
 pre-push:
   parallel: true
