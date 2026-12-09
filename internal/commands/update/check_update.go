@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -19,7 +20,9 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/binarymgr/binaries"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/remote"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
@@ -36,12 +39,14 @@ var commandAliases = []string{"update"}
 type checkUpdateOptions struct {
 	installMethodDetector func() InstallMethod
 	discoverSkills        SkillDiscoverer
+	getRemoteSkill        RemoteSkillGetter
 }
 
 func resolveCheckUpdateOptions(opts ...CheckUpdateOption) *checkUpdateOptions {
 	options := &checkUpdateOptions{
 		installMethodDetector: DetectInstallMethod,
 		discoverSkills:        installed.Discover,
+		getRemoteSkill:        remote.Get,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -69,6 +74,14 @@ func WithSkillDiscoverer(discoverer SkillDiscoverer) CheckUpdateOption {
 	}
 }
 
+func WithRemoteSkillGetter(getter RemoteSkillGetter) CheckUpdateOption {
+	return func(o *checkUpdateOptions) {
+		if getter != nil {
+			o.getRemoteSkill = getter
+		}
+	}
+}
+
 func NewCheckUpdateCmd(f cmdutils.Factory, opts ...CheckUpdateOption) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   commandUse,
@@ -81,6 +94,8 @@ func NewCheckUpdateCmd(f cmdutils.Factory, opts ...CheckUpdateOption) *cobra.Com
 
 		When glab runs this check automatically after other commands, it
 		checks for updates at most once every 24 hours.
+
+		When glab runs under a coding agent, the automatic check also prints a one-line notice if installed agent skills are out of date. It prints at most once every 24 hours, or after every command if glab can't save its configuration, for example in a read-only sandbox. There it lists only skills installed in the project, which the agent can update. The notice follows the %[1]snotify_skill_updates%[1]s setting.
 
 		When you run this command, glab also reports updates for the GitLab Duo CLI, GitLab Orbit CLI, and GitLab Endpoint Agent Platform (Linux only) binaries, if they are installed.
 
@@ -130,7 +145,8 @@ func CheckUpdateExplicit(ctx context.Context, f cmdutils.Factory, opts ...CheckU
 }
 
 func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool, opts *checkUpdateOptions) error {
-	moreThan24hAgo, err := checkLastUpdate(f, forceCheck)
+	isCodingAgent := f.BuildInfo().CodingAgent != ""
+	moreThan24hAgo, localOnly, err := checkLastUpdate(f, forceCheck, isCodingAgent)
 	if err != nil {
 		return err
 	}
@@ -140,6 +156,42 @@ func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool, opts *
 		return nil
 	}
 
+	discover := sync.OnceValues(opts.discoverSkills)
+	if localOnly {
+		discover = projectSkillsOnly(discover)
+	}
+	// The throttle can't persist, so automatic network lookups would repeat on every
+	// command. Only the local bundled-skill comparison is cheap enough. An
+	// explicit check or GLAB_CHECK_UPDATE bypasses the throttle by design, so it
+	// still hits the network.
+	if localOnly && !forceCheck && !isEnvForcingUpdate() {
+		writeAgentSkillUpdateLine(f.IO(), bundledSkillUpdates(f.Config(), discover))
+		return nil
+	}
+
+	relErr := checkLatestRelease(f, silentSuccess, opts.installMethodDetector)
+
+	// Remote lookups piggyback on the 24h throttle and run only when the
+	// release check reached gitlab.com: where it is unreachable, each lookup
+	// would wait for its own timeout. Bundled skills are local, so a release
+	// failure must not hide them from agents; humans get them from
+	// MaybeShowPostUpgradeBanner.
+	cfg := f.Config()
+	var remoteNames []string
+	if relErr == nil {
+		remoteNames = remoteSkillUpdates(cfg, discover, opts.getRemoteSkill)
+	}
+	if isCodingAgent {
+		writeAgentSkillUpdateLine(f.IO(), dedupeNames(bundledSkillUpdates(cfg, discover), remoteNames))
+	} else {
+		writeSkillUpdateBlock(f.IO(), remoteNames)
+	}
+	return relErr
+}
+
+// checkLatestRelease compares the running version against the latest glab
+// release and reports an available update.
+func checkLatestRelease(f cmdutils.Factory, silentSuccess bool, detectInstallMethod func() InstallMethod) error {
 	// Create an unauthenticated API client to check for updates on the public gitlab.com/gitlab-org/cli project.
 	// We explicitly avoid using user credentials since:
 	// 1. The releases endpoint is public and doesn't require authentication
@@ -171,16 +223,12 @@ func checkUpdate(f cmdutils.Factory, silentSuccess bool, forceCheck bool, opts *
 	version := buildInfo.Version
 
 	if isOlderVersion(latestRelease.Name, version) {
-		writeUpdateAvailable(f.IO(), version, latestRelease.TagName, releaseURL, opts.installMethodDetector(), buildInfo.CodingAgent)
+		writeUpdateAvailable(f.IO(), version, latestRelease.TagName, releaseURL, detectInstallMethod(), buildInfo.CodingAgent)
 	} else if !silentSuccess {
 		c := f.IO().Color()
 		f.IO().LogErrorf("%v",
 			c.Green("You are using the latest version of glab\n"))
 	}
-
-	// Piggybacks on the 24h throttle so we don't issue one gitlab.com
-	// request per installed remote skill on every command.
-	writeSkillUpdateBlock(f.IO(), remoteSkillUpdates(f.Config(), opts.discoverSkills))
 	return nil
 }
 
@@ -264,51 +312,45 @@ func isOlderVersion(latestVersion, appVersion string) bool {
 	return ve == nil && we == nil && vv.GreaterThan(vw)
 }
 
-// returns true if we should check for updates
+// checkLastUpdate reports whether the 24-hour throttle has elapsed (always true
+// when forceCheck is set or GLAB_CHECK_UPDATE forces it) and records the check time.
 //
-// returns false if we should skip the update check
-//
-// We only want to check for updates once every 24 hours, unless forceCheck is true
-func checkLastUpdate(f cmdutils.Factory, forceCheck bool) (bool, error) {
+// localOnly is true when a coding agent could not save the check timestamp, so
+// the caller must not make network requests.
+func checkLastUpdate(f cmdutils.Factory, forceCheck bool, isCodingAgent bool) (bool, bool, error) {
 	const updateCheckInterval = 24 * time.Hour
 	cfg := f.Config()
 
 	// We don't care when the command was run if the environment variable is forcing an update
 	// or if this is an explicit command invocation (forceCheck = true)
 	if isEnvForcingUpdate() || forceCheck {
-		if err := updateLastCheckTimestamp(cfg); err != nil {
-			return false, err
-		}
-		return true, nil
+		localOnly, err := updateLastCheckTimestamp(cfg, isCodingAgent)
+		return err == nil, localOnly, err
 	}
 
 	last_update, err := cfg.Get("", "last_update_check_timestamp")
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	// this might be the first time running the command, so last_update might be empty
 	// we want to save the current time and check for an update
 	if last_update == "" {
-		if err := updateLastCheckTimestamp(cfg); err != nil {
-			return false, err
-		}
-		return true, nil
+		localOnly, err := updateLastCheckTimestamp(cfg, isCodingAgent)
+		return err == nil, localOnly, err
 	}
 
 	last_update_time, err := time.Parse(time.RFC3339, last_update)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	// if the last check was more than 24h ago we check for an update
-	moreThan24hAgo := time.Since(last_update_time) > updateCheckInterval
-	if moreThan24hAgo {
-		if err := updateLastCheckTimestamp(cfg); err != nil {
-			return false, err
-		}
+	if time.Since(last_update_time) <= updateCheckInterval {
+		return false, false, nil
 	}
-	return moreThan24hAgo, nil
+	localOnly, err := updateLastCheckTimestamp(cfg, isCodingAgent)
+	return err == nil, localOnly, err
 }
 
 // isEnvForcingUpdate - returns true if the environment variable `GLAB_CHECK_UPDATE` is set to true
@@ -326,16 +368,21 @@ func isEnvForcingUpdate() bool {
 }
 
 // updateLastCheckTimestamp - saves the current time as last_update_check_timestamp to config.yml
-func updateLastCheckTimestamp(cfg config.Config) error {
-	if err := cfg.Set("", "last_update_check_timestamp", time.Now().Format(time.RFC3339)); err != nil {
-		return err
+//
+// Coding agents often run in sandboxes where the config directory is read-only.
+// For them a failed save is logged at debug level and reported as localOnly
+// instead of an error. The 24h throttle can't persist there, so callers skip
+// the network lookups it would otherwise limit.
+func updateLastCheckTimestamp(cfg config.Config, isCodingAgent bool) (bool, error) {
+	err := cfg.Set("", "last_update_check_timestamp", time.Now().Format(time.RFC3339))
+	if err == nil {
+		err = cfg.Write()
 	}
-
-	if err := cfg.Write(); err != nil {
-		return err
+	if err != nil && isCodingAgent {
+		dbg.Debugf("update check: could not save last check timestamp: %s", err)
+		return true, nil
 	}
-
-	return nil
+	return false, err
 }
 
 // PrintUpdateError prints update check errors with helpful formatting and context.

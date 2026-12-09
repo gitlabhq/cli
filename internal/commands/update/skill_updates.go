@@ -5,7 +5,6 @@ import (
 
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/bundled"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
-	"gitlab.com/gitlab-org/cli/internal/commands/skills/remote"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/skill"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -13,6 +12,27 @@ import (
 )
 
 type SkillDiscoverer func() ([]installed.Skill, error)
+
+type RemoteSkillGetter func(string) (skill.Skill, error)
+
+// projectSkillsOnly drops skills outside the project. Where glab can't save
+// its configuration, the home directory is usually read-only too, so
+// `glab skills update` can't fix global skills.
+func projectSkillsOnly(discover SkillDiscoverer) SkillDiscoverer {
+	return func() ([]installed.Skill, error) {
+		all, err := discover()
+		if err != nil {
+			return nil, err
+		}
+		var out []installed.Skill
+		for _, s := range all {
+			if s.Scope == installed.ScopeProject {
+				out = append(out, s)
+			}
+		}
+		return out, nil
+	}
+}
 
 // bundledSkillUpdates lists installed bundled skills whose on-disk content
 // does not match the version embedded in this binary.
@@ -23,8 +43,8 @@ func bundledSkillUpdates(cfg config.Config, discover SkillDiscoverer) []string {
 // remoteSkillUpdates lists installed remote skills whose on-disk content
 // does not match the current upstream. Each name triggers a gitlab.com
 // request — gate on the 24h CheckUpdate cadence, not per command.
-func remoteSkillUpdates(cfg config.Config, discover SkillDiscoverer) []string {
-	return skillUpdates(cfg, skill.SourceRemote, remote.Get, discover)
+func remoteSkillUpdates(cfg config.Config, discover SkillDiscoverer, getRemote RemoteSkillGetter) []string {
+	return skillUpdates(cfg, skill.SourceRemote, getRemote, discover)
 }
 
 // skillUpdates is best-effort: discovery or getter failures return nil
@@ -72,14 +92,43 @@ func writeSkillUpdateBlock(io *iostreams.IOStreams, names []string) {
 		return
 	}
 	c := io.Color()
-	action := "glab skills update " + names[0]
-	if len(names) > 1 {
-		action = "glab skills update --all"
-	}
 	io.LogError("")
 	io.LogError(c.Yellow("Agent skill updates available"))
 	io.LogErrorf("  %s\n", strings.Join(names, ", "))
-	io.LogErrorf("  Run: %s\n", action)
+	io.LogErrorf("  Run: %s\n", skillUpdateCommand(names))
+}
+
+// skillUpdateCommand returns the command that updates the given stale skills.
+func skillUpdateCommand(names []string) string {
+	if len(names) > 1 {
+		return "glab skills update --all"
+	}
+	return "glab skills update " + names[0]
+}
+
+// writeAgentSkillUpdateLine emits a single bracketed line for coding agents,
+// in the style of writeAgentUpdateLine. It writes nothing for an empty list.
+func writeAgentSkillUpdateLine(io *iostreams.IOStreams, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	io.LogErrorf("[glab] Installed agent skills are out of date: %s. Suggested command: %s\n", strings.Join(names, ", "), skillUpdateCommand(names))
+}
+
+// dedupeNames concatenates the lists, keeping the first occurrence of each name.
+func dedupeNames(lists ...[]string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, list := range lists {
+		for _, n := range list {
+			if _, ok := seen[n]; ok {
+				continue
+			}
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func isSkillNotificationsEnabled(cfg config.Config) bool {
