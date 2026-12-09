@@ -54,7 +54,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
-			"help:environment":     session.StateDirEnv + ": directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.\n",
+			"help:environment":     "DOCKER_HOST: when it is a tcp:// address or has no scheme, start adds the Docker daemon host to NO_PROXY, so the Docker CLI reaches a Docker-in-Docker service directly.\n" + session.StateDirEnv + ": directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.\n",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.run(cmd.Context())
@@ -141,9 +141,13 @@ func (o *options) start(ctx context.Context) error {
 
 	// Never route traffic to the GitLab instance itself through the firewall
 	// proxy: the job's git fetches and API calls must reach GitLab directly, not
-	// be MITM'd. CI_SERVER_HOST is exempted on top of the caller's NO_PROXY.
+	// be MITM'd. CI_SERVER_HOST and a Docker-in-Docker daemon are exempted on
+	// top of the caller's NO_PROXY.
 	noProxy := os.Getenv("NO_PROXY") + "," + os.Getenv("no_proxy")
 	if host := os.Getenv("CI_SERVER_HOST"); host != "" {
+		noProxy = noProxy + "," + host
+	}
+	if host := session.DockerDaemonHost(os.Getenv("DOCKER_HOST")); host != "" {
 		noProxy = noProxy + "," + host
 	}
 	env, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy)

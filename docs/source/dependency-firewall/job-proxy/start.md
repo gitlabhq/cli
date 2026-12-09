@@ -38,6 +38,7 @@ glab dependency-firewall ci-summary
 ## Environment variables
 
 ```plaintext
+DOCKER_HOST: when it is a tcp:// address or has no scheme, start adds the Docker daemon host to NO_PROXY, so the Docker CLI reaches a Docker-in-Docker service directly.
 GLAB_DF_JOB_PROXY_STATE_DIR: directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.
 ```
 

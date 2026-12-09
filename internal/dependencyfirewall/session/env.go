@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +141,24 @@ func mergeNoProxy(callerNoProxy string) string {
 		add(e)
 	}
 	return strings.Join(out, ",")
+}
+
+// DockerDaemonHost returns the host of a tcp:// DOCKER_HOST, or "" for any
+// other value. A value with no scheme, such as docker:2376, counts as tcp://
+// because the Docker CLI reads it that way. The Docker CLI follows HTTPS_PROXY
+// to a TCP daemon, but it trusts only the daemon's own CA and must present its
+// client certificate, so the proxy cannot sit in between and the host must be
+// in NO_PROXY.
+func DockerDaemonHost(dockerHost string) string {
+	s := strings.TrimSpace(dockerHost)
+	if s != "" && !strings.Contains(s, "://") {
+		s = "tcp://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "tcp" {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // WriteMergedBundle writes a CA bundle containing the system roots, any
