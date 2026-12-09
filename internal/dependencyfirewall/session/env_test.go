@@ -64,6 +64,33 @@ func TestMergeNoProxyAddsLoopbackAndDedups(t *testing.T) {
 	assert.Equal(t, []string{"corp.internal", "localhost", "svc.local", "127.0.0.1", "::1"}, got)
 }
 
+func TestDockerDaemonHost(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		dockerHost string
+		want       string
+	}{
+		{dockerHost: "tcp://docker:2376", want: "docker"},
+		{dockerHost: "tcp://docker:2375", want: "docker"},
+		{dockerHost: " tcp://10.0.0.5:2376 ", want: "10.0.0.5"},
+		{dockerHost: "tcp://[fd00::5]:2376", want: "fd00::5"},
+		{dockerHost: "tcp://docker", want: "docker"},
+		{dockerHost: "unix:///var/run/docker.sock", want: ""},
+		{dockerHost: "npipe:////./pipe/docker_engine", want: ""},
+		{dockerHost: "ssh://user@remote", want: ""},
+		{dockerHost: "", want: ""},
+		{dockerHost: "docker:2376", want: "docker"},
+		{dockerHost: "docker", want: "docker"},
+		{dockerHost: " 10.0.0.5:2376 ", want: "10.0.0.5"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.dockerHost, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, DockerDaemonHost(tc.dockerHost))
+		})
+	}
+}
+
 func TestWriteMergedBundleIncludesProxyCAAndCallerBundles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
