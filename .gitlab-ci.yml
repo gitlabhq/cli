@@ -30,18 +30,21 @@ variables:
   - "go.mod"
   - "go.sum"
 
+.sign_windows_variables:
+  variables:
+    GCLOUD_PROJECT: gitlab-ci-runners-signing
+    SERVICE_ACCOUNT: gitlab-cli-signer@gitlab-ci-runners-signing.iam.gserviceaccount.com
+    WI_POOL_PROVIDER: //iam.googleapis.com/projects/8522242139/locations/global/workloadIdentityPools/gitlab-pool-oidc-$CI_PROJECT_ID/providers/gitlab-jwt-$CI_PROJECT_ID
+
 .sign_windows_base:
-  image: ${CI_REGISTRY}/gitlab-com/gl-infra/common-ci-tasks-images/code-signer:1.3.0
-  extends: .google-oidc:auth
+  extends:
+    - .sign_windows_variables
+    - .code_signer_base
   rules:
     - if: $CI_COMMIT_TAG && $CI_SERVER_HOST == "gitlab.com" && $CI_PROJECT_PATH == "gitlab-org/cli"
   stage: release
   artifacts:
     expire_in: 7 days
-  variables:
-    GCLOUD_PROJECT: gitlab-ci-runners-signing
-    SERVICE_ACCOUNT: gitlab-cli-signer@gitlab-ci-runners-signing.iam.gserviceaccount.com
-    WI_POOL_PROVIDER: //iam.googleapis.com/projects/8522242139/locations/global/workloadIdentityPools/gitlab-pool-oidc-$CI_PROJECT_ID/providers/gitlab-jwt-$CI_PROJECT_ID
 
 .use_signed_if_available: &use_signed_if_available
   - |
@@ -112,9 +115,14 @@ include:
   # injects the SBOM-based analyzer that replaces it. Including both ran two
   # dependency scans per pipeline.
   - template: Jobs/Secret-Detection.gitlab-ci.yml
+  # Used only by .release, which passes these credentials into the
+  # GoReleaser container. The Windows sign jobs use the code-signer component.
   - project: "gitlab-com/gl-security/security-operations/infrastructure-security-public/oidc-modules"
     ref: 3.4.0
     file: templates/gcp_auth.yaml
+  # Signs Windows binaries with GitLab's keys in Google Cloud KMS.
+  # See https://gitlab.com/gitlab-com/gl-infra/common-ci-tasks/-/blob/main/code-signer.md
+  - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
   # Uses `secrets`, which doesn't work in contributor (fork) MRs, and will not work
   # if this project gets mirrored to dev.gitlab.org in the future.
   - local: .gitlab/ci/review-docs.gitlab-ci.yml
@@ -468,7 +476,13 @@ tests:coverage:
     expire_in: 7 days
 
 .release:
-  extends: .sign_windows_base
+  # The release job still uses oidc-modules, because scripts/sign-binary.sh
+  # reads its /var/run/secrets/gitlab files.
+  extends:
+    - .sign_windows_variables
+    - .google-oidc:auth
+  artifacts:
+    expire_in: 7 days
   tags:
     # NOTE: we really benefit from the capacities of this 2xlarge runner.
     # we only want to build from the canonical project so we don't really
