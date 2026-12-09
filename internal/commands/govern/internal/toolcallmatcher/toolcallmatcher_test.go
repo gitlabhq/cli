@@ -306,7 +306,7 @@ func TestCompile_SkipsARuleItCannotEnforceAndKeepsTheRest(t *testing.T) {
 			matcher, skipped := Compile(snapshotWith(broken, commandPolicy("Working", "enforce", "block", "No", `^docker\s+push$`)))
 
 			require.Len(t, skipped, 1)
-			require.ErrorContains(t, skipped[0], `policy 4 ("Broken") rule 0`)
+			require.ErrorContains(t, skipped[0], `policy 4 ("Broken") rule 1`)
 			assert.Equal(t, DecisionDeny, matcher.Decide(rawCommandCall("npm publish")).Decision, "the policy's other rules still apply")
 			assert.Equal(t, DecisionDeny, matcher.Decide(rawCommandCall("docker push")).Decision, "other policies still apply")
 		})

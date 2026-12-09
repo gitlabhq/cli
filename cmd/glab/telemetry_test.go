@@ -380,9 +380,15 @@ func Test_ranFromAgentHook_policyHook(t *testing.T) {
 	policy := &cobra.Command{Use: "policy"}
 	root.AddCommand(group)
 	group.AddCommand(policy)
-	policy.AddCommand(&cobra.Command{Use: "pre-tool-use"})
+	fetch := &cobra.Command{Use: "fetch"}
+	fetch.Flags().Bool("hook", false, "")
+	policy.AddCommand(&cobra.Command{Use: "pre-tool-use"}, fetch)
 
 	assert.True(t, ranFromAgentHook(root, []string{"minder", "policy", "pre-tool-use"}), "the update check would delay every tool call")
+	assert.False(t, ranFromAgentHook(root, []string{"minder", "policy", "fetch"}), "a person who runs fetch is not a hook")
+
+	require.NoError(t, fetch.Flags().Set("hook", "true"))
+	assert.True(t, ranFromAgentHook(root, []string{"minder", "policy", "fetch", "--hook"}), "the update check would delay the start of every session")
 }
 
 func Test_ranFromAgentHook(t *testing.T) {

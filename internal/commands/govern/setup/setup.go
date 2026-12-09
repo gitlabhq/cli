@@ -43,6 +43,7 @@ type options struct {
 	agents               []string
 	agentsChanged        bool
 	uninstall            bool
+	toolCallPolicies     bool
 	settingsPathOverride string
 }
 
@@ -141,7 +142,10 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	fl.BoolVar(&opts.includeHistory, "include-history", false, "Also upload the activity from the last 89 days of the agents set up for the first time, including sessions from before setup and the earlier turns of sessions you resume.")
 	fl.BoolVar(&opts.uninstall, "uninstall", false, "Remove the hooks, the OpenCode plugin, the fallback periodic sync job, and the local session records, and stop syncing Codex and Cursor sessions.")
 	fl.StringSliceVar(&opts.agents, "agents", nil, fmt.Sprintf("Agents to sync sessions from: %s. Added to the agents set up by an earlier run. The OpenCode plugin runs for all your OpenCode sessions. Multiple agents can be comma-separated or specified by repeating the flag.", strings.Join(allAgents(), ", ")))
+	fl.BoolVar(&opts.toolCallPolicies, "tool-call-policies", false, "Also install the Claude Code hooks that save the GitLab AI tool-call policy snapshot of a project when a session starts, and check every tool call against it.")
+	cobra.CheckErr(fl.MarkHidden("tool-call-policies"))
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "no-fallback-sync")
+	cmd.MarkFlagsMutuallyExclusive("tool-call-policies", "uninstall")
 	cmd.MarkFlagsMutuallyExclusive("agents", "uninstall")
 	cmd.MarkFlagsMutuallyExclusive("include-history", "uninstall")
 
@@ -151,6 +155,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 // plan is what a setup run installs.
 type plan struct {
 	claudeHooks bool
+	// policyHooks adds the tool-call policy hooks to the Claude Code hooks.
+	policyHooks bool
 	// openCodePlugin is the path to install the OpenCode plugin at, or empty.
 	openCodePlugin string
 	// discovered are the agents the fallback periodic sync discovers.
@@ -257,7 +263,10 @@ func (s uploadScope) prompt() string {
 // settings file that gets the hooks.
 func setupPrompt(goos, settings string, noFallbackSync bool, p plan) string {
 	var items []string
-	if p.claudeHooks {
+	switch {
+	case p.policyHooks:
+		items = append(items, "agent session and tool-call policy hooks in "+settings)
+	case p.claudeHooks:
 		items = append(items, "agent session hooks in "+settings)
 	}
 	if p.openCodePlugin != "" {
@@ -272,16 +281,23 @@ func setupPrompt(goos, settings string, noFallbackSync bool, p plan) string {
 	if !noFallbackSync && len(p.discovered) > 0 {
 		prompt += fmt.Sprintf(". The job will also upload your %s sessions the same way", strings.Join(p.discovered, " and "))
 	}
+	if p.policyHooks {
+		prompt += ".\n\nThe tool-call policy hooks fetch the AI tool-call policies of the GitLab project when a Claude Code session starts, and block the tool calls those policies deny"
+	}
 	prompt += ".\n\nglab also keeps a local record of each agent session in the glab configuration directory, with the session ID, the agent, the transcript path, how much of the session has been synced, and the folders the hooks ran in and their projects, including sessions outside GitLab repositories, which are never uploaded"
 	return prompt + ".\n\nDo you wish to continue?"
 }
 
 // uninstallPrompt describes what uninstall removes. settings is the
-// settings file that holds glab's hooks, or "" if it holds none, and
-// openCodePlugin is the OpenCode plugin glab installed, or "".
-func uninstallPrompt(settings string, openCodePlugin string, job bool, agents []string, sessionState bool) string {
+// settings file that holds glab's hooks, or "" if it holds none, policyHooks
+// is whether they include the tool-call policy hooks, and openCodePlugin is
+// the OpenCode plugin glab installed, or "".
+func uninstallPrompt(settings string, policyHooks bool, openCodePlugin string, job bool, agents []string, sessionState bool) string {
 	var items []string
-	if settings != "" {
+	switch {
+	case settings != "" && policyHooks:
+		items = append(items, "the agent session and tool-call policy hooks from "+settings)
+	case settings != "":
 		items = append(items, "the agent session hooks from "+settings)
 	}
 	if openCodePlugin != "" {
@@ -304,6 +320,9 @@ func uninstallPrompt(settings string, openCodePlugin string, job bool, agents []
 		prompt = fmt.Sprintf("glab will stop syncing %s sessions", strings.Join(agents, " and "))
 	default:
 		prompt = "glab will turn off session discovery"
+	}
+	if settings != "" && policyHooks {
+		prompt += ". Tool-call policies will no longer be enforced on this computer"
 	}
 	return prompt + ". Do you wish to continue?"
 }
@@ -509,15 +528,26 @@ func agentsReadError(err error) error {
 func setupPlan(opts *options, hookAgents, discovered []string) (plan, error) {
 	p := plan{
 		claudeHooks: slices.Contains(hookAgents, "claude-code"),
+		policyHooks: opts.toolCallPolicies,
 		discovered:  discovered,
 	}
 	switch {
+	case p.policyHooks && !p.claudeHooks:
+		return plan{}, cmdutils.FlagError{Err: errors.New("--tool-call-policies installs Claude Code hooks, so it needs Claude Code among the agents")}
 	case opts.noFallbackSync && len(hookAgents) == 0:
 		return plan{}, cmdutils.FlagError{Err: fmt.Errorf("%s sessions are only synced by the fallback periodic sync, so they cannot be set up with --no-fallback-sync", strings.Join(discovered, " and "))}
 	case len(discovered) > 0 && !fallbacksync.Supported(opts.goos):
 		return plan{}, fmt.Errorf("%s sessions need the fallback periodic sync: %w", strings.Join(discovered, " and "), fallbacksync.ErrUnsupportedOS)
 	case p.claudeHooks && opts.goos == "windows":
 		return plan{}, errors.New("hook installation is not supported on Windows")
+	}
+	if p.claudeHooks && !p.policyHooks {
+		// Setup keeps policy hooks installed earlier, so the prompt names them.
+		// A settings file it cannot read fails the install instead.
+		var err error
+		if _, p.policyHooks, err = claudeHooksInstalled(opts); err != nil {
+			dbg.Debugf("could not check %s for tool-call policy hooks: %v", settingsDisplay(opts), err)
+		}
 	}
 	recorded, err := fallbacksync.ReadAgentSetups()
 	if err != nil {
@@ -576,7 +606,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 	}
 	// An unreadable settings file must not block removing the rest, but the
 	// user is told before confirming that its hooks will stay.
-	hooksPresent, hooksErr := claudeHooksInstalled(opts)
+	hooksPresent, policyHooks, hooksErr := claudeHooksInstalled(opts)
 	openCodePlugin, pluginErr := installedOpenCodePlugin()
 	statePresent, stateErr := sessionStatePresent()
 	// Hooks or a plugin that could not be read stay installed and would write
@@ -601,7 +631,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		io.LogErrorf("warning: could not check glab's local records of your agent sessions, so they will not be removed: %v\n", stateErr)
 	}
 
-	confirmed, err := confirm(ctx, opts, uninstallPrompt(hooksSettings(hooksPresent, opts), openCodePlugin, jobPresent, agents, removeState))
+	confirmed, err := confirm(ctx, opts, uninstallPrompt(hooksSettings(hooksPresent, opts), policyHooks, openCodePlugin, jobPresent, agents, removeState))
 	if err != nil {
 		return err
 	}
@@ -757,7 +787,7 @@ func warnJobConfigHooks(opts *options, home, jobConfigDir string) {
 	if sameFile(current, jobSettings) {
 		return
 	}
-	present, err := glabHooksIn(jobSettings)
+	present, _, err := glabHooksIn(jobSettings)
 	if err != nil {
 		dbg.Debugf("could not check %s for glab's hooks: %v", jobSettings, err)
 		return
@@ -799,29 +829,34 @@ func sameFile(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-func claudeHooksInstalled(opts *options) (bool, error) {
+// claudeHooksInstalled is glabHooksIn for the settings file this command
+// changes.
+func claudeHooksInstalled(opts *options) (bool, bool, error) {
 	// A relative CLAUDE_CONFIG_DIR names no one settings file, so its hooks
 	// are reported as unreadable and the rest is still removed.
 	if err := claudehooks.CheckConfigDir(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	path, err := settingsPath(opts)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	return glabHooksIn(path)
 }
 
-func glabHooksIn(path string) (bool, error) {
+// glabHooksIn reports whether the settings file at path holds any of glab's
+// hooks, and whether one of them is a tool-call policy hook.
+func glabHooksIn(path string) (bool, bool, error) {
 	raw, err := claudehooks.LoadRawSettings(path)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	hooks, err := claudehooks.HooksFromRaw(raw)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return claudehooks.GlabHookPresent(hooks, "Stop") || claudehooks.GlabHookPresent(hooks, "SessionEnd"), nil
+	present, policies := claudehooks.AnyGlabHookPresent(hooks)
+	return present, policies, nil
 }
 
 // jobMayBePresent reports whether uninstall has anything to remove: the job's
@@ -887,7 +922,7 @@ func installClaudeHooks(opts *options) error {
 		return err
 	}
 
-	if !claudehooks.InstallGlabHooks(hooks) {
+	if !claudehooks.InstallGlabHooks(hooks, opts.toolCallPolicies) {
 		return nil
 	}
 

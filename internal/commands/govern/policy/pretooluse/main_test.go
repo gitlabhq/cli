@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -13,7 +14,7 @@ import (
 func TestMain(m *testing.M) {
 	cleanup := cmdtest.IsolateConfig()
 	// A run inside Claude Code must not point every test at its own project.
-	os.Unsetenv(projectDirEnv)
+	os.Unsetenv(claudehooks.ProjectDirEnv)
 	// A host set in the environment would pick which remote is the project.
 	for _, key := range config.EnvKeyEquivalence("host") {
 		os.Unsetenv(key)

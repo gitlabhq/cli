@@ -109,7 +109,7 @@ func TestSetup_RefusesCodingAgents(t *testing.T) {
 
 			out, err := run(tt.args)
 
-			installed, hooksErr := claudeHooksInstalled(&options{settingsPathOverride: settings})
+			installed, _, hooksErr := claudeHooksInstalled(&options{settingsPathOverride: settings})
 			require.NoError(t, hooksErr)
 			if tt.wantErr != "" {
 				require.Error(t, err)
