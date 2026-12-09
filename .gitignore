@@ -79,9 +79,6 @@ test-output.log
 # Left over from the former npm-based commitlint; keeps old checkouts' installs out of `git add`.
 scripts/commit-lint/node_modules/
 
-# See https://gitlab.com/gitlab-org/cli/-/merge_requests/2387#note_2751915451
-/.gitlab-secrets
-
 # fd utility
 .fdignore
 

@@ -23,9 +23,9 @@ if [ ! -f "$artifact" ]; then
 fi
 
 # Validate required environment variables
-if [ -z "$GCLOUD_PROJECT" ] || [ -z "$GOOGLE_APPLICATION_CREDENTIALS" ] || [ -z "$HOST_PWD" ]; then
+if [ -z "$GCLOUD_PROJECT" ] || [ -z "$GOOGLE_APPLICATION_CREDENTIALS" ] || [ -z "$CODE_SIGNER_SECRETS_DIR" ] || [ -z "$CODE_SIGNER_IMAGE" ] || [ -z "$HOST_PWD" ]; then
 	echo "Error: Missing required environment variables" >&2
-	echo "Required: GCLOUD_PROJECT, GOOGLE_APPLICATION_CREDENTIALS, HOST_PWD" >&2
+	echo "Required: GCLOUD_PROJECT, GOOGLE_APPLICATION_CREDENTIALS, CODE_SIGNER_SECRETS_DIR, CODE_SIGNER_IMAGE, HOST_PWD" >&2
 	exit 1
 fi
 
@@ -53,9 +53,9 @@ if [ "$os" = "windows" ]; then
 		--rm \
 		-e "GCLOUD_PROJECT=${GCLOUD_PROJECT}" \
 		-e "GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS}" \
-		-v "${HOST_PWD}/.gitlab-secrets:/var/run/secrets/gitlab" \
+		-v "${CODE_SIGNER_SECRETS_DIR}:${CODE_SIGNER_SECRETS_DIR}:ro" \
 		-v "${HOST_PWD}:/work" \
-		registry.gitlab.com/gitlab-com/gl-infra/common-ci-tasks-images/code-signer:1.3.0 \
+		"${CODE_SIGNER_IMAGE}" \
 		sign-windows-binaries --overwrite "/work/${artifact_relative}"
 
 elif [ "$os" = "macos" ]; then
@@ -70,10 +70,10 @@ elif [ "$os" = "macos" ]; then
 		-e "APPSTORE_CONNECT_API_KEY_FILE=${APPSTORE_CONNECT_API_KEY_FILE}" \
 		-e "GCLOUD_PROJECT=${GCLOUD_PROJECT}" \
 		-e "GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS}" \
-		-v "${HOST_PWD}/.gitlab-secrets:/var/run/secrets/gitlab" \
+		-v "${CODE_SIGNER_SECRETS_DIR}:${CODE_SIGNER_SECRETS_DIR}:ro" \
 		-v "${HOST_PWD}:/work" \
 		-v "${APPSTORE_CONNECT_API_KEY_FILE}:${APPSTORE_CONNECT_API_KEY_FILE}" \
-		registry.gitlab.com/gitlab-com/gl-infra/common-ci-tasks-images/code-signer:1.3.0 \
+		"${CODE_SIGNER_IMAGE}" \
 		sign-macos-binaries --overwrite "/work/${artifact_relative}"
 
 else

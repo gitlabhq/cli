@@ -115,12 +115,7 @@ include:
   # injects the SBOM-based analyzer that replaces it. Including both ran two
   # dependency scans per pipeline.
   - template: Jobs/Secret-Detection.gitlab-ci.yml
-  # Used only by .release, which passes these credentials into the
-  # GoReleaser container. The Windows sign jobs use the code-signer component.
-  - project: "gitlab-com/gl-security/security-operations/infrastructure-security-public/oidc-modules"
-    ref: 3.4.0
-    file: templates/gcp_auth.yaml
-  # Signs Windows binaries with GitLab's keys in Google Cloud KMS.
+  # Signs Windows and macOS binaries with GitLab's keys in Google Cloud KMS.
   # See https://gitlab.com/gitlab-com/gl-infra/common-ci-tasks/-/blob/main/code-signer.md
   - component: $CI_SERVER_FQDN/gitlab-com/gl-infra/common-ci-tasks/code-signer@v5.55.0
   # Uses `secrets`, which doesn't work in contributor (fork) MRs, and will not work
@@ -476,11 +471,11 @@ tests:coverage:
     expire_in: 7 days
 
 .release:
-  # The release job still uses oidc-modules, because scripts/sign-binary.sh
-  # reads its /var/run/secrets/gitlab files.
+  # Uses only the credentials part of the component. GoReleaser runs in its
+  # own container, and scripts/sign-binary.sh starts code-signer from its hooks.
   extends:
     - .sign_windows_variables
-    - .google-oidc:auth
+    - .code_signer_auth
   artifacts:
     expire_in: 7 days
   tags:
@@ -500,16 +495,14 @@ tests:coverage:
   needs: [sign_windows_installer]
   dependencies: [sign_windows_installer]
   before_script:
-    - !reference [.google-oidc:auth, before_script]
+    # Writes the credentials under ${CI_PROJECT_DIR}.tmp, in the builds volume
+    # that the docker:dind service shares, so scripts/sign-binary.sh can mount
+    # them into code-signer as is. They are deleted when the script ends.
+    - !reference [.code_signer_auth, before_script]
     - *use_signed_if_available
-    # The OIDC module creates secrets in /var/run/secrets/gitlab, but this
-    # mount is only available on the job container, not the docker:dind
-    # service. Copy these files into the project dir to ensure
-    # all containers can access it.
-    - cp -r /var/run/secrets/gitlab .gitlab-secrets
   after_script:
-    - !reference [.google-oidc:auth, after_script]
-    - rm -rf .gitlab-secrets
+    # Backstop for a canceled or timed-out job.
+    - rm -rf "${CI_PROJECT_DIR}.tmp/code-signer"
 
 build_test:
   extends: .release
@@ -535,6 +528,8 @@ build_test:
       -e GO_VERSION="$GO_VERSION" \
       -e GOTOOLCHAIN="go$GO_VERSION" \
       -e GOOGLE_APPLICATION_CREDENTIALS=$GOOGLE_APPLICATION_CREDENTIALS \
+      -e CODE_SIGNER_SECRETS_DIR=$CODE_SIGNER_SECRETS_DIR \
+      -e CODE_SIGNER_IMAGE=$CODE_SIGNER_IMAGE \
       -e HOST_PWD=$PWD \
       -v $PWD:/go/src/gitlab.com/gitlab-org/cli \
       -v /var/run/docker.sock:/var/run/docker.sock \
@@ -603,6 +598,8 @@ release:
       -e GOTOOLCHAIN="go$GO_VERSION" \
       -e GITLAB_TOKEN=$GITLAB_TOKEN_RELEASE \
       -e GOOGLE_APPLICATION_CREDENTIALS=$GOOGLE_APPLICATION_CREDENTIALS \
+      -e CODE_SIGNER_SECRETS_DIR=$CODE_SIGNER_SECRETS_DIR \
+      -e CODE_SIGNER_IMAGE=$CODE_SIGNER_IMAGE \
       -e HOST_PWD=$PWD \
       -e SLACK_WEBHOOK=$SLACK_WEBHOOK \
       -e SLACK_CHANNEL=$SLACK_CHANNEL \
