@@ -14,6 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -323,4 +324,36 @@ func Test_update_subcommand(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to update note")
 	})
+}
+
+func Test_update_subcommand_editorStartsWithCurrentBody(t *testing.T) {
+	testClient := gitlabtesting.NewTestClient(t)
+	mockMR1(t, testClient)
+
+	testClient.MockDiscussions.EXPECT().
+		ListMergeRequestDiscussions("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+		Return(makeDiscussions(), nil, nil)
+
+	testClient.MockDiscussions.EXPECT().
+		UpdateMergeRequestDiscussionNote(
+			"OWNER/REPO",
+			int64(1),
+			"abc12345deadbeef1234567890abcdef12345678",
+			int64(100),
+			gomock.Any(),
+			gomock.Any(),
+		).
+		DoAndReturn(func(_ any, _ int64, _ string, _ int64, opts *gitlab.UpdateMergeRequestDiscussionNoteOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.Note, *gitlab.Response, error) {
+			assert.Equal(t, "First discussion edited", *opts.Body)
+			return &gitlab.Note{ID: 100}, nil, nil
+		})
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmdNote, true,
+		cmdtest.WithGitLabClient(testClient.Client),
+		cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		cmdtest.WithConfig(config.NewFromString(`editor: sh -c 'printf " edited" >> "$0"'`)),
+	)
+
+	_, err := exec(`update 1 100`)
+	require.NoError(t, err)
 }

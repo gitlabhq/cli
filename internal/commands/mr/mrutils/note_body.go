@@ -11,8 +11,8 @@ import (
 
 // NoteBodyFromStdinOrEditor is cmdutils.NoteBodyFromStdinOrEditor with the
 // editor prompt worded for a merge request note.
-func NoteBodyFromStdinOrEditor(ctx context.Context, ios *iostreams.IOStreams, cfg func() config.Config) (string, error) {
-	return cmdutils.NoteBodyFromStdinOrEditor(ctx, ios, cfg, "Note message:", "Enter the note message for the merge request.")
+func NoteBodyFromStdinOrEditor(ctx context.Context, ios *iostreams.IOStreams, cfg func() config.Config, initial string) (string, error) {
+	return cmdutils.NoteBodyFromStdinOrEditor(ctx, ios, cfg, "Note message:", "Enter the note message for the merge request.", initial)
 }
 
 // NotePreview returns body on a single line, cut to 80 runes, for showing

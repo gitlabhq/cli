@@ -14,6 +14,7 @@ import (
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -24,7 +25,10 @@ func TestUpdate(t *testing.T) {
 		name           string
 		args           string
 		stdin          string
+		tty            bool
 		skipIssueFetch bool
+		fetchNote      bool
+		getNoteErr     error
 		wantBody       string
 		updateErr      error
 		wantErr        string
@@ -44,6 +48,14 @@ func TestUpdate(t *testing.T) {
 			name:    "empty body",
 			args:    `1 12345`,
 			wantErr: "aborted: note is empty",
+		},
+		{
+			name:       "note not found at a terminal",
+			args:       `1 12345`,
+			tty:        true,
+			fetchNote:  true,
+			getNoteErr: errors.New("404 Not Found"),
+			wantErr:    "failed to get note 12345 on issue #1: 404 Not Found",
 		},
 		{
 			name:    "empty message flag",
@@ -84,13 +96,19 @@ func TestUpdate(t *testing.T) {
 					Return(&gitlab.Issue{IID: 1, WebURL: "https://gitlab.com/OWNER/REPO/-/issues/1"}, nil, nil)
 			}
 
+			if tc.fetchNote {
+				testClient.MockNotes.EXPECT().
+					GetIssueNote("OWNER/REPO", int64(1), int64(12345), gomock.Any()).
+					Return(&gitlab.Note{Body: "Original comment"}, nil, tc.getNoteErr)
+			}
+
 			if tc.wantBody != "" {
 				testClient.MockNotes.EXPECT().
 					UpdateIssueNote("OWNER/REPO", int64(1), int64(12345), &gitlab.UpdateIssueNoteOptions{Body: new(tc.wantBody)}, gomock.Any()).
 					Return(nil, nil, tc.updateErr)
 			}
 
-			exec := cmdtest.SetupCmdForTest(t, NewCmd, false,
+			exec := cmdtest.SetupCmdForTest(t, NewCmd, tc.tty,
 				cmdtest.WithGitLabClient(testClient.Client),
 				cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
 				cmdtest.WithBaseRepo("OWNER", "REPO", ""),
@@ -106,6 +124,29 @@ func TestUpdate(t *testing.T) {
 			assert.Equal(t, "https://gitlab.com/OWNER/REPO/-/issues/1#note_12345\n", output.String())
 		})
 	}
+}
+
+func TestUpdate_EditorStartsWithCurrentBody(t *testing.T) {
+	testClient := gitlabtesting.NewTestClient(t)
+	testClient.MockIssues.EXPECT().
+		GetIssue("OWNER/REPO", int64(1), gomock.Any()).
+		Return(&gitlab.Issue{IID: 1}, nil, nil)
+	testClient.MockNotes.EXPECT().
+		GetIssueNote("OWNER/REPO", int64(1), int64(12345), gomock.Any()).
+		Return(&gitlab.Note{Body: "Original comment"}, nil, nil)
+	testClient.MockNotes.EXPECT().
+		UpdateIssueNote("OWNER/REPO", int64(1), int64(12345), &gitlab.UpdateIssueNoteOptions{Body: new("Original comment edited")}, gomock.Any()).
+		Return(nil, nil, nil)
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, true,
+		cmdtest.WithGitLabClient(testClient.Client),
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+		cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		cmdtest.WithConfig(config.NewFromString(`editor: sh -c 'printf " edited" >> "$0"'`)),
+	)
+
+	_, err := exec(`1 12345`)
+	require.NoError(t, err)
 }
 
 func TestUpdate_IssueURLOnAnotherHost(t *testing.T) {

@@ -54,7 +54,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Long: heredoc.Docf(`
 			%[1]s<note-id>%[1]s is the numeric ID at the end of the comment's URL, such as %[1]s12345%[1]s in %[1]s.../-/work_items/1#note_12345%[1]s.
 
-			Without %[1]s--message%[1]s, opens an editor at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
+			Without %[1]s--message%[1]s, opens an editor with the current body at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Replace the body of comment 12345 on issue 1
@@ -111,7 +111,16 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 
 	o.body = o.message
 	if !cmd.Flags().Changed("message") {
-		o.body, err = cmdutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.config, "Message:", "Enter the new comment body.")
+		var current string
+		if o.io.IsInTTY {
+			note, _, err := o.client.Notes.GetIssueNote(o.repo.FullName(), o.issue.IID, o.noteID, gitlab.WithContext(cmd.Context()))
+			if err != nil {
+				return fmt.Errorf("failed to get note %d on issue #%d: %w", o.noteID, o.issue.IID, err)
+			}
+			current = note.Body
+		}
+
+		o.body, err = cmdutils.NoteBodyFromStdinOrEditor(cmd.Context(), o.io, o.config, "Message:", "Enter the new comment body.", current)
 		if err != nil {
 			return err
 		}

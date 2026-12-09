@@ -56,7 +56,7 @@ glab mr note update 1 12345 --attach ./screenshot.png
 
 ```plaintext
       --attach stringArray   (EXPERIMENTAL) Upload a file and reference it at the end of the note. Use "-" to read the file from standard input. Repeat the flag to attach multiple files.
-  -m, --message string       New note body. If omitted, opens an editor or reads from stdin.
+  -m, --message string       New note body. If omitted, opens an editor with the current body or reads from stdin.
 ```
 
 ## Options inherited from parent commands

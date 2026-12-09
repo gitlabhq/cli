@@ -55,7 +55,7 @@ func TestNoteBodyFromStdinOrEditor_ReadsStdin(t *testing.T) {
 			ios := testIOStreamsWithStdin(tc.stdin)
 			cfg := func() config.Config { return config.NewFromString("editor: vi") }
 
-			note, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "title", "help text")
+			note, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "title", "help text", "")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, note)
 		})
@@ -74,7 +74,7 @@ func TestNoteBodyFromStdinOrEditor_WrapsReadError(t *testing.T) {
 	)
 	cfg := func() config.Config { return config.NewFromString("editor: vi") }
 
-	body, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "title", "help text")
+	body, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "title", "help text", "")
 
 	require.Error(t, err)
 	require.ErrorIs(t, err, readErr)
@@ -92,8 +92,25 @@ func TestNoteBodyFromStdinOrEditor_PromptsWithTitle(t *testing.T) {
 	defer cancel()
 	cfg := func() config.Config { return config.NewFromString("editor: vi") }
 
-	body, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "Probe title:", "help text")
+	body, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "Probe title:", "help text", "")
 
 	require.NoError(t, err)
 	assert.Equal(t, "typed body", body)
+}
+
+func TestNoteBodyFromStdinOrEditor_OpensEditorWithInitialBody(t *testing.T) {
+	t.Parallel()
+
+	ios := iostreams.New(
+		iostreams.WithStdin(io.NopCloser(strings.NewReader("")), true),
+		iostreams.WithStdout(&strings.Builder{}, true),
+		iostreams.WithStderr(&strings.Builder{}, true),
+	)
+	cfg := func() config.Config { return config.NewFromString(`editor: sh -c 'printf " edited" >> "$0"'`) }
+	initial := "Fix:\r\n\r\n```go\nfunc f() {\n\treturn\n}\n```"
+
+	body, err := NoteBodyFromStdinOrEditor(t.Context(), ios, cfg, "title", "help text", initial)
+
+	require.NoError(t, err)
+	assert.Equal(t, initial+" edited", body)
 }

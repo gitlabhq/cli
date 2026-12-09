@@ -56,7 +56,7 @@ func NewCmdNote(f cmdutils.Factory) *cobra.Command {
 			// Create note (existing behavior)
 			body, _ := cmd.Flags().GetString("message")
 			if strings.TrimSpace(body) == "" {
-				body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), f.IO(), f.Config)
+				body, err = mrutils.NoteBodyFromStdinOrEditor(cmd.Context(), f.IO(), f.Config, "")
 				if err != nil {
 					return err
 				}

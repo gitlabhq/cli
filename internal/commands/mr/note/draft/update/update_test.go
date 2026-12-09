@@ -335,6 +335,26 @@ func TestDraftUpdate(t *testing.T) {
 	})
 }
 
+func TestDraftUpdate_EditorStartsWithCurrentBody(t *testing.T) {
+	tc := setupMR(t)
+	mockGetDraft(tc, &gitlab.DraftNote{ID: 501, Note: "old"})
+	tc.MockDraftNotes.EXPECT().
+		UpdateDraftNote("OWNER/REPO", int64(1), int64(501), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ any, _ int64, _ int64, opts *gitlab.UpdateDraftNoteOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.DraftNote, *gitlab.Response, error) {
+			assert.Equal(t, "old edited", *opts.Note)
+			return &gitlab.DraftNote{ID: 501}, nil, nil
+		})
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, true,
+		cmdtest.WithGitLabClient(tc.Client),
+		cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		cmdtest.WithConfig(config.NewFromString(`editor: sh -c 'printf " edited" >> "$0"'`)),
+	)
+
+	_, err := exec(`1 501`)
+	require.NoError(t, err)
+}
+
 func mockGetDraft(tc *gitlabtesting.TestClient, draft *gitlab.DraftNote) {
 	tc.MockDraftNotes.EXPECT().
 		GetDraftNote("OWNER/REPO", int64(1), draft.ID, gomock.Any()).
