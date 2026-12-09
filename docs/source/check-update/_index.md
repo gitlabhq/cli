@@ -22,6 +22,8 @@ even if the previous check was less than 24 hours ago.
 When glab runs this check automatically after other commands, it
 checks for updates at most once every 24 hours.
 
+When glab runs under a coding agent, the automatic check also prints a one-line notice if installed agent skills are out of date. It prints at most once every 24 hours, or after every command if glab can't save its configuration, for example in a read-only sandbox. There it lists only skills installed in the project, which the agent can update. The notice follows the `notify_skill_updates` setting.
+
 When you run this command, glab also reports updates for the GitLab Duo CLI, GitLab Orbit CLI, and GitLab Endpoint Agent Platform (Linux only) binaries, if they are installed.
 
 To turn off the automatic update check, run

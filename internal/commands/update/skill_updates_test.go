@@ -154,3 +154,38 @@ func TestWriteSkillUpdateBlock_leadingBlankLineSeparatesFromPriorOutput(t *testi
 	assert.True(t, strings.HasPrefix(stderr.String(), "\n"),
 		"block should begin with a blank line so it doesn't cram against preceding stderr output")
 }
+
+func TestWriteAgentSkillUpdateLine(t *testing.T) {
+	ios, _, _, stderr := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(false))
+
+	writeAgentSkillUpdateLine(ios, nil)
+	assert.Empty(t, stderr.String())
+
+	writeAgentSkillUpdateLine(ios, []string{"glab"})
+	assert.Equal(t, "[glab] Installed agent skills are out of date: glab. Suggested command: glab skills update glab\n", stderr.String())
+
+	stderr.Reset()
+	writeAgentSkillUpdateLine(ios, []string{"glab", "glab-stack"})
+	assert.Equal(t, "[glab] Installed agent skills are out of date: glab, glab-stack. Suggested command: glab skills update --all\n", stderr.String())
+}
+
+func TestDedupeNames(t *testing.T) {
+	assert.Empty(t, dedupeNames())
+	assert.Empty(t, dedupeNames(nil, nil))
+	assert.Equal(t, []string{"b", "a", "c"}, dedupeNames([]string{"b", "a"}, []string{"a", "c", "b"}))
+}
+
+func TestProjectSkillsOnly(t *testing.T) {
+	t.Parallel()
+
+	discover := projectSkillsOnly(stubDiscovered([]installed.Skill{
+		{Name: "a", Scope: installed.ScopeProject},
+		{Name: "b", Scope: installed.ScopeGlobal},
+	}))
+	got, err := discover()
+	require.NoError(t, err)
+	assert.Equal(t, []installed.Skill{{Name: "a", Scope: installed.ScopeProject}}, got)
+
+	_, err = projectSkillsOnly(func() ([]installed.Skill, error) { return nil, errors.New("boom") })()
+	require.EqualError(t, err, "boom")
+}

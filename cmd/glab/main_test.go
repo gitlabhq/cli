@@ -215,6 +215,8 @@ func TestMain_isUpdateCheckEnabled(t *testing.T) {
 			// Set environment variable if specified
 			if tt.envValue != "" {
 				t.Setenv("GLAB_CHECK_UPDATE", tt.envValue)
+			} else {
+				cmdtest.UnsetEnv(t, "GLAB_CHECK_UPDATE")
 			}
 
 			ios, _, _, _ := cmdtest.TestIOStreams()

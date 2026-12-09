@@ -23,6 +23,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/skills/installed"
+	"gitlab.com/gitlab-org/cli/internal/commands/skills/skill"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -388,6 +389,8 @@ func Test_isEnvForcingUpdate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.envVarKey != "" {
 				t.Setenv(tt.envVarKey, tt.envVarVal)
+			} else {
+				cmdtest.UnsetEnv(t, "GLAB_CHECK_UPDATE")
 			}
 
 			assert.Equal(t, tt.forceUpdate, isEnvForcingUpdate())
@@ -466,6 +469,8 @@ func Test_checkLastUpdate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.envVarKey != "" {
 				t.Setenv(tt.envVarKey, tt.envVarVal)
+			} else {
+				cmdtest.UnsetEnv(t, "GLAB_CHECK_UPDATE")
 			}
 
 			dir := t.TempDir()
@@ -480,7 +485,7 @@ func Test_checkLastUpdate(t *testing.T) {
 				},
 			)
 
-			result, err := checkLastUpdate(f, false)
+			result, _, err := checkLastUpdate(f, false, false)
 
 			if tt.expectError {
 				require.Error(t, err)
@@ -583,4 +588,284 @@ func TestPrintUpdateError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failingWriteConfig simulates a read-only config directory.
+type failingWriteConfig struct {
+	config.Config
+}
+
+func (failingWriteConfig) Write() error { return errors.New("read-only file system") }
+
+func mockLatestRelease(t *testing.T) cmdtest.FactoryOption {
+	t.Helper()
+	return mockReleaseResult(t, []*gitlab.Release{{TagName: "v1.11.1", Name: "v1.11.1"}}, nil)
+}
+
+func mockReleaseResult(t *testing.T, releases []*gitlab.Release, err error) cmdtest.FactoryOption {
+	t.Helper()
+	testClient := gitlabtesting.NewTestClient(t)
+	testClient.MockReleases.EXPECT().
+		ListReleases("gitlab-org/cli", gomock.Any()).
+		Return(releases, nil, err)
+	return cmdtest.WithGitLabComClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client)))
+}
+
+// remoteGetter returns a remote skill getter that serves the same upstream files for every skill.
+func remoteGetter(files map[string][]byte) RemoteSkillGetter {
+	return func(name string) (skill.Skill, error) {
+		return skill.Skill{Name: name, Source: skill.SourceRemote, Files: files}, nil
+	}
+}
+
+func remoteStale(name string) installed.Skill {
+	files := map[string][]byte{"SKILL.md": []byte("stale remote")}
+	return installed.Skill{Name: name, Source: skill.SourceRemote, Files: files, Hash: skill.ContentHash(files)}
+}
+
+func TestCheckUpdate_agentSkillLine(t *testing.T) {
+	name := firstBundledName(t)
+	line := "[glab] Installed agent skills are out of date: " + name + ". Suggested command: glab skills update " + name + "\n"
+
+	t.Run("agent gets the line", func(t *testing.T) {
+		discover := stubDiscovered([]installed.Skill{bundledStale(name)})
+		exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover)), false,
+			mockLatestRelease(t),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		output, err := exec("")
+		require.NoError(t, err)
+		assert.Equal(t, "You are using the latest version of glab\n"+line, output.Stderr())
+	})
+
+	t.Run("human gets no agent line", func(t *testing.T) {
+		discover := stubDiscovered([]installed.Skill{bundledStale(name)})
+		exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover)), false,
+			mockLatestRelease(t),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1"}))
+		output, err := exec("")
+		require.NoError(t, err)
+		assert.Equal(t, "You are using the latest version of glab\n", output.Stderr())
+	})
+
+	t.Run("bundled and remote are combined and de-duplicated", func(t *testing.T) {
+		discover := stubDiscovered([]installed.Skill{bundledStale(name), remoteStale("orbit"), remoteStale(name)})
+		ios, _, _, stderr := cmdtest.TestIOStreams()
+		f := cmdtest.NewTestFactory(ios,
+			mockLatestRelease(t),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		require.NoError(t, checkUpdate(f, false, true, resolveCheckUpdateOptions(
+			WithSkillDiscoverer(discover),
+			WithRemoteSkillGetter(remoteGetter(map[string][]byte{"SKILL.md": []byte("upstream")})),
+		)))
+		assert.Equal(t,
+			"You are using the latest version of glab\n"+
+				"[glab] Installed agent skills are out of date: "+name+", orbit. Suggested command: glab skills update --all\n",
+			stderr.String())
+	})
+
+	t.Run("agent scans installed skills once per check", func(t *testing.T) {
+		calls := 0
+		discover := func() ([]installed.Skill, error) {
+			calls++
+			return []installed.Skill{bundledStale(name), remoteStale("orbit")}, nil
+		}
+		ios, _, _, stderr := cmdtest.TestIOStreams()
+		f := cmdtest.NewTestFactory(ios,
+			mockLatestRelease(t),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		require.NoError(t, checkUpdate(f, true, true, resolveCheckUpdateOptions(
+			WithSkillDiscoverer(discover),
+			WithRemoteSkillGetter(remoteGetter(map[string][]byte{"SKILL.md": []byte("upstream")})),
+		)))
+		assert.Equal(t, 1, calls)
+		assert.Contains(t, stderr.String(), "out of date: "+name+", orbit.")
+	})
+
+	t.Run("notify_skill_updates=false suppresses the line", func(t *testing.T) {
+		discover := stubDiscovered([]installed.Skill{bundledStale(name)})
+		cfg := config.NewBlankConfig()
+		require.NoError(t, cfg.Set("", "notify_skill_updates", "false"))
+		exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover)), false,
+			mockLatestRelease(t),
+			cmdtest.WithConfig(cfg),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		output, err := exec("")
+		require.NoError(t, err)
+		assert.Equal(t, "You are using the latest version of glab\n", output.Stderr())
+	})
+}
+
+func TestCheckUpdate_agentSkillLine_releaseFailure(t *testing.T) {
+	name := firstBundledName(t)
+	line := "[glab] Installed agent skills are out of date: " + name + ". Suggested command: glab skills update " + name + "\n"
+
+	tests := []struct {
+		name     string
+		releases []*gitlab.Release
+		err      error
+		wantErr  string
+	}{
+		{name: "release fetch fails", err: errors.New("boom"), wantErr: "failed checking for glab updates: boom"},
+		{name: "empty release list", releases: []*gitlab.Release{}, wantErr: "no release found for glab"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			discover := stubDiscovered([]installed.Skill{bundledStale(name)})
+			exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover)), false,
+				mockReleaseResult(t, tc.releases, tc.err),
+				cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+			output, err := exec("")
+			require.Error(t, err)
+			assert.Equal(t, tc.wantErr, err.Error())
+			assert.Equal(t, line, output.Stderr())
+		})
+	}
+}
+
+func TestCheckUpdate_skipsRemoteSkillsOnReleaseFailure(t *testing.T) {
+	name := firstBundledName(t)
+
+	tests := []struct {
+		name       string
+		agent      string
+		wantStderr string
+	}{
+		{name: "human", wantStderr: ""},
+		{
+			name:       "agent still gets bundled skills",
+			agent:      "claude-code",
+			wantStderr: "[glab] Installed agent skills are out of date: " + name + ". Suggested command: glab skills update " + name + "\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			discover := stubDiscovered([]installed.Skill{bundledStale(name), remoteStale("orbit")})
+			ios, _, _, stderr := cmdtest.TestIOStreams()
+			f := cmdtest.NewTestFactory(ios,
+				mockReleaseResult(t, nil, errors.New("boom")),
+				cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: tc.agent}))
+
+			err := checkUpdate(f, false, true, resolveCheckUpdateOptions(
+				WithSkillDiscoverer(discover),
+				WithRemoteSkillGetter(func(name string) (skill.Skill, error) {
+					t.Errorf("remote skill lookup for %q must not run after a release failure", name)
+					return skill.Skill{}, errors.New("unexpected")
+				}),
+			))
+			require.EqualError(t, err, "failed checking for glab updates: boom")
+			assert.Equal(t, tc.wantStderr, stderr.String())
+		})
+	}
+}
+
+func TestCheckUpdate_withinThrottleWindow(t *testing.T) {
+	cmdtest.UnsetEnv(t, "GLAB_CHECK_UPDATE")
+	name := firstBundledName(t)
+	// A recent timestamp means the throttle is closed; no release mock is set,
+	// so any release lookup would fail the test.
+	cfg := config.NewFromStringInDir("last_update_check_timestamp: "+time.Now().Add(-time.Hour).Format(time.RFC3339), t.TempDir())
+	discover := stubDiscovered([]installed.Skill{bundledStale(name)})
+	ios, _, _, stderr := cmdtest.TestIOStreams()
+	f := cmdtest.NewTestFactory(ios,
+		cmdtest.WithConfig(cfg),
+		cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+
+	require.NoError(t, checkUpdate(f, true, false, resolveCheckUpdateOptions(WithSkillDiscoverer(discover))))
+	assert.Empty(t, stderr.String())
+}
+
+func TestCheckUpdate_timestampWriteFailure(t *testing.T) {
+	cmdtest.UnsetEnv(t, "GLAB_CHECK_UPDATE")
+	name := firstBundledName(t)
+	line := "[glab] Installed agent skills are out of date: " + name + ". Suggested command: glab skills update " + name + "\n"
+
+	t.Run("automatic agent check makes no network calls and reports only project skills", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			scope      installed.Scope
+			wantStderr string
+		}{
+			{name: "project skill", scope: installed.ScopeProject, wantStderr: line},
+			{name: "global skill", scope: installed.ScopeGlobal, wantStderr: ""},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				stale := bundledStale(name)
+				stale.Scope = tc.scope
+				orbit := remoteStale("orbit")
+				orbit.Scope = installed.ScopeProject
+				ios, _, _, stderr := cmdtest.TestIOStreams()
+				f := cmdtest.NewTestFactory(ios,
+					cmdtest.WithConfig(failingWriteConfig{config.NewBlankConfig()}),
+					cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+				f.GitLabComClientStub = func() (*api.Client, error) {
+					t.Error("release fetch must be skipped when the timestamp can't be saved")
+					return nil, errors.New("unexpected")
+				}
+				err := checkUpdate(f, true, false, resolveCheckUpdateOptions(
+					WithSkillDiscoverer(stubDiscovered([]installed.Skill{stale, orbit})),
+					WithRemoteSkillGetter(func(n string) (skill.Skill, error) {
+						t.Errorf("remote skill lookup for %q must be skipped when the timestamp can't be saved", n)
+						return skill.Skill{}, errors.New("unexpected")
+					}),
+				))
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantStderr, stderr.String())
+			})
+		}
+	})
+
+	t.Run("explicit check still looks up the release", func(t *testing.T) {
+		project := bundledStale(name)
+		project.Scope = installed.ScopeProject
+		global := remoteStale("orbit")
+		global.Scope = installed.ScopeGlobal
+		discover := stubDiscovered([]installed.Skill{project, global})
+		exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover), WithRemoteSkillGetter(func(n string) (skill.Skill, error) {
+			t.Errorf("remote skill lookup for global skill %q must be skipped when the timestamp can't be saved", n)
+			return skill.Skill{}, errors.New("unexpected")
+		})), false,
+			mockLatestRelease(t),
+			cmdtest.WithConfig(failingWriteConfig{config.NewBlankConfig()}),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		output, err := exec("")
+		require.NoError(t, err)
+		assert.Equal(t,
+			"You are using the latest version of glab\n"+
+				"[glab] Installed agent skills are out of date: "+name+". Suggested command: glab skills update "+name+"\n",
+			output.Stderr())
+	})
+
+	t.Run("GLAB_CHECK_UPDATE still looks up the release", func(t *testing.T) {
+		t.Setenv("GLAB_CHECK_UPDATE", "true")
+		project := bundledStale(name)
+		project.Scope = installed.ScopeProject
+		global := remoteStale("orbit")
+		global.Scope = installed.ScopeGlobal
+		ios, _, _, stderr := cmdtest.TestIOStreams()
+		f := cmdtest.NewTestFactory(ios,
+			mockLatestRelease(t),
+			cmdtest.WithConfig(failingWriteConfig{config.NewBlankConfig()}),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1", CodingAgent: "claude-code"}))
+		err := checkUpdate(f, false, false, resolveCheckUpdateOptions(
+			WithSkillDiscoverer(stubDiscovered([]installed.Skill{project, global})),
+			WithRemoteSkillGetter(func(n string) (skill.Skill, error) {
+				t.Errorf("remote skill lookup for global skill %q must be skipped when the timestamp can't be saved", n)
+				return skill.Skill{}, errors.New("unexpected")
+			}),
+		))
+		require.NoError(t, err)
+		assert.Equal(t, "You are using the latest version of glab\n"+line, stderr.String())
+	})
+
+	t.Run("human still gets the error", func(t *testing.T) {
+		discover := stubDiscovered(nil)
+		cfg := failingWriteConfig{config.NewBlankConfig()}
+		exec := cmdtest.SetupCmdForTest(t, newTestCheckUpdateCmd(WithSkillDiscoverer(discover)), false,
+			cmdtest.WithConfig(cfg),
+			cmdtest.WithBuildInfo(api.BuildInfo{Version: "v1.11.1"}))
+		_, err := exec("")
+		require.Error(t, err)
+		assert.Equal(t, "read-only file system", err.Error())
+	})
 }
