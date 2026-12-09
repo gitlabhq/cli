@@ -74,7 +74,7 @@ func NewCmdCredentialHelper(f cmdutils.Factory) *cobra.Command {
 			// Only the default host's transport is used here. Each registry
 			// lookup reads its own host's credentials, so a missing default-host
 			// token must not block a registry on another host.
-			apiClient, err := api.NewClientFromConfig(f.DefaultHostname(), f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutAuthentication())
+			apiClient, err := api.NewClientFromConfig(f.DefaultHostname(), f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutAuthentication(), api.WithHTTPDebugWriter(f.HTTPDebugWriter()))
 			if err != nil {
 				return err
 			}
@@ -82,11 +82,12 @@ func NewCmdCredentialHelper(f cmdutils.Factory) *cobra.Command {
 			httpClient := apiClient.HTTPClient()
 
 			credHelper := Helper{
-				client:    httpClient,
-				cfg:       f.Config(),
-				io:        f.IO(),
-				userAgent: f.BuildInfo().UserAgent(),
-				ctx:       cmd.Context(),
+				client:          httpClient,
+				cfg:             f.Config(),
+				io:              f.IO(),
+				userAgent:       f.BuildInfo().UserAgent(),
+				httpDebugWriter: f.HTTPDebugWriter(),
+				ctx:             cmd.Context(),
 			}
 
 			action := args[0]

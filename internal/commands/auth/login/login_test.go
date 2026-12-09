@@ -1062,8 +1062,10 @@ func Test_deviceLoginWithKeyringAndNoStoredToken(t *testing.T) {
 	require.NoError(t, cfg.Set(hostname, "client_id", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
 	require.NoError(t, cfg.Set(hostname, "skip_tls_verify", "true"))
 
+	var debug bytes.Buffer
 	exec := cmdtest.SetupCmdForTest(t, NewCmdLogin, false,
 		cmdtest.WithConfig(cfg),
+		cmdtest.WithHTTPDebugWriter(&debug),
 		cmdtest.WithApiClientFunc(func(repoHost string) (*api.Client, error) {
 			return api.NewClientFromConfig(repoHost, cfg, false, "test-agent")
 		}),
@@ -1073,6 +1075,7 @@ func Test_deviceLoginWithKeyringAndNoStoredToken(t *testing.T) {
 	require.ErrorContains(t, err, "failed to start device authorization")
 	require.Len(t, requests, 1)
 	assert.Equal(t, "/oauth/authorize_device", <-requests)
+	assert.Contains(t, debug.String(), "/oauth/authorize_device")
 
 	useKeyring, _ := cfg.Get(hostname, "use_keyring")
 	assert.Equal(t, "true", useKeyring)

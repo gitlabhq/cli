@@ -3,8 +3,13 @@
 package docker
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker-credential-helpers/credentials"
 	"github.com/stretchr/testify/assert"
@@ -16,6 +21,38 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
+
+func TestCredentialHelperHTTPDebugDuringOAuthRefresh(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/oauth/token", r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "https://")
+	registry := "registry.gitlab.example.com"
+	cfg := config.NewBlankConfigInDir(t.TempDir())
+	for key, value := range map[string]string{
+		"client_id":                  "test-client",
+		"container_registry_domains": registry,
+		"is_oauth2":                  "true",
+		"oauth2_expiry_date":         time.Now().Add(-time.Hour).Format(time.RFC3339),
+		"oauth2_refresh_token":       "test-refresh-token",
+		"skip_tls_verify":            "true",
+		"token":                      "old-token",
+		"user":                       "test-user",
+	} {
+		require.NoError(t, cfg.Set(host, key, value))
+	}
+	var debug bytes.Buffer
+	exec := cmdtest.SetupCmdForTest(t, NewCmdCredentialHelper, false,
+		cmdtest.WithDefaultHostname(host), cmdtest.WithConfig(cfg),
+		cmdtest.WithStdin(registry), cmdtest.WithHTTPDebugWriter(&debug))
+
+	_, err := exec("get")
+	require.ErrorContains(t, err, "refreshing oauth2 token")
+	assert.Contains(t, debug.String(), "/oauth/token")
+	assert.NotContains(t, debug.String(), "test-refresh-token")
+}
 
 func TestCredentialHelper_DefaultHostMissingKeyringToken(t *testing.T) {
 	keyring.MockInit()

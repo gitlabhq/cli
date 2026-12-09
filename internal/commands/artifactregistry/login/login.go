@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -295,9 +296,9 @@ type aptHost struct {
 // certificate, but never its skip_tls_verify. The registry is another host,
 // and these requests decide which keys apt trusts as root, so an unverified
 // connection would let anyone on the path pick them.
-func newRegistryAPIClient(cfg config.Config, userAgent string) func(repoHost string) (*api.Client, error) {
+func newRegistryAPIClient(cfg config.Config, userAgent string, debug io.Writer) func(repoHost string) (*api.Client, error) {
 	return func(repoHost string) (*api.Client, error) {
-		return api.NewClientFromConfig(repoHost, cfg, false, userAgent, api.WithoutAuthentication(), api.WithVerifiedTLS())
+		return api.NewClientFromConfig(repoHost, cfg, false, userAgent, api.WithoutAuthentication(), api.WithVerifiedTLS(), api.WithHTTPDebugWriter(debug))
 	}
 }
 
@@ -326,11 +327,11 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 		// success and then 401s on every pull, and the reverse fails a login
 		// that would have worked.
 		credHelperApiClient: func(repoHost string) (*api.Client, error) {
-			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutTokenFromEnvironment())
+			return api.NewClientFromConfig(repoHost, f.Config(), false, f.BuildInfo().UserAgent(), api.WithoutTokenFromEnvironment(), api.WithHTTPDebugWriter(f.HTTPDebugWriter()))
 		},
-		registryAPIClient: newRegistryAPIClient(f.Config(), f.BuildInfo().UserAgent()),
+		registryAPIClient: newRegistryAPIClient(f.Config(), f.BuildInfo().UserAgent(), f.HTTPDebugWriter()),
 		bareClient: func(repoHost string) (*api.Client, error) {
-			return artifactregistry.NewBareClient(repoHost, f.Config(), f.BuildInfo().UserAgent())
+			return artifactregistry.NewBareClient(repoHost, f.Config(), f.BuildInfo().UserAgent(), api.WithHTTPDebugWriter(f.HTTPDebugWriter()))
 		},
 		cfg:             f.Config(),
 		defaultHostname: f.DefaultHostname(),

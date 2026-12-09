@@ -33,7 +33,7 @@ func TestFactory_ResolveHostNameFromConfig(t *testing.T) {
 	`))
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.example.com", f.defaultHostname)
@@ -48,7 +48,7 @@ func TestFactory_ResolveHostNameFromEnv(t *testing.T) {
 	`))
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.example.com", f.defaultHostname)
@@ -60,7 +60,7 @@ func TestFactory_ResolveToGitLabComByDefault(t *testing.T) {
 	cfg := config.NewBlankConfig()
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.com", f.defaultHostname)
@@ -107,7 +107,7 @@ func TestFactory_GitLabClientUsesCorrectHost(t *testing.T) {
 			}
 
 			// WHEN
-			f := NewFactory(nil, false, tt.cfg, api.BuildInfo{})
+			f := NewFactory(iostreams.New(), false, tt.cfg, api.BuildInfo{})
 			c, err := f.GitLabClient()
 			require.NoError(t, err)
 
@@ -138,7 +138,7 @@ func TestFactory_ApiClientsReuseConnection(t *testing.T) {
     token: glpat-test
     skip_tls_verify: true
 `, host, host))
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// WHEN
 	for range 2 {
@@ -166,7 +166,7 @@ func TestFactory_ConfigHostDoesNotOverrideRemote(t *testing.T) {
 	`))
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.com", f.DefaultHostname())
@@ -189,7 +189,7 @@ func TestFactory_EnvHostOverridesRemote(t *testing.T) {
 	cfg := config.NewBlankConfig()
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.example.com", f.DefaultHostname())
@@ -213,13 +213,22 @@ func TestFactory_CIHostOverridesRemote(t *testing.T) {
 	cfg := config.NewBlankConfig()
 
 	// WHEN
-	f := NewFactory(nil, false, cfg, api.BuildInfo{})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{})
 
 	// THEN
 	assert.Equal(t, "gitlab.example.com", f.DefaultHostname())
 	_, err := f.BaseRepo()
 	require.ErrorContains(t, err, "correspond to the CI_SERVER_FQDN environment variable")
 	require.ErrorContains(t, err, "CI_SERVER_FQDN is currently set to gitlab.example.com")
+}
+
+func TestFactory_HTTPDebugHandlesNilIOStreams(t *testing.T) {
+	isolateHost(t)
+	t.Setenv("GLAB_DEBUG_HTTP", "true")
+
+	assert.NotPanics(t, func() {
+		NewFactory(nil, false, config.NewBlankConfig(), api.BuildInfo{})
+	})
 }
 
 func TestFactory_BaseRepoOutsideGitRepoSuggestsRepoFlag(t *testing.T) {
@@ -405,7 +414,7 @@ func TestFactory_GitLabComClient(t *testing.T) {
 	t.Setenv("GITLAB_TOKEN", "env-token")
 	t.Setenv("GITLAB_API_HOST", "gitlab.example.com")
 	cfg := config.NewBlankConfig()
-	f := NewFactory(nil, false, cfg, api.BuildInfo{Version: "1.0.0"})
+	f := NewFactory(iostreams.New(), false, cfg, api.BuildInfo{Version: "1.0.0"})
 
 	client, err := f.GitLabComClient()
 	require.NoError(t, err)

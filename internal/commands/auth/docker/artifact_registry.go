@@ -39,7 +39,7 @@ func (h *Helper) getArtifactRegistryToken(ctx context.Context, registryURL strin
 	// that inherits the user's shell environment, so a stray
 	// GITLAB_TOKEN/GITLAB_ACCESS_TOKEN must not decide which identity mints
 	// the artifact-registry token.
-	apiClient, err := api.NewClientFromConfig(hostname, h.cfg, false, h.userAgent, api.WithoutTokenFromEnvironment())
+	apiClient, err := api.NewClientFromConfig(hostname, h.cfg, false, h.userAgent, api.WithoutTokenFromEnvironment(), api.WithHTTPDebugWriter(h.httpDebugWriter))
 	if err != nil {
 		return "", "", fmt.Errorf("failed to build artifact registry API client for %q: %w", hostname, err)
 	}
