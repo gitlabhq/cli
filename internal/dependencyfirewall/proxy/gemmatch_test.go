@@ -25,6 +25,41 @@ func TestGemMatchDownload(t *testing.T) {
 	assert.Equal(t, policy.Download, m.Operation)
 }
 
+func TestGemMatchDownloadFromDownloadsDir(t *testing.T) {
+	t.Parallel()
+	// rubygems.org serves the same gem file from "/downloads/" as from
+	// "/gems/", so a download there carries the same coordinate.
+	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/downloads/rails-7.1.3.gem"))
+	assert.True(t, m.Matched)
+	assert.Equal(t, policy.Coordinate{Ecosystem: "gem", Name: "rails", Version: "7.1.3"}, m.Coordinate)
+	assert.Equal(t, policy.Download, m.Operation)
+}
+
+func TestGemDownloadDirMustBeImmediateParent(t *testing.T) {
+	t.Parallel()
+	// As with "gems", "downloads" must be the .gem file's immediate parent
+	// directory, not merely an ancestor.
+	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/downloads/subdir/rails-7.1.3.gem"))
+	assert.False(t, m.Matched, "downloads must be the immediate parent directory of the .gem file")
+}
+
+func TestGemDownloadsDirIsRootOnly(t *testing.T) {
+	t.Parallel()
+	// rubygems.org serves "downloads/" only at the root. GemMatcher is part of
+	// DefaultMatchers, so the job-wide proxy runs it against every host the job
+	// talks to: a "downloads" directory under a mirror prefix, or inside a
+	// GitLab release asset path, is not a gem download and must not be claimed
+	// as one.
+	for _, path := range []string{
+		"/mirror/rubygems/downloads/rails-7.1.3.gem",
+		"/-/releases/v1.0/downloads/mytool-1.0.0.gem",
+		"/-/releases/v1.0/downloads/mytool-latest.gem",
+	} {
+		m := GemMatcher{}.Match(rubygem(http.MethodGet, path))
+		assert.False(t, m.Matched, path)
+	}
+}
+
 func TestGemMatchPlatformSuffix(t *testing.T) {
 	t.Parallel()
 	m := GemMatcher{}.Match(rubygem(http.MethodGet, "/gems/nokogiri-1.16.0-x86_64-linux.gem"))
@@ -140,5 +175,47 @@ func TestGemDownloadWithoutVersionTokenFailsClosed(t *testing.T) {
 		m := GemMatcher{}.Match(rubygem(http.MethodGet, "/gems/"+file))
 		assert.True(t, m.Matched, file)
 		assert.False(t, m.Pass, file)
+	}
+}
+
+func TestGemDownloadDirs(t *testing.T) {
+	t.Parallel()
+	// Every directory rubygems.org serves gem downloads from must behave the
+	// same way: a plain download matches, a download below a subdirectory does
+	// not match, and an unparseable filename fails closed. A directory matches
+	// under a mirror prefix only when gemDownloadDirs says it does, since
+	// rubygems.org serves "downloads/" only at the root. Driving the table from
+	// gemDownloadDirs means a directory added later is covered too.
+	for _, d := range gemDownloadDirs {
+		t.Run(d.dir, func(t *testing.T) {
+			t.Parallel()
+			want := policy.Coordinate{Ecosystem: "gem", Name: "rails", Version: "7.1.3"}
+			for _, tc := range []struct {
+				name    string
+				path    string
+				matched bool
+				pass    bool
+				want    policy.Coordinate
+			}{
+				{name: "plain download", path: "/" + d.dir + "/rails-7.1.3.gem", matched: true, pass: true, want: want},
+				{name: "under mount prefix", path: "/mirror/rubygems/" + d.dir + "/rails-7.1.3.gem", matched: d.mirrorPrefix, pass: d.mirrorPrefix, want: want},
+				{name: "below subdirectory", path: "/" + d.dir + "/subdir/rails-7.1.3.gem", matched: false},
+				{name: "unparseable filename fails closed", path: "/" + d.dir + "/rails.gem", matched: true, pass: false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					m := GemMatcher{}.Match(rubygem(http.MethodGet, tc.path))
+					assert.Equal(t, tc.matched, m.Matched, tc.path)
+					if !tc.matched {
+						return
+					}
+					assert.Equal(t, tc.pass, m.Pass, tc.path)
+					if tc.pass {
+						assert.Equal(t, tc.want, m.Coordinate, tc.path)
+						assert.Equal(t, policy.Download, m.Operation, tc.path)
+					}
+				})
+			}
+		})
 	}
 }

@@ -7,13 +7,41 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/policy"
 )
 
-// GemMatcher recognizes RubyGems downloads ("/gems/<name>-<version>.gem")
-// and pushes (POST "/api/v1/gems"). The push body carries the gem binary,
-// so the upload coordinate has an empty Name/Version; the checker still
-// receives an Upload request for a package-level decision.
+// GemMatcher recognizes RubyGems downloads ("/gems/<name>-<version>.gem"
+// and "/downloads/<name>-<version>.gem") and pushes (POST "/api/v1/gems").
+// The push body carries the gem binary, so the upload coordinate has an
+// empty Name/Version; the checker still receives an Upload request for a
+// package-level decision.
 type GemMatcher struct{}
 
 const gemSuffix = ".gem"
+
+// gemDownloadDirs are the directories rubygems.org serves gem downloads from.
+// "/gems/<name>-<version>.gem" and "/downloads/<name>-<version>.gem" return
+// the same file. Each entry records whether a mirror path prefix in front of
+// the directory still matches: mirrors serve "gems/" under a prefix, but
+// rubygems.org serves "downloads/" only at the root.
+var gemDownloadDirs = []struct {
+	dir          string
+	mirrorPrefix bool
+}{
+	{dir: "gems", mirrorPrefix: true},
+	{dir: "downloads", mirrorPrefix: false},
+}
+
+// isGemDownloadDir reports whether dir is a gem download directory. GemMatcher
+// is in DefaultMatchers, so on the job-wide proxy it sees every host the job
+// talks to, where "downloads" is a common directory name: only rubygems.org's
+// root "downloads/" is a gem download, while "gems" also matches under a
+// mirror prefix.
+func isGemDownloadDir(dir string) bool {
+	for _, d := range gemDownloadDirs {
+		if dir == d.dir || (d.mirrorPrefix && strings.HasSuffix(dir, "/"+d.dir)) {
+			return true
+		}
+	}
+	return false
+}
 
 func (GemMatcher) Match(req *http.Request) Match {
 	if req == nil {
@@ -42,19 +70,19 @@ func (GemMatcher) Match(req *http.Request) Match {
 	if _, after, ok := strings.CutLast(path, "/"); ok {
 		file = after
 	}
-	// Only the "gems/" directory serves .gem downloads; guard against
-	// matching unrelated ".gem" paths. Require "gems" to be the file's
-	// immediate parent directory, not merely present anywhere in the path,
-	// so a path like "vendor/gems/subdir/rails-7.1.3.gem" does not match.
+	// Require a download directory to be the file's immediate parent, not
+	// merely present anywhere in the path, so a path like
+	// "vendor/gems/subdir/rails-7.1.3.gem" does not match.
 	dir := strings.TrimSuffix(strings.TrimSuffix(path, file), "/")
-	if dir != "gems" && !strings.HasSuffix(dir, "/gems") {
+	if !isGemDownloadDir(dir) {
 		return Match{}
 	}
 	splits := splitGemNameVersion(strings.TrimSuffix(file, gemSuffix))
 	if len(splits) == 0 || len(splits) > gemMaxSplits {
-		// The ".gem" file sits directly under a "gems/" directory, so it is a
-		// recognized gem download; a filename with no reading, or too many to check,
-		// fails closed rather than forwarding it uninspected.
+		// The ".gem" file sits directly under a "gems/" or "downloads/"
+		// directory, so it is a recognized gem download; a filename with no
+		// reading, or too many to check, fails closed rather than forwarding it
+		// uninspected.
 		return unparseableMatch("gem", policy.Download, "unparseable gem download filename")
 	}
 	var alternates []policy.Coordinate
