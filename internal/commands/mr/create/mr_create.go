@@ -114,9 +114,9 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 		Use:   "create",
 		Short: `Create a new merge request.`,
 		Long: heredoc.Docf(`
-			Defaults to the current branch as the source branch. Use %[1]s--fill%[1]s
-			to automatically fill the title and description from the commit history. Use
-			%[1]s--draft%[1]s to create a draft merge request.
+			Uses the current branch as the source branch by default. With %[1]s--related-issue%[1]s, creates a source branch from the target branch unless you set %[1]s--source-branch%[1]s.
+
+			Use %[1]s--fill%[1]s to automatically fill the title and description from the commit history. Use %[1]s--draft%[1]s to create a draft merge request.
 
 			%[1]s--attach%[1]s uploads a file and references it at the end of the description. Repeat the flag for more than one file, or pass %[1]s-%[1]s to read the file from standard input. Files upload to the target project, so the references resolve even for a merge request from a fork.
 			%[2]s
@@ -144,6 +144,11 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 
 			# Fill from commits without pushing, for a branch already on the remote
 			glab mr create --fill --push=false --yes
+
+			# Create a merge request for issue 42 from the current branch.
+			# With --related-issue, --fill only lets this run without a terminal.
+			# It reads no commits and does not push, so pass --push.
+			glab mr create --related-issue 42 --source-branch "$(git branch --show-current)" --fill --push --yes
 
 			# Use a merge request template for the description
 			glab mr create -t "Fix login bug" --template bug_fix
@@ -238,7 +243,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 	mrCreateCmd.Flags().StringSliceVarP(&opts.Labels, "label", "l", []string{}, "Add label by name. Multiple labels can be comma-separated or specified by repeating the flag.")
 	mrCreateCmd.Flags().StringSliceVarP(&opts.Assignees, "assignee", "a", []string{}, "Assign merge request to people by their `usernames`. Multiple usernames can be comma-separated or specified by repeating the flag.")
 	mrCreateCmd.Flags().StringSliceVarP(&opts.Reviewers, "reviewer", "", []string{}, "Request review from users by their `usernames`. Multiple usernames can be comma-separated or specified by repeating the flag.")
-	mrCreateCmd.Flags().StringVarP(&opts.SourceBranch, "source-branch", "s", "", "Create a merge request from this branch. Default is the current branch.")
+	mrCreateCmd.Flags().StringVarP(&opts.SourceBranch, "source-branch", "s", "", "Create a merge request from this branch. Defaults to the current branch. With --related-issue, creates a branch named after the issue. With --create-source-branch and --title, uses a name made from the title instead.")
 	mrCreateCmd.Flags().StringVarP(&opts.TargetBranch, "target-branch", "b", "", "The target or base branch into which you want your code merged into.")
 	mrCreateCmd.Flags().BoolVarP(&opts.CreateSourceBranch, "create-source-branch", "", false, "Create a source branch if it does not exist.")
 	mrCreateCmd.Flags().StringVarP(&opts.MilestoneFlag, "milestone", "m", "", "The global ID or title of a milestone to assign.")
@@ -252,7 +257,7 @@ func NewCmdCreate(f cmdutils.Factory) *cobra.Command {
 	mrCreateCmd.Flags().BoolVarP(&opts.yes, "yes", "y", false, "Skip submission confirmation prompt. Use --fill to skip all optional prompts.")
 	mrCreateCmd.Flags().BoolVarP(&opts.web, "web", "w", false, "Continue merge request creation in a browser.")
 	mrCreateCmd.Flags().BoolVarP(&opts.CopyIssueLabels, "copy-issue-labels", "", false, "Copy labels from issue to the merge request. Used with --related-issue.")
-	mrCreateCmd.Flags().StringVarP(&opts.RelatedIssue, "related-issue", "i", "", "Create a merge request for an issue. If --title is not provided, uses the issue title.")
+	mrCreateCmd.Flags().StringVarP(&opts.RelatedIssue, "related-issue", "i", "", "Create a merge request for an issue. Uses the issue title unless you set --title. Creates a branch from the target branch unless you set --source-branch.")
 	mrCreateCmd.Flags().BoolVar(&opts.recover, "recover", false, "Save the options to a file if the merge request creation fails. If the file exists, the options are loaded from the recovery file. (EXPERIMENTAL)")
 	mrCreateCmd.Flags().BoolVar(&opts.signoff, "signoff", false, "Append a DCO signoff to the merge request description.")
 

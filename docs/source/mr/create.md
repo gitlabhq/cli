@@ -14,9 +14,9 @@ Create a new merge request.
 
 ## Synopsis
 
-Defaults to the current branch as the source branch. Use `--fill`
-to automatically fill the title and description from the commit history. Use
-`--draft` to create a draft merge request.
+Uses the current branch as the source branch by default. With `--related-issue`, creates a source branch from the target branch unless you set `--source-branch`.
+
+Use `--fill` to automatically fill the title and description from the commit history. Use `--draft` to create a draft merge request.
 
 `--attach` uploads a file and references it at the end of the description. Repeat the flag for more than one file, or pass `-` to read the file from standard input. Files upload to the target project, so the references resolve even for a merge request from a fork.
 
@@ -60,6 +60,11 @@ glab mr create --fill --fill-commit-body --yes
 
 # Fill from commits without pushing, for a branch already on the remote
 glab mr create --fill --push=false --yes
+
+# Create a merge request for issue 42 from the current branch.
+# With --related-issue, --fill only lets this run without a terminal.
+# It reads no commits and does not push, so pass --push.
+glab mr create --related-issue 42 --source-branch "$(git branch --show-current)" --fill --push --yes
 
 # Use a merge request template for the description
 glab mr create -t "Fix login bug" --template bug_fix
@@ -108,11 +113,11 @@ glab mr create -t "Fix login bug" -d "Before and after:" --attach ./before.png -
       --no-editor                 Don't open editor to enter a description. If true, uses prompt. Defaults to false.
       --push                      Push committed changes before creating the merge request. Make sure you have committed changes. Defaults to true with --fill. Use --push=false to skip the push.
       --recover                   Save the options to a file if the merge request creation fails. If the file exists, the options are loaded from the recovery file. (EXPERIMENTAL)
-  -i, --related-issue string      Create a merge request for an issue. If --title is not provided, uses the issue title.
+  -i, --related-issue string      Create a merge request for an issue. Uses the issue title unless you set --title. Creates a branch from the target branch unless you set --source-branch.
       --remove-source-branch      Remove source branch on merge. Set to true/false to override project defaults, or omit to use project settings.
       --reviewer usernames        Request review from users by their usernames. Multiple usernames can be comma-separated or specified by repeating the flag.
       --signoff                   Append a DCO signoff to the merge request description.
-  -s, --source-branch string      Create a merge request from this branch. Default is the current branch.
+  -s, --source-branch string      Create a merge request from this branch. Defaults to the current branch. With --related-issue, creates a branch named after the issue. With --create-source-branch and --title, uses a name made from the title instead.
       --squash-before-merge       Squash commits into a single commit when merging. Set to true/false to override project defaults, or omit to use project settings.
   -b, --target-branch string      The target or base branch into which you want your code merged into.
       --template string           Template to pre-populate the description. A name is looked up in '.gitlab/merge_request_templates/' of the local repository or, with --repo, among the templates of that project on its default branch. The '.md' extension is optional. A value that is absolute or contains a path separator is read as a local file path, for example '~/templates/feature.md'.
