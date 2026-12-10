@@ -143,7 +143,7 @@ func (o *options) run(ctx context.Context) error {
 	// rather than a false "blocked". So call the checker directly and own the
 	// fail-open (not evaluating) and fail-report (transport error) decisions
 	// here, bounded by the same timeout the proxy uses.
-	checker, err := policy.New(client)
+	checker, err := policy.New(client, o.io.LogErrorf)
 	if err != nil {
 		return cmdutils.WrapError(err, "failed to initialize the Dependency Firewall policy checker.")
 	}

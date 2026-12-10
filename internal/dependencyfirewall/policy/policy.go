@@ -21,9 +21,19 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/text"
 )
 
+// AttemptTimeout bounds each call to the policy API, since the API client has
+// no timeout of its own.
+const AttemptTimeout = 60 * time.Second
+
+// maxRateLimitWait is how long a check waits in all for GitLab's rate limit to
+// reset before it is treated as if GitLab didn't answer. The evaluate limit's
+// window is a minute, so this rides out a few windows in a row.
+const maxRateLimitWait = 5 * time.Minute
+
 // CheckTimeout is the deadline every Checker.Check caller must set, shared
-// across a request's candidates, since the API client has no timeout of its own.
-const CheckTimeout = 60 * time.Second
+// across a request's candidates. It covers one call and the rate-limit pauses
+// before it.
+const CheckTimeout = AttemptTimeout + maxRateLimitWait
 
 // Operation is the package-manager action that triggered a check.
 type Operation int
@@ -151,7 +161,7 @@ const fakeEnvPrefix = "GLAB_DF_FAKE_"
 // would let a single pipeline variable silently disable the firewall on a
 // real job. In CI the only valid checker is the REST one, so New returns an
 // error instead of quietly serving verdicts from the environment.
-func New(client *gitlab.Client) (Checker, error) {
+func New(client *gitlab.Client, log Logf) (Checker, error) {
 	environ := os.Environ()
 	if fakeConfigured(environ) {
 		if isCI(environ) {
@@ -159,7 +169,7 @@ func New(client *gitlab.Client) (Checker, error) {
 		}
 		return newFakeChecker(environ), nil
 	}
-	return newRESTChecker(client), nil
+	return newRESTChecker(client, log), nil
 }
 
 // isCI reports whether the process is running inside GitLab CI, which sets

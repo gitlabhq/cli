@@ -33,7 +33,7 @@ func restReq(eco, name, version string) Request {
 func restCheckerWithMock(t *testing.T) (Checker, *gitlabtesting.TestClient) {
 	t.Helper()
 	tc := gitlabtesting.NewTestClient(t)
-	return newRESTChecker(tc.Client), tc
+	return newRESTChecker(tc.Client, nil), tc
 }
 
 func TestRESTAllowed(t *testing.T) {
@@ -152,7 +152,6 @@ func TestRESTStatusOutcomes(t *testing.T) {
 		{"400 bad request fails closed", http.StatusBadRequest, false},
 		{"401 unauthorized fails closed", http.StatusUnauthorized, false},
 		{"403 forbidden fails closed", http.StatusForbidden, false},
-		{"429 too many requests fails closed", http.StatusTooManyRequests, false},
 		{"503 unavailable fails closed", http.StatusServiceUnavailable, false},
 	}
 	for _, tt := range tests {
@@ -210,7 +209,7 @@ func TestRESTSendsCorrectRequest(t *testing.T) {
 	t.Cleanup(server.Close)
 	client, err := gitlab.NewClient("", gitlab.WithBaseURL(server.URL+"/api/v4"))
 	require.NoError(t, err)
-	c := newRESTChecker(client)
+	c := newRESTChecker(client, nil)
 
 	_, err = c.Check(t.Context(), restReq("maven", "org.slf4j:slf4j-api", "2.0.13"))
 	require.NoError(t, err)

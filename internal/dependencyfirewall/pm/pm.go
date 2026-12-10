@@ -402,7 +402,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	baseChecker, err := policy.New(opts.Client)
+	baseChecker, err := policy.New(opts.Client, opts.IO.LogErrorf)
 	if err != nil {
 		return err
 	}

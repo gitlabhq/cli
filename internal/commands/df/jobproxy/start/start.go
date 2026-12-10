@@ -24,8 +24,8 @@ import (
 )
 
 // readyTimeout bounds how long start waits for the daemon to listen. The daemon
-// fetches the policy summary first, so the wait covers that call's CheckTimeout.
-const readyTimeout = policy.CheckTimeout + 20*time.Second
+// fetches the policy summary first, so the wait covers that call's AttemptTimeout.
+const readyTimeout = policy.AttemptTimeout + 20*time.Second
 
 type options struct {
 	io *iostreams.IOStreams
