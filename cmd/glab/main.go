@@ -58,7 +58,10 @@ func main() {
 	cfg, err := config.Init()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to read configuration:  %s\n", err)
-		os.Exit(2)
+		// Claude Code blocks the tool call when a PreToolUse hook exits 2, so a
+		// configuration glab cannot read exits 1, and the policy hook lets
+		// every tool call proceed rather than block them all.
+		os.Exit(1)
 	}
 
 	// Set Debug mode from config if not previously set by debugMode

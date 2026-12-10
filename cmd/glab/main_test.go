@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,8 @@ func TestGlabExitCodes(t *testing.T) {
 		wantStdout string
 		wantStderr string
 		silent     bool
+		// config is written to the child's config.yml when set.
+		config string
 	}{
 		{
 			name:       "success",
@@ -71,8 +74,19 @@ func TestGlabExitCodes(t *testing.T) {
 			exitCode:   1,
 			wantStderr: "no such alias",
 		},
+		{
+			name:       "the policy hook with a configuration glab cannot read",
+			args:       []string{"minder", "policy", "pre-tool-use"},
+			config:     "hosts: [\n",
+			exitCode:   1,
+			wantStderr: "failed to read configuration",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			configDir := t.TempDir()
+			if tt.config != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.yml"), []byte(tt.config), 0o600))
+			}
 			args := append([]string{"-test.run=^TestGlabExitCodes$", "--"}, tt.args...)
 			cmd := exec.CommandContext(t.Context(), testBinary, args...)
 			cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
@@ -86,7 +100,7 @@ func TestGlabExitCodes(t *testing.T) {
 			})
 			cmd.Env = append(cmd.Env,
 				childEnv+"=1",
-				"GLAB_CONFIG_DIR="+t.TempDir(),
+				"GLAB_CONFIG_DIR="+configDir,
 				"GLAB_CHECK_UPDATE=false",
 				"GLAB_SEND_TELEMETRY=false",
 				"NO_COLOR=1",
