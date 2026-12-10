@@ -89,6 +89,12 @@ func auditEvents(agentType string, data *sessionData, now time.Time) []auditEven
 		if call.Namespace != "" {
 			details["tool_namespace"] = call.Namespace
 		}
+		if call.Approval.Source != "" {
+			details["approval_source"] = call.Approval.Source
+		}
+		if call.Approval.Scope != "" {
+			details["approval_scope"] = call.Approval.Scope
+		}
 		if arguments := cappedArguments(call.Input); arguments != nil {
 			details["tool_args"] = arguments
 		}
