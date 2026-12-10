@@ -1,14 +1,132 @@
 package login
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/api/artifactregistry"
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dockercredhelper"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 )
+
+// validateDockerDuration rejects a --duration that --docker can't honor. Only
+// the ID token path sends --duration, and its token is cached, so the value
+// must be in range and outlive the cache's reuse margin. The variable being set
+// is a conservative signal that the path runs: Obtain skips it for a usable
+// ARTIFACT_CENTRAL_TOKEN or a host other than CI_SERVER_URL's, and run then
+// warns that the flag is ignored. A bad value is rejected here too, before any
+// exchange, rather than ignored.
+func (o *options) validateDockerDuration() error {
+	if !o.durationChanged || !artifactregistry.HasIDToken() {
+		return nil
+	}
+	if err := artifactregistry.ValidateDuration(o.duration); err != nil {
+		return &cmdutils.FlagError{Err: err}
+	}
+	if o.duration.Round(time.Second) <= artifactregistry.CacheReuseMargin {
+		return &cmdutils.FlagError{Err: fmt.Errorf("duration must be longer than %s for the token to be cached for the Docker credential helper", artifactregistry.CacheReuseMargin)}
+	}
+	return nil
+}
+
+// runDocker exchanges the token for a --docker login, caches it when the job's
+// ID token produced it, and installs the credential helper.
+func (o *options) runDocker(ctx context.Context, hostname string) error {
+	// Outside the ID token path the token is exchanged only to confirm the
+	// exchange itself works, then discarded: the Docker credential helper
+	// mints a fresh one on every request. Without this, a login with no
+	// working credential would still install the shim and write config, and
+	// the first sign of trouble would be an unrelated-looking `docker pull`
+	// failure.
+	//
+	// MinDuration, not the server default: nothing ever sends that token, so
+	// the shortest lifetime the server will issue verifies just as much while
+	// leaving a live credential valid for a second instead of five minutes.
+	out, err := artifactregistry.Obtain(ctx, o.obtainOptions(hostname, artifactregistry.MinDuration, func() (*api.Client, error) {
+		return o.credHelperApiClient(hostname)
+	}))
+
+	// Warned before any failure is returned, so the user still learns the
+	// flag did nothing on a run that then fails. Only known after Obtain,
+	// which decides whether the ID token path runs.
+	if o.durationChanged && !out.IDTokenPresented {
+		o.io.LogErrorf("%s --duration is ignored for --docker logins: the Docker credential helper exchanges a fresh token for every request.\n", o.io.Color().WarnIcon())
+	}
+	if err != nil {
+		// Only a failed exchange of the token the helper would mint itself gets
+		// the hint that `docker pull` would fail the same way.
+		var exchangeErr *artifactregistry.LegacyExchangeError
+		if errors.As(err, &exchangeErr) {
+			return o.exchangeError(hostname, dockerExchange, err)
+		}
+		return fmt.Errorf("failed to get artifact registry token: %w", err)
+	}
+
+	cached := o.cacheJobToken(out)
+	if err := loginDocker(o.io, o.cfg, hostname, o.registry); err != nil {
+		if !cached {
+			return err
+		}
+		return errors.Join(err, o.deleteJobToken())
+	}
+	return nil
+}
+
+// cacheJobToken stores the token of a login that presented the ID token, so
+// the Docker credential helper can reuse it for the rest of the job, and
+// reports whether it did. A token that can't be cached costs a warning:
+// without the cache the helper exchanges its own token, which carries no build
+// attribution.
+func (o *options) cacheJobToken(out *artifactregistry.Outcome) bool {
+	if !out.IDTokenPresented {
+		o.dropEarlierJobToken()
+		return false
+	}
+	if err := o.putJobToken(out.Result); err != nil {
+		o.io.LogErrorf("%s Not caching the token for the Docker credential helper (%v). It will exchange its own token, which has no build attribution.\n", o.io.Color().WarnIcon(), err)
+		return false
+	}
+	return true
+}
+
+// dropEarlierJobToken removes the token an earlier login in this job cached
+// for the registry. This login presents no ID token, so that token came from
+// another credential or host than the one the helper is now configured for.
+func (o *options) dropEarlierJobToken() {
+	if artifactregistry.JobID() == "" {
+		return
+	}
+	if err := o.deleteJobToken(); err != nil {
+		o.io.LogErrorf("%s Could not remove the token an earlier login cached for the Docker credential helper (%v). The helper may reuse it.\n", o.io.Color().WarnIcon(), err)
+	}
+}
+
+func (o *options) putJobToken(result *artifactregistry.ExchangeResult) error {
+	jobID := artifactregistry.JobID()
+	if jobID == "" {
+		return errors.New("CI_JOB_ID is not set")
+	}
+	dir, err := artifactregistry.DefaultTokenCacheDir()
+	if err != nil {
+		return err
+	}
+	return artifactregistry.NewTokenCache(dir).Put(o.registry, jobID, result)
+}
+
+func (o *options) deleteJobToken() error {
+	dir, err := artifactregistry.DefaultTokenCacheDir()
+	if err != nil {
+		return err
+	}
+	return artifactregistry.NewTokenCache(dir).Delete(o.registry, artifactregistry.JobID())
+}
 
 // loginDocker configures Docker to authenticate against registry using
 // glab's Docker credential helper: it installs the docker-credential-glab

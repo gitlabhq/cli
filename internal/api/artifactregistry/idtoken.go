@@ -49,6 +49,21 @@ var (
 	ErrMultipleOrganizations = errors.New("the job's user is in more than one Artifact Central organization, which CI/CD jobs don't support yet; see https://gitlab.com/gitlab-org/gitlab/-/work_items/636235")
 )
 
+// tokenExpiryMargin is how long before it expires Obtain treats an
+// ARTIFACT_CENTRAL_TOKEN as expired.
+const tokenExpiryMargin = time.Minute
+
+// LegacyExchangeError is the error Obtain returns when the exchange that runs
+// without an ID token fails. A failure to build its client, to read the
+// duration or to present the ID token is not one.
+type LegacyExchangeError struct {
+	Err error
+}
+
+func (e *LegacyExchangeError) Error() string { return e.Err.Error() }
+
+func (e *LegacyExchangeError) Unwrap() error { return e.Err }
+
 // Options configures Obtain.
 type Options struct {
 	// BareClient builds the unauthenticated client that carries the ID token.
@@ -81,8 +96,6 @@ type Outcome struct {
 	// even if the exchange then fell back to CI_JOB_TOKEN.
 	IDTokenPresented bool
 }
-
-const tokenExpiryMargin = time.Minute
 
 // NewBareClient builds a client for host that sends no credential of its own
 // and trusts CI_SERVER_TLS_CA_FILE in addition to the system pool. It refuses a
@@ -395,7 +408,7 @@ func obtainLegacy(ctx context.Context, o Options) (*Outcome, error) {
 	}
 	result, err := NewClient(client.Lab()).ExchangeToken(ctx, o.LegacyDuration)
 	if err != nil {
-		return &Outcome{}, err
+		return &Outcome{}, &LegacyExchangeError{Err: err}
 	}
 	return &Outcome{Result: result}, nil
 }

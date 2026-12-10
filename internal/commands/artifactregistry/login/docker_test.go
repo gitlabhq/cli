@@ -5,18 +5,24 @@ package login
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/gitlab-org/cli/internal/api/artifactregistry"
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
+	"gitlab.com/gitlab-org/cli/internal/testing/tokenexchangetest"
 )
 
 const testHostname = "gitlab.example.com"
@@ -573,4 +579,422 @@ func TestLoginDocker_NoDualListedWarningWhenNotShared(t *testing.T) {
 	err := loginDocker(ios, cfg, testHostname, "registry.example.com")
 	require.NoError(t, err)
 	assert.NotContains(t, errOut.String(), "also listed in container_registry_domains")
+}
+
+// dockerEnv puts a fake glab on PATH and an empty home, and returns the
+// directory the shim is installed into together with the configuration the
+// command runs against.
+func dockerEnv(t *testing.T, s *tokenexchangetest.JobServer) (string, config.Config) {
+	t.Helper()
+
+	binDir := t.TempDir()
+	writeFakeGlab(t, binDir)
+	setPath(t, binDir)
+	home := t.TempDir()
+	setHome(t, home)
+	return binDir, newServerConfig(t, s.Server, s.Host, glinstance.DefaultHostname)
+}
+
+// dockerExec runs the command against cfg without newTestExec, which would
+// blank the job variables the test has just set.
+func dockerExec(t *testing.T, cfg config.Config) cmdtest.CmdExecFunc {
+	t.Helper()
+
+	return cmdtest.SetupCmdForTest(t, NewCmd, false, cmdtest.WithConfig(cfg))
+}
+
+func jobTokenCacheDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := artifactregistry.DefaultTokenCacheDir()
+	require.NoError(t, err)
+	return dir
+}
+
+func cachedJobToken(t *testing.T, jobID string) (string, bool) {
+	t.Helper()
+
+	token, _, ok := artifactregistry.NewTokenCache(jobTokenCacheDir(t)).GetAttributed("registry.example.com", jobID, time.Now())
+	return token, ok
+}
+
+func TestLogin_Docker_WithoutTheIDTokenDropsAnEarlierCachedToken(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+	_, cfg := dockerEnv(t, s)
+	t.Setenv("CI_JOB_ID", "42")
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+
+	_, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+	_, ok := cachedJobToken(t, "42")
+	require.True(t, ok)
+
+	t.Setenv(artifactregistry.IDTokenEnv, "")
+	_, err = dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+
+	_, ok = cachedJobToken(t, "42")
+	assert.False(t, ok)
+}
+
+func TestLogin_Docker_WithoutTheIDTokenKeepsAnotherJobsCachedToken(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+	_, cfg := dockerEnv(t, s)
+	t.Setenv("CI_JOB_ID", "42")
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+	_, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+
+	t.Setenv("CI_JOB_ID", "43")
+	t.Setenv(artifactregistry.IDTokenEnv, "")
+	_, err = dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+
+	_, ok := cachedJobToken(t, "42")
+	assert.True(t, ok)
+}
+
+func TestLogin_Docker_PresentsIDTokenAndCachesTheToken(t *testing.T) {
+	tests := []struct {
+		name          string
+		args          string
+		jobTimeout    string
+		wantExpiresIn int
+	}{
+		{name: "the job timeout is the default", jobTimeout: "3600", wantExpiresIn: 3600},
+		{name: "no job timeout means the maximum", wantExpiresIn: int(artifactregistry.MaxDuration.Seconds())},
+		{name: "an explicit duration wins", args: "--duration 30m", jobTimeout: "3600", wantExpiresIn: 1800},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+			binDir, cfg := dockerEnv(t, s)
+			t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+			t.Setenv("CI_JOB_ID", "42")
+			t.Setenv("CI_JOB_TIMEOUT", tc.jobTimeout)
+
+			out, err := dockerExec(t, cfg)(strings.TrimSpace("--docker --registry registry.example.com " + tc.args))
+			require.NoError(t, err)
+
+			require.Len(t, s.Recorded(), 1)
+			got := s.Recorded()[0]
+			assert.Equal(t, "Bearer "+testIDToken, got.Header.Get("Authorization"))
+			assert.Empty(t, got.Header.Get("Private-Token"))
+			assert.Equal(t, tc.wantExpiresIn, got.Body.ExpiresIn)
+
+			token, ok := cachedJobToken(t, "42")
+			require.True(t, ok)
+			assert.Equal(t, s.IDJWT, token)
+			_, otherJob := cachedJobToken(t, "43")
+			assert.False(t, otherJob)
+
+			assert.FileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+			domains, err := cfg.Get(s.Host, "artifact_registry_domains")
+			require.NoError(t, err)
+			assert.Contains(t, domains, "registry.example.com")
+			assert.Empty(t, out.ErrBuf.String(), "an ID token login warns about nothing, --duration included")
+			assert.NotContains(t, out.OutBuf.String(), s.IDJWT)
+		})
+	}
+}
+
+func TestLogin_Docker_DurationIsStillIgnoredWithoutTheIDTokenPath(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+	_, cfg := dockerEnv(t, s)
+	t.Setenv("CI_JOB_ID", "42")
+
+	out, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration 30m")
+	require.NoError(t, err)
+
+	assert.Contains(t, out.ErrBuf.String(), "--duration is ignored")
+	require.Len(t, s.Recorded(), 1)
+	assert.Empty(t, s.Recorded()[0].Header.Get("Authorization"))
+	assert.Equal(t, int(artifactregistry.MinDuration.Seconds()), s.Recorded()[0].Body.ExpiresIn)
+	assert.NoDirExists(t, jobTokenCacheDir(t))
+}
+
+func TestLogin_Docker_DurationRange(t *testing.T) {
+	t.Run("an out-of-range duration is rejected with an ID token", func(t *testing.T) {
+		s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+		binDir, cfg := dockerEnv(t, s)
+		t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+		t.Setenv("CI_JOB_ID", "42")
+
+		out, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration 13h")
+
+		var flagErr *cmdutils.FlagError
+		require.ErrorAs(t, err, &flagErr)
+		require.ErrorContains(t, err, "duration must be between")
+		assert.Empty(t, s.Recorded())
+		assert.NoFileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+		assert.Empty(t, out.OutBuf.String())
+	})
+
+	t.Run("a duration the cache would refuse is rejected with an ID token", func(t *testing.T) {
+		for _, duration := range []string{"30s", "1m", "1m0.4s"} {
+			s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+			binDir, cfg := dockerEnv(t, s)
+			t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+			t.Setenv("CI_JOB_ID", "42")
+
+			_, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration " + duration)
+
+			var flagErr *cmdutils.FlagError
+			require.ErrorAs(t, err, &flagErr, duration)
+			require.ErrorContains(t, err, "for the token to be cached", duration)
+			assert.Empty(t, s.Recorded(), duration)
+			assert.NoFileExists(t, filepath.Join(binDir, "docker-credential-glab"), duration)
+		}
+	})
+
+	t.Run("a duration that rounds above the cache margin is accepted with an ID token", func(t *testing.T) {
+		s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+		_, cfg := dockerEnv(t, s)
+		t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+		t.Setenv("CI_JOB_ID", "42")
+
+		_, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration 1m0.6s")
+		require.NoError(t, err)
+
+		require.Len(t, s.Recorded(), 1)
+		assert.Equal(t, 61, s.Recorded()[0].Body.ExpiresIn)
+	})
+
+	t.Run("an in-range duration is accepted with an ID token", func(t *testing.T) {
+		s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+		_, cfg := dockerEnv(t, s)
+		t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+		t.Setenv("CI_JOB_ID", "42")
+
+		_, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration 12h")
+		require.NoError(t, err)
+
+		require.Len(t, s.Recorded(), 1)
+		assert.Equal(t, int(artifactregistry.MaxDuration.Seconds()), s.Recorded()[0].Body.ExpiresIn)
+	})
+
+	t.Run("the duration is still ignored without an ID token", func(t *testing.T) {
+		s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+		_, cfg := dockerEnv(t, s)
+
+		out, err := dockerExec(t, cfg)("--docker --registry registry.example.com --duration 13h")
+		require.NoError(t, err)
+
+		assert.Contains(t, out.ErrBuf.String(), "--duration is ignored")
+		require.Len(t, s.Recorded(), 1)
+		assert.Equal(t, int(artifactregistry.MinDuration.Seconds()), s.Recorded()[0].Body.ExpiresIn)
+	})
+}
+
+func TestLogin_Docker_DurationIsReportedBeforeThePlatformCheck(t *testing.T) {
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+	o := &options{
+		supportedOS:     func() error { return errors.New(`operating system "windows" is not supported`) },
+		registry:        "registry.example.com",
+		docker:          true,
+		duration:        13 * time.Hour,
+		durationChanged: true,
+	}
+
+	err := o.validate()
+
+	var flagErr *cmdutils.FlagError
+	require.ErrorAs(t, err, &flagErr)
+	require.ErrorContains(t, err, "duration must be between")
+	assert.NotContains(t, err.Error(), "is not supported")
+}
+
+func TestLogin_Docker_FallsBackToJobToken(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusUnauthorized, http.StatusCreated)
+	binDir, cfg := dockerEnv(t, s)
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+	t.Setenv("CI_JOB_TOKEN", testJobToken)
+	t.Setenv("CI_JOB_ID", "42")
+
+	out, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+
+	require.Len(t, s.Recorded(), 2)
+	assert.Equal(t, testJobToken, s.Recorded()[1].Header.Get("Job-Token"))
+	assert.FileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+	assert.Equal(t, 1, strings.Count(out.ErrBuf.String(), "ID token exchange failed"))
+	assert.NotContains(t, out.ErrBuf.String(), testIDToken)
+	assert.NotContains(t, out.ErrBuf.String(), testJobToken)
+
+	token, ok := cachedJobToken(t, "42")
+	require.True(t, ok)
+	assert.Equal(t, s.PlainJWT, token, "the fallback token is cached too")
+}
+
+func TestLogin_Docker_EnvironmentTokenNeedsNoExchange(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+	binDir, cfg := dockerEnv(t, s)
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+	t.Setenv("CI_JOB_ID", "42")
+	t.Setenv(artifactregistry.TokenEnv, tokenexchangetest.MakeJWTWithJob(t, jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}))
+
+	out, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.NoError(t, err)
+
+	assert.Empty(t, s.Recorded())
+	assert.FileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+	assert.Empty(t, out.ErrBuf.String())
+	assert.NoDirExists(t, jobTokenCacheDir(t), "the environment already carries the token")
+}
+
+func TestLogin_Docker_TokenThatCannotBeCached(t *testing.T) {
+	tests := []struct {
+		name          string
+		jobID         string
+		blockCacheDir bool
+		wantErr       string
+	}{
+		{name: "no CI_JOB_ID warns", wantErr: "CI_JOB_ID is not set"},
+		{name: "an unwritable cache directory warns", jobID: "42", blockCacheDir: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+			binDir, cfg := dockerEnv(t, s)
+			t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+			t.Setenv("CI_JOB_ID", tc.jobID)
+			if tc.blockCacheDir {
+				dir := jobTokenCacheDir(t)
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(dir)), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Dir(dir), []byte("not a directory"), 0o600))
+			}
+
+			out, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+			require.NoError(t, err)
+			assert.Contains(t, out.ErrBuf.String(), "Not caching the token for the Docker credential helper")
+			if tc.wantErr != "" {
+				assert.Contains(t, out.ErrBuf.String(), tc.wantErr)
+			}
+			assert.Contains(t, out.ErrBuf.String(), "no build attribution")
+			assert.NotContains(t, out.ErrBuf.String(), s.IDJWT)
+			assert.FileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+		})
+	}
+}
+
+func TestLogin_Docker_FailedInstallDeletesTheCachedToken(t *testing.T) {
+	s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+	_, cfg := dockerEnv(t, s)
+	t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+	t.Setenv("CI_JOB_ID", "42")
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	require.NoError(t, os.WriteFile(blocker, []byte("not a directory"), 0o600))
+	t.Setenv("DOCKER_CONFIG", filepath.Join(blocker, "docker"))
+
+	_, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+	require.Error(t, err)
+
+	require.Len(t, s.Recorded(), 1, "the token was minted before the install failed")
+	_, ok := cachedJobToken(t, "42")
+	assert.False(t, ok)
+	entries, readErr := os.ReadDir(jobTokenCacheDir(t))
+	require.NoError(t, readErr)
+	assert.Empty(t, entries)
+}
+
+func TestLogin_Docker_Failures(t *testing.T) {
+	idAndJob := map[string]string{artifactregistry.IDTokenEnv: testIDToken, "CI_JOB_TOKEN": testJobToken}
+
+	tests := []struct {
+		name         string
+		env          map[string]string
+		idStatus     int
+		jobStatus    int
+		wantErr      string
+		wantRequests int
+	}{
+		{name: "conflict on the ID token", env: idAndJob, idStatus: http.StatusConflict, jobStatus: http.StatusCreated, wantErr: "more than one Artifact Central organization", wantRequests: 1},
+		{name: "conflict on the fallback", env: idAndJob, idStatus: http.StatusUnauthorized, jobStatus: http.StatusConflict, wantErr: "more than one Artifact Central organization", wantRequests: 2},
+		{name: "invalid environment value", env: map[string]string{artifactregistry.IDTokenEnv: testIDToken, "CI_JOB_TOKEN": testJobToken, artifactregistry.RequireBuildAttributionEnv: "yes"}, idStatus: http.StatusCreated, jobStatus: http.StatusCreated, wantErr: invalidRequireBuildAttribution("yes")},
+		{name: "invalid environment value without an ID token", env: map[string]string{artifactregistry.RequireBuildAttributionEnv: "1"}, idStatus: http.StatusCreated, jobStatus: http.StatusCreated, wantErr: invalidRequireBuildAttribution("1")},
+		{name: "fallback without CI_JOB_TOKEN", env: map[string]string{artifactregistry.IDTokenEnv: testIDToken}, idStatus: http.StatusUnauthorized, jobStatus: http.StatusCreated, wantErr: "CI_JOB_TOKEN is not set", wantRequests: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tokenexchangetest.NewJobServer(t, tc.idStatus, tc.jobStatus)
+			binDir, cfg := dockerEnv(t, s)
+			t.Setenv("CI_JOB_ID", "42")
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+
+			out, err := dockerExec(t, cfg)("--docker --registry registry.example.com")
+			require.Error(t, err)
+
+			assert.Contains(t, err.Error(), "failed to get artifact registry token")
+			assert.Contains(t, err.Error(), tc.wantErr)
+			assert.NotContains(t, err.Error(), "docker pull would hit the same failure")
+			assert.Len(t, s.Recorded(), tc.wantRequests)
+
+			domains, getErr := cfg.Get(s.Host, "artifact_registry_domains")
+			require.NoError(t, getErr)
+			assert.Empty(t, domains)
+			assert.NoFileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+			assert.NoDirExists(t, jobTokenCacheDir(t))
+			assert.NotContains(t, err.Error(), testIDToken)
+			assert.NotContains(t, err.Error(), testJobToken)
+			assert.NotContains(t, out.ErrBuf.String(), testIDToken)
+			assert.NotContains(t, out.ErrBuf.String(), testJobToken)
+		})
+	}
+}
+
+func TestLogin_Docker_RequiredBuildAttribution(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      string
+		env       string
+		noIDToken bool
+		wantErr   string
+	}{
+		{name: "by flag", args: " --require-build-attribution", wantErr: "--docker does not support build attribution"},
+		{name: "by flag without an ID token", args: " --require-build-attribution", noIDToken: true, wantErr: "--docker does not support build attribution"},
+		{name: "by environment", env: "true", wantErr: "--docker does not support build attribution"},
+		{name: "by environment and flag", args: " --require-build-attribution", env: "true", wantErr: "--docker does not support build attribution"},
+		{name: "invalid environment value", env: "yes", wantErr: invalidRequireBuildAttribution("yes")},
+		{name: "invalid environment value with the flag", args: " --require-build-attribution", env: "True", wantErr: invalidRequireBuildAttribution("True")},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tokenexchangetest.NewJobServer(t, http.StatusCreated, http.StatusCreated)
+			binDir, cfg := dockerEnv(t, s)
+			if !tc.noIDToken {
+				t.Setenv(artifactregistry.IDTokenEnv, testIDToken)
+			}
+			t.Setenv(artifactregistry.RequireBuildAttributionEnv, tc.env)
+
+			_, err := dockerExec(t, cfg)("--docker --registry registry.example.com" + tc.args)
+
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, s.Recorded())
+			assert.NoFileExists(t, filepath.Join(binDir, "docker-credential-glab"))
+			assert.NoFileExists(t, filepath.Join(os.Getenv("HOME"), ".docker", "config.json"))
+			domains, getErr := cfg.Get(s.Host, "artifact_registry_domains")
+			require.NoError(t, getErr)
+			assert.Empty(t, domains)
+		})
+	}
+}
+
+func TestLogin_Docker_RequiredBuildAttributionIsReportedBeforeThePlatformCheck(t *testing.T) {
+	o := &options{
+		supportedOS:        func() error { return errors.New(`operating system "windows" is not supported`) },
+		registry:           "registry.example.com",
+		docker:             true,
+		requireAttribution: true,
+	}
+
+	err := o.validate()
+
+	require.ErrorContains(t, err, "--docker does not support build attribution")
+	assert.NotContains(t, err.Error(), "is not supported")
 }
