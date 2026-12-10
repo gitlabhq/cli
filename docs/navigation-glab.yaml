@@ -503,6 +503,8 @@
   submenu:
     - title: glab runner assign
       url: 'cli/runner/assign/'
+    - title: glab runner create
+      url: 'cli/runner/create/'
     - title: glab runner delete
       url: 'cli/runner/delete/'
     - title: glab runner jobs
