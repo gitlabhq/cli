@@ -3,6 +3,7 @@ package note
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -288,7 +289,7 @@ func (o *createOptions) runCreate(ctx context.Context) error {
 		createOpts.Position = o.position
 	}
 
-	disc, _, err := o.client.Discussions.CreateMergeRequestDiscussion(
+	disc, resp, err := o.client.Discussions.CreateMergeRequestDiscussion(
 		o.repo.FullName(),
 		o.mr.IID,
 		createOpts,
@@ -296,6 +297,9 @@ func (o *createOptions) runCreate(ctx context.Context) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create discussion: %w", err)
+	}
+	if o.reportQuickActionsOnly(resp) {
+		return nil
 	}
 
 	if len(disc.Notes) == 0 {
@@ -312,7 +316,7 @@ func (o *createOptions) runCreateNote(ctx context.Context) error {
 		createOpts.Internal = &o.internal
 	}
 
-	note, _, err := o.client.Notes.CreateMergeRequestNote(
+	note, resp, err := o.client.Notes.CreateMergeRequestNote(
 		o.repo.FullName(),
 		o.mr.IID,
 		createOpts,
@@ -320,6 +324,9 @@ func (o *createOptions) runCreateNote(ctx context.Context) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create note: %w", err)
+	}
+	if o.reportQuickActionsOnly(resp) {
+		return nil
 	}
 
 	o.io.LogInfof("%s#note_%d\n", o.mr.WebURL, note.ID)
@@ -340,7 +347,7 @@ func (o *createOptions) runReply(ctx context.Context) error {
 		)
 	}
 
-	note, _, err := o.client.Discussions.AddMergeRequestDiscussionNote(
+	note, resp, err := o.client.Discussions.AddMergeRequestDiscussionNote(
 		o.repo.FullName(),
 		o.mr.IID,
 		discussionID,
@@ -350,7 +357,19 @@ func (o *createOptions) runReply(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to add reply: %w", err)
 	}
+	if o.reportQuickActionsOnly(resp) {
+		return nil
+	}
 
 	o.io.LogInfof("%s#note_%d\n", o.mr.WebURL, note.ID)
 	return nil
+}
+
+// GitLab answers 202 Accepted without creating a note when the body holds only quick actions.
+func (o *createOptions) reportQuickActionsOnly(resp *gitlab.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusAccepted {
+		return false
+	}
+	o.io.LogInfof("Submitted quick actions only, so no comment was created. %s\n", o.mr.WebURL)
+	return true
 }

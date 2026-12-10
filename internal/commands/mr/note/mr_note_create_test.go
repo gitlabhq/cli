@@ -1058,3 +1058,54 @@ func setupCreateExecWithRepoOverride(t *testing.T, testClient *gitlabtesting.Tes
 		return cmd
 	}, isTTY, factoryOpts...)
 }
+
+func Test_cmdCreate_reportQuickActionsOnly(t *testing.T) {
+	t.Parallel()
+
+	accepted := &gitlab.Response{Response: &http.Response{StatusCode: http.StatusAccepted}}
+	const want = "Submitted quick actions only, so no comment was created. https://gitlab.com/OWNER/REPO/merge_requests/1\n"
+
+	t.Run("discussion", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := setupMR(t)
+		testClient.MockDiscussions.EXPECT().
+			CreateMergeRequestDiscussion("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return(&gitlab.Discussion{}, accepted, nil)
+
+		output, err := setupCreateExec(t, testClient)(`1 -m "/request_changes"`)
+		require.NoError(t, err)
+		assert.Equal(t, want, output.String())
+	})
+
+	t.Run("non-resolvable note", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := setupMR(t)
+		testClient.MockNotes.EXPECT().
+			CreateMergeRequestNote("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return(&gitlab.Note{}, accepted, nil)
+
+		output, err := setupCreateExec(t, testClient)(`1 --resolvable=false -m "/request_changes"`)
+		require.NoError(t, err)
+		assert.Equal(t, want, output.String())
+	})
+
+	t.Run("reply", func(t *testing.T) {
+		t.Parallel()
+
+		const fullID = "abc12345deadbeef1234567890abcdef12345678"
+
+		testClient := setupMR(t)
+		testClient.MockDiscussions.EXPECT().
+			ListMergeRequestDiscussions("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.Discussion{{ID: fullID}}, nil, nil)
+		testClient.MockDiscussions.EXPECT().
+			AddMergeRequestDiscussionNote("OWNER/REPO", int64(1), fullID, gomock.Any(), gomock.Any()).
+			Return(&gitlab.Note{}, accepted, nil)
+
+		output, err := setupCreateExec(t, testClient)(`1 --reply abc12345 -m "/request_changes"`)
+		require.NoError(t, err)
+		assert.Equal(t, want, output.String())
+	})
+}
