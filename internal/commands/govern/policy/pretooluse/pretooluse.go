@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -374,10 +375,33 @@ func outputFor(toolName string, verdict toolcallmatcher.Verdict) *hookOutput {
 	}
 }
 
+// withoutInvisible drops the characters that render as nothing, such as the
+// tag characters and variation selectors that can hide text from the
+// developer while the agent reads it.
+func withoutInvisible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// policyMessage puts a policy message on one line, without terminal control
+// sequences or invisible characters, and cuts it at maxMessageRunes. The
+// invisible characters go first, so that the spaces around them collapse.
+func policyMessage(message string) string {
+	message = text.SanitizeInline(withoutInvisible(message))
+	if runes := []rune(message); len(runes) > maxMessageRunes {
+		message = strings.TrimRight(string(runes[:maxMessageRunes-1]), " ") + "…"
+	}
+	return message
+}
+
 func policyNames(matches []toolcallmatcher.Match) string {
 	names := make([]string, 0, len(matches))
 	for _, match := range matches {
-		names = append(names, strconv.Quote(match.PolicyName))
+		names = append(names, strconv.Quote(text.SanitizeInline(withoutInvisible(match.PolicyName))))
 	}
 	if len(names) == 1 {
 		return "GitLab policy " + names[0]
@@ -385,16 +409,20 @@ func policyNames(matches []toolcallmatcher.Match) string {
 	return "GitLab policies " + strings.Join(names, ", ")
 }
 
+// maxMessageRunes keeps one policy from filling the agent's context. A GitLab
+// admin writes the message, and the agent reads a deny reason.
+const maxMessageRunes = 500
+
 // withMessages ends each policy message as a sentence, so that several read
 // as one paragraph.
-func withMessages(text string, matches []toolcallmatcher.Match) string {
+func withMessages(reason string, matches []toolcallmatcher.Match) string {
 	var messages []string
 	for _, match := range matches {
-		message := strings.TrimSpace(match.Message)
+		message := policyMessage(match.Message)
 		if message == "" {
 			continue
 		}
-		if !strings.HasSuffix(message, ".") && !strings.HasSuffix(message, "!") && !strings.HasSuffix(message, "?") {
+		if !strings.HasSuffix(message, ".") && !strings.HasSuffix(message, "!") && !strings.HasSuffix(message, "?") && !strings.HasSuffix(message, "…") {
 			message += "."
 		}
 		if !slices.Contains(messages, message) {
@@ -402,7 +430,7 @@ func withMessages(text string, matches []toolcallmatcher.Match) string {
 		}
 	}
 	if len(messages) == 0 {
-		return text + "."
+		return reason + "."
 	}
-	return text + ": " + strings.Join(messages, " ")
+	return reason + ": " + strings.Join(messages, " ")
 }

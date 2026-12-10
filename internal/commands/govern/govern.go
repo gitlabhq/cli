@@ -15,10 +15,12 @@
 //   - Hooks and plugins never inject instructions or context into an agent's
 //     session, with one exception: when the policy hook blocks a tool call,
 //     the agent is told why, with the names of the deciding policies and the
-//     messages their authors wrote in GitLab. The audit hooks and plugins
-//     only start a sync in the background, and the policy fetch hook only
-//     saves the project's policy snapshot. Its standard output is at most a
-//     JSON reply whose warnings Claude Code shows to the user, not the agent.
+//     messages their authors wrote in GitLab. Both are put on one line,
+//     without control or invisible characters, and each message is cut at
+//     500 characters. The audit hooks and plugins only start a sync in the
+//     background, and the policy fetch hook only saves the project's policy
+//     snapshot. Its standard output is at most a JSON reply whose warnings
+//     Claude Code shows to the user, not the agent.
 package govern
 
 import (

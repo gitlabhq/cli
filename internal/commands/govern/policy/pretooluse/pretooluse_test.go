@@ -208,6 +208,42 @@ func TestPreToolUse_PrintsTheDecision(t *testing.T) {
 			},
 		},
 		{
+			name:     "a policy name and message are put on one line without control or invisible characters",
+			policies: []policysnapshot.Policy{commandPolicy("No\ufe0f \u200b publishing\n\u200b", "enforce", "block", "Publish\n\n\x1b[31mfrom CI/CD\x1b[0m\tonly\u200b\u202e\U000E0041\ufe0f\U000E0100\u3164 \u200b", publish)},
+			want: hookOutput{
+				SystemMessage: `GitLab policy "No publishing" blocked this Bash call: Publish from CI/CD only.`,
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policy "No publishing": Publish from CI/CD only.`,
+				},
+			},
+		},
+		{
+			name:     "a policy message of only invisible characters counts as no message",
+			policies: []policysnapshot.Policy{commandPolicy("No publishing", "enforce", "block", "\u200b \u200b", publish)},
+			want: hookOutput{
+				SystemMessage: `GitLab policy "No publishing" blocked this Bash call.`,
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policy "No publishing".`,
+				},
+			},
+		},
+		{
+			name:     "a long policy message is cut between characters, without a space before the ellipsis",
+			policies: []policysnapshot.Policy{commandPolicy("No publishing", "enforce", "block", strings.Repeat("é", 498)+" "+strings.Repeat("é", 100), publish)},
+			want: hookOutput{
+				SystemMessage: `GitLab policy "No publishing" blocked this Bash call: ` + strings.Repeat("é", 498) + "…",
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policy "No publishing": ` + strings.Repeat("é", 498) + "…",
+				},
+			},
+		},
+		{
 			name:     "a blocking policy without a message",
 			policies: []policysnapshot.Policy{commandPolicy("No publishing", "enforce", "block", "", publish)},
 			want: hookOutput{
