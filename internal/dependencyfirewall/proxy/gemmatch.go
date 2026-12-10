@@ -18,14 +18,25 @@ const gemSuffix = ".gem"
 
 // gemDownloadDirs are the directories rubygems.org serves gem downloads from.
 // "/gems/<name>-<version>.gem" and "/downloads/<name>-<version>.gem" return
-// the same file.
-var gemDownloadDirs = []string{"gems", "downloads"}
+// the same file. Each entry records whether a mirror path prefix in front of
+// the directory still matches: mirrors serve "gems/" under a prefix, but
+// rubygems.org serves "downloads/" only at the root.
+var gemDownloadDirs = []struct {
+	dir          string
+	mirrorPrefix bool
+}{
+	{dir: "gems", mirrorPrefix: true},
+	{dir: "downloads", mirrorPrefix: false},
+}
 
-// isGemDownloadDir reports whether dir is a gem download directory or ends in
-// one, so a mirror path prefix in front of it still matches.
+// isGemDownloadDir reports whether dir is a gem download directory. GemMatcher
+// is in DefaultMatchers, so on the job-wide proxy it sees every host the job
+// talks to, where "downloads" is a common directory name: only rubygems.org's
+// root "downloads/" is a gem download, while "gems" also matches under a
+// mirror prefix.
 func isGemDownloadDir(dir string) bool {
 	for _, d := range gemDownloadDirs {
-		if dir == d || strings.HasSuffix(dir, "/"+d) {
+		if dir == d.dir || (d.mirrorPrefix && strings.HasSuffix(dir, "/"+d.dir)) {
 			return true
 		}
 	}

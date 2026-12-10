@@ -102,6 +102,24 @@ func TestDefaultMatchersIgnoreGenericArchiveOffRegistryPath(t *testing.T) {
 	}
 }
 
+func TestDefaultMatchersIgnoreGemDownloadsDirUnderPrefix(t *testing.T) {
+	t.Parallel()
+	// The job-wide proxy sees every host a job talks to, and "downloads" is a
+	// common directory name. Only rubygems.org's root "downloads/" serves gems,
+	// so a prefixed one, or one inside a GitLab release asset path, must not be
+	// claimed as a gem download.
+	for _, url := range []string{
+		"https://rubygems.org/mirror/rubygems/downloads/rails-7.1.3.gem",
+		"https://gitlab.com/grp/proj/-/releases/v1.0/downloads/mytool-1.0.0.gem",
+		"https://gitlab.com/grp/proj/-/releases/v1.0/downloads/mytool-latest.gem",
+	} {
+		assert.False(t, DefaultMatchers().Match(httptest.NewRequest(http.MethodGet, url, http.NoBody)).Matched, url)
+	}
+	got := DefaultMatchers().Match(httptest.NewRequest(http.MethodGet, "https://rubygems.org/downloads/rails-7.1.3.gem", http.NoBody))
+	require.True(t, got.Matched, "the root downloads directory is still a gem download")
+	assert.Equal(t, policy.Coordinate{Ecosystem: "gem", Name: "rails", Version: "7.1.3"}, got.Coordinate)
+}
+
 func TestDefaultMatchersClaimPyPIDownloads(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
