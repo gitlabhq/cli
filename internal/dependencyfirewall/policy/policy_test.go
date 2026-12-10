@@ -84,7 +84,7 @@ func TestNewSelectsFakeWhenConfigured(t *testing.T) {
 	t.Setenv("GITLAB_CI", "")
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "block")
 
-	c, err := New(nil)
+	c, err := New(nil, nil)
 	require.NoError(t, err)
 	_, isFake := c.(fakeChecker)
 	assert.True(t, isFake, "expected the fake checker when GLAB_DF_FAKE_* is set")
@@ -94,7 +94,7 @@ func TestNewRefusesFakeInCI(t *testing.T) {
 	t.Setenv("GITLAB_CI", "true")
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
 
-	c, err := New(nil)
+	c, err := New(nil, nil)
 	require.Error(t, err, "fake mode must be refused under GITLAB_CI=true")
 	assert.Nil(t, c)
 	assert.Contains(t, err.Error(), fakeEnvPrefix)
@@ -110,7 +110,7 @@ func TestNewSelectsNonFakeWhenUnconfigured(t *testing.T) {
 		}
 	}
 
-	c, err := New(nil)
+	c, err := New(nil, nil)
 	require.NoError(t, err)
 	_, isFake := c.(fakeChecker)
 	assert.False(t, isFake, "expected the non-fake checker when no GLAB_DF_FAKE_* is set")

@@ -62,7 +62,7 @@ func newNoRetryChecker(t *testing.T, srv *httptest.Server) Checker {
 	t.Helper()
 	client, err := gitlab.NewClient("token", gitlab.WithBaseURL(srv.URL+"/api/v4"), gitlab.WithCustomRetryMax(0))
 	require.NoError(t, err)
-	return newRESTChecker(client)
+	return newRESTChecker(client, nil)
 }
 
 // newRunChecker sets up the checker a run uses for group/proj under baseDir,
@@ -130,6 +130,7 @@ func TestIsUnreachable(t *testing.T) {
 		{"500", status(http.StatusInternalServerError), true},
 		{"502", status(http.StatusBadGateway), true},
 		{"429", status(http.StatusTooManyRequests), true},
+		{"rate limited past the check's deadline", errRateLimited, true},
 		{"no status code", status(0), true},
 		{"501", status(http.StatusNotImplemented), false},
 		{"401", status(http.StatusUnauthorized), false},
@@ -156,6 +157,7 @@ func TestIsUnreachable(t *testing.T) {
 	cancel()
 	assert.False(t, isUnreachable(expired, &url.Error{Op: "Post", Err: context.DeadlineExceeded}), "deadline exceeded")
 	assert.False(t, isUnreachable(expired, dialTimeout), "dial timeout after the deadline")
+	assert.False(t, isUnreachable(expired, errRateLimited), "rate limited after the deadline")
 }
 
 func TestFallbackAppliesWhenGitLabIsUnreachable(t *testing.T) {
@@ -370,7 +372,7 @@ func TestStoredSummaryAppliesAfterEnablementRetriesGiveUp(t *testing.T) {
 	client, err := gitlab.NewClient("token", gitlab.WithBaseURL(gl.URL+"/api/v4"))
 	require.NoError(t, err)
 
-	s := LoadSummary(t.Context(), newRESTChecker(client), "group/proj", baseDir, nil)
+	s := LoadSummary(t.Context(), newRESTChecker(client, nil), "group/proj", baseDir, nil)
 
 	require.NotNil(t, s)
 	assert.Equal(t, verdict.Warning, s.verdict())

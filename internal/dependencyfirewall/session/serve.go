@@ -63,7 +63,7 @@ const flushInterval = time.Second
 // single package-manager command owns the proxy. It is the body of the detached
 // `job-proxy serve` daemon.
 func Serve(ctx context.Context, cfg ServeConfig) error {
-	base, err := policy.New(cfg.Client)
+	base, err := policy.New(cfg.Client, cfg.IO.LogErrorf)
 	if err != nil {
 		return err
 	}

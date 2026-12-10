@@ -68,7 +68,7 @@ func LoadSummary(ctx context.Context, checker Checker, projectID, baseDir string
 	host := rest.client.BaseURL().Host
 	path := summaryPath(baseDir)
 
-	ctx, cancel := context.WithTimeout(ctx, CheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, AttemptTimeout)
 	defer cancel()
 	fresh, err := fetchSummary(ctx, rest.client, projectID)
 	if err == nil {
@@ -170,6 +170,9 @@ func readSummary(path string) (*Summary, error) {
 func isUnreachable(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
+	}
+	if errors.Is(err, errRateLimited) {
+		return true
 	}
 	if errResp, ok := errors.AsType[*gitlab.ErrorResponse](err); ok {
 		return errResp.HasStatusCode(http.StatusTooManyRequests) || errResp.HasStatusCode(0) ||

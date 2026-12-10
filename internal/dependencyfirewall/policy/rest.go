@@ -36,10 +36,11 @@ func IsNotEvaluating(err error) bool {
 // unexpected-response error on any other failure (so the caller can block).
 type restChecker struct {
 	client *gitlab.Client
+	gate   *rateLimitGate
 }
 
-func newRESTChecker(client *gitlab.Client) Checker {
-	return restChecker{client: client}
+func newRESTChecker(client *gitlab.Client, log Logf) restChecker {
+	return restChecker{client: client, gate: newRateLimitGate(log)}
 }
 
 func (c restChecker) Check(ctx context.Context, req Request) (Result, error) {
@@ -54,7 +55,7 @@ func (c restChecker) Check(ctx context.Context, req Request) (Result, error) {
 		Version:   req.Coordinate.Version,
 	}
 
-	eval, _, err := c.client.SecurityDependencyFirewall.EvaluatePackage(req.ProjectID, opt, gitlab.WithContext(ctx))
+	eval, err := c.evaluate(ctx, req.ProjectID, opt)
 
 	// The firewall is deliberately not evaluating this project on 404 (feature
 	// flag off / project not found / no access) or 422 (not enforced). Signal
@@ -74,6 +75,60 @@ func (c restChecker) Check(ctx context.Context, req Request) (Result, error) {
 	}
 
 	return resultForOutcome(eval)
+}
+
+// evaluate sends the call once the gate lets it, and again after each 429
+// until GitLab answers or the gate gives up at ctx's deadline.
+func (c restChecker) evaluate(ctx context.Context, projectID string, opt *gitlab.EvaluatePackageOptions) (*gitlab.PackageEvaluation, error) {
+	for {
+		probe, err := c.gate.wait(ctx)
+		if err != nil {
+			return nil, err
+		}
+		eval, limited, err := c.attempt(ctx, probe, projectID, opt)
+		if !limited {
+			return eval, err
+		}
+	}
+}
+
+// attempt bounds the call by AttemptTimeout, because ctx's deadline also
+// covers the rate-limit pauses, and reports its outcome to the gate even if
+// the call panics, so a probe can't leave the other calls waiting.
+func (c restChecker) attempt(ctx context.Context, probe bool, projectID string, opt *gitlab.EvaluatePackageOptions) (*gitlab.PackageEvaluation, bool, error) {
+	reported := false
+	defer func() {
+		if !reported {
+			c.gate.unanswered(probe)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, AttemptTimeout)
+	defer cancel()
+	eval, _, err := c.client.SecurityDependencyFirewall.EvaluatePackage(projectID, opt,
+		gitlab.WithContext(ctx), gitlab.WithRequestRetry(retryUnsent))
+
+	errResp, isHTTP := errors.AsType[*gitlab.ErrorResponse](err)
+	switch {
+	case isHTTP && errResp.HasStatusCode(http.StatusTooManyRequests):
+		c.gate.limit(probe, errResp.Response)
+		reported = true
+		return nil, true, nil
+	case err == nil || isHTTP:
+		c.gate.answered(probe)
+		reported = true
+	}
+	return eval, false, err
+}
+
+// retryUnsent retries only a call that failed before it was sent, as
+// client-go does for a POST, and never a 429: the gate waits a 429 out once
+// for every call, where client-go would sleep separately in each.
+func retryUnsent(ctx context.Context, _ *http.Response, err error) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return err != nil && isUnreachable(ctx, err), nil
 }
 
 // ecosystemValue maps a coordinate ecosystem to the client-go enum, erroring
