@@ -116,6 +116,105 @@ func TestParseTranscript_RichEvents(t *testing.T) {
 	assert.Equal(t, "end_turn", data.Responses[1].FinishReason)
 }
 
+func TestParseTranscript_ApprovalSource(t *testing.T) {
+	t.Parallel()
+
+	at := func(s int) string { return time.Date(2026, 10, 9, 1, 0, s, 0, time.UTC).Format(time.RFC3339Nano) }
+	call := func(s int, ids ...string) map[string]any {
+		var blocks []any
+		for _, id := range ids {
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": "ls"}})
+		}
+		return map[string]any{"type": "assistant", "timestamp": at(s), "message": map[string]any{"id": "msg_" + ids[0], "stop_reason": "tool_use", "content": blocks}}
+	}
+	result := func(s int, decision map[string]any, ids ...string) map[string]any {
+		var blocks []any
+		for _, id := range ids {
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": id, "content": "ok"})
+		}
+		entry := map[string]any{"type": "user", "timestamp": at(s), "message": map[string]any{"role": "user", "content": blocks}}
+		if decision != nil {
+			entry["permissionDecision"] = decision
+		}
+		return entry
+	}
+	rule := func(source string) map[string]any {
+		return map[string]any{"decision": "accept", "source": "config", "reasonType": "rule", "ruleSource": source}
+	}
+	byRule := rule("userSettings")
+	entries := []map[string]any{
+		call(1, "toolu_rule"), result(2, byRule, "toolu_rule"),
+		call(3, "toolu_policy"), result(4, rule("policySettings"), "toolu_policy"),
+		call(5, "toolu_cli"), result(6, rule("cliArg"), "toolu_cli"),
+		call(7, "toolu_skill"), result(8, rule("command"), "toolu_skill"),
+		call(9, "toolu_session"), result(10, rule("session"), "toolu_session"),
+		call(11, "toolu_once"), result(12, map[string]any{"decision": "accept", "source": "user_temporary", "grantScope": "once"}, "toolu_once"),
+		call(13, "toolu_asked"), result(14, map[string]any{"decision": "accept", "source": "user_temporary"}, "toolu_asked"),
+		call(15, "toolu_auto"), result(16, map[string]any{"decision": "accept", "source": "config", "reasonType": "classifier"}, "toolu_auto"),
+		call(17, "toolu_mode"), result(18, map[string]any{"decision": "accept", "source": "config", "reasonType": "mode"}, "toolu_mode"),
+		call(19, "toolu_rejected"), result(20, map[string]any{"decision": "reject", "source": "config", "reasonType": "rule", "ruleSource": "userSettings"}, "toolu_rejected"),
+		call(21, "toolu_hook"), result(22, map[string]any{"decision": "reject", "source": "hook", "reasonType": "hook"}, "toolu_hook"),
+		call(23, "toolu_none"), result(24, nil, "toolu_none"),
+		call(25, "toolu_a", "toolu_b"), result(26, byRule, "toolu_a", "toolu_b"),
+		call(27, "toolu_hook_rule"), result(28, map[string]any{"decision": "accept", "source": "hook", "reasonType": "rule", "ruleSource": "userSettings"}, "toolu_hook_rule"),
+		call(29, "toolu_mode_rule"), result(30, map[string]any{"decision": "accept", "source": "config", "reasonType": "mode", "ruleSource": "userSettings"}, "toolu_mode_rule"),
+		call(31, "toolu_saved"), result(32, map[string]any{"decision": "accept", "source": "user_permanent"}, "toolu_saved"),
+		call(33, "toolu_compound"), result(34, map[string]any{"decision": "accept", "source": "config", "reasonType": "subcommandResults"}, "toolu_compound"),
+		call(35, "toolu_builtin"), result(36, map[string]any{"decision": "accept", "source": "config", "reasonType": "other"}, "toolu_builtin"),
+		call(37, "toolu_split"),
+	}
+	var content []byte
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		require.NoError(t, err)
+		content = append(append(content, line...), '\n')
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	require.NoError(t, os.WriteFile(path, content, 0o644))
+
+	data, offset, err := parseTranscript(path, 0, time.Now())
+	require.NoError(t, err)
+
+	approvals := map[string]approval{}
+	for _, c := range data.ToolCalls {
+		approvals[c.ID] = c.Approval
+	}
+	assert.Equal(t, map[string]approval{
+		"toolu_rule":      {Source: "preapproved_config"},
+		"toolu_policy":    {Source: "preapproved_config"},
+		"toolu_cli":       {Source: "preapproved_config"},
+		"toolu_skill":     {},
+		"toolu_session":   {Source: "user_explicit", Scope: "session"},
+		"toolu_once":      {Source: "user_explicit", Scope: "once"},
+		"toolu_asked":     {Source: "user_explicit"},
+		"toolu_saved":     {Source: "user_explicit"},
+		"toolu_auto":      {Source: "auto_mode"},
+		"toolu_mode":      {},
+		"toolu_compound":  {},
+		"toolu_builtin":   {},
+		"toolu_rejected":  {},
+		"toolu_hook":      {},
+		"toolu_none":      {},
+		"toolu_a":         {},
+		"toolu_b":         {},
+		"toolu_hook_rule": {},
+		"toolu_mode_rule": {},
+		"toolu_split":     {},
+	}, approvals, "a call has an approval only when Claude Code ran it and its result is in an entry of its own")
+
+	// A call read before its result was written was already sent without a
+	// source, and GitLab deduplicates it, so the result's decision is lost.
+	line, err := json.Marshal(result(38, byRule, "toolu_split"))
+	require.NoError(t, err)
+	appendToFile(t, path, append(line, '\n'))
+
+	later, _, err := parseTranscript(path, offset, time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, later.ToolCalls)
+	require.Len(t, later.ToolResults, 1)
+	assert.Equal(t, "toolu_split", later.ToolResults[0].CallID)
+}
+
 func TestParseTranscript_TrailingMessage(t *testing.T) {
 	t.Parallel()
 
@@ -227,7 +326,7 @@ func TestAuditEvents(t *testing.T) {
 	at := time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC)
 	data := &sessionData{
 		Prompts:   []prompt{{ID: "u-1", Text: "run the tests", Timestamp: at}},
-		ToolCalls: []toolCall{{ID: "toolu_1", Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`), Timestamp: at}},
+		ToolCalls: []toolCall{{ID: "toolu_1", Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`), Timestamp: at, Approval: approval{Source: "user_explicit", Scope: "session"}}},
 		ToolResults: []toolResult{
 			{CallID: "toolu_1", Name: "Bash", IsError: true, Error: strings.Repeat("e", 300), Duration: 1500 * time.Millisecond, Timestamp: at},
 			{CallID: "toolu_0", Timestamp: at},
@@ -249,10 +348,14 @@ func TestAuditEvents(t *testing.T) {
 	assert.NotContains(t, invoked.Details, "tool_namespace", "agents that record only a name send no namespace")
 	assert.Equal(t, "pending", invoked.Details["outcome"])
 	assert.Equal(t, true, invoked.Details["agent_initiated"])
+	assert.Equal(t, "user_explicit", invoked.Details["approval_source"])
+	assert.Equal(t, "session", invoked.Details["approval_scope"])
 	assert.JSONEq(t, `{"command":"go test ./..."}`, string(invoked.Details["tool_args"].(json.RawMessage))) //nolint:forcetypeassert // set by auditEvents
 
 	failed := byName[eventToolFailed][0]
 	assert.Equal(t, "error", failed.Details["outcome"])
+	assert.NotContains(t, failed.Details, "approval_source", "the approval goes with the call")
+	assert.NotContains(t, failed.Details, "approval_scope", "the approval goes with the call")
 	assert.Len(t, failed.Details["error_message"], errorMessageLimit)
 	assert.InDelta(t, 1.5, failed.Details["duration_s"], 0.001)
 	assert.NotEqual(t, invoked.CloudEventID, failed.CloudEventID)

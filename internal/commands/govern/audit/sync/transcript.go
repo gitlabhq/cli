@@ -101,10 +101,82 @@ type transcriptEntry struct {
 
 	// user entry fields
 	PromptID string `json:"promptId"`
+	// PermissionDecision is how Claude Code decided to run or refuse the tool
+	// call whose result the entry holds.
+	PermissionDecision *permissionDecision `json:"permissionDecision"`
 
 	// system summary fields
 	DurationMs   int `json:"durationMs"`
 	MessageCount int `json:"messageCount"`
+}
+
+type permissionDecision struct {
+	Decision   string `json:"decision"`
+	Source     string `json:"source"`
+	ReasonType string `json:"reasonType"`
+	RuleSource string `json:"ruleSource"`
+	GrantScope string `json:"grantScope"`
+}
+
+// approval is how a tool call came to run, in the terms Duo Agent Platform
+// records and GitLab's compliance violation detection reads. Source is empty
+// when glab does not know, and Scope is set only for a user's approval.
+type approval struct {
+	Source string
+	Scope  string
+}
+
+const (
+	approvalPreapprovedConfig = "preapproved_config"
+	approvalUserExplicit      = "user_explicit"
+	approvalAutoMode          = "auto_mode"
+)
+
+// configuredRuleSources are where a permission rule that the developer or
+// an admin configured ahead of time comes from. A skill's allowed tools are
+// not one of them.
+var configuredRuleSources = map[string]struct{}{
+	"userSettings":    {},
+	"projectSettings": {},
+	"localSettings":   {},
+	"policySettings":  {},
+	"flagSettings":    {},
+	"cliArg":          {},
+}
+
+// approval returns how Claude Code came to run a tool call, or an empty
+// approval when it refused the call or glab does not know how it decided.
+// Some allows get none, because the transcript does not say whether a
+// settings rule allowed the call: a permission mode such as acceptEdits,
+// whose name it leaves out, a compound Bash command whose subcommands
+// Claude Code allowed one by one (subcommandResults), and the allows it
+// records as other.
+func (d *permissionDecision) approval() approval {
+	if d == nil || d.Decision != "accept" {
+		return approval{}
+	}
+	switch {
+	case d.Source == "user_temporary", d.Source == "user_permanent":
+		return approval{Source: approvalUserExplicit, Scope: d.GrantScope}
+	case d.Source != "config":
+		return approval{}
+	case d.ReasonType == "classifier":
+		return approval{Source: approvalAutoMode}
+	case d.ReasonType != "rule":
+		return approval{}
+	case d.RuleSource == "session":
+		// The developer allowed the call for the rest of the session when
+		// Claude Code asked about an earlier one.
+		return approval{Source: approvalUserExplicit, Scope: "session"}
+	case isConfiguredRuleSource(d.RuleSource):
+		return approval{Source: approvalPreapprovedConfig}
+	}
+	return approval{}
+}
+
+func isConfiguredRuleSource(source string) bool {
+	_, ok := configuredRuleSources[source]
+	return ok
 }
 
 // assistantMessage represents the message field of an assistant entry.
@@ -170,6 +242,9 @@ type toolCall struct {
 	// empty when the transcript does not say. Results, prompts and responses
 	// carry the same field.
 	CWD string
+	// Approval is how the agent came to run the call, or empty when the
+	// transcript does not say.
+	Approval approval
 }
 
 // toolResult is the outcome of a tool call. Name and Duration are empty when
@@ -413,6 +488,7 @@ func parseTranscript(path string, startOffset int64, now time.Time) (*sessionDat
 	data := &sessionData{}
 	goalFound := startOffset > 0 // if we have a cursor, we already captured the goal
 	calls := map[string]toolCall{}
+	approvals := map[string]approval{}
 	responses := map[string]int{}
 	var trailing trailingMessage
 
@@ -442,12 +518,21 @@ func parseTranscript(path string, startOffset int64, now time.Time) (*sessionDat
 			// A prompt's content can be a plain string, which fails to decode
 			// as blocks and holds no tool results.
 			_ = json.Unmarshal(entry.Message, &msg)
-			hasResults := false
+			// Claude Code writes each result in an entry of its own. A
+			// decision on an entry with several would not say whose it is.
+			resultCount := 0
+			for _, block := range msg.Content {
+				if block.Type == "tool_result" {
+					resultCount++
+				}
+			}
 			for _, block := range msg.Content {
 				if block.Type != "tool_result" {
 					continue
 				}
-				hasResults = true
+				if a := entry.PermissionDecision.approval(); a.Source != "" && resultCount == 1 {
+					approvals[block.ToolUseID] = a
+				}
 				result := toolResult{CallID: block.ToolUseID, IsError: block.IsError, Timestamp: ts, CWD: cleanCWD(entry.CWD)}
 				if call, ok := calls[block.ToolUseID]; ok {
 					result.Name = call.Name
@@ -460,7 +545,7 @@ func parseTranscript(path string, startOffset int64, now time.Time) (*sessionDat
 				}
 				data.ToolResults = append(data.ToolResults, result)
 			}
-			if entry.IsMeta || entry.IsCompactSummary || entry.IsVisibleInTranscriptOnly || entry.PromptID == "" || hasResults {
+			if entry.IsMeta || entry.IsCompactSummary || entry.IsVisibleInTranscriptOnly || entry.PromptID == "" || resultCount > 0 {
 				return
 			}
 			text := extractPrompt(entry.Message)
@@ -548,6 +633,9 @@ func parseTranscript(path string, startOffset int64, now time.Time) (*sessionDat
 		data.ToolCalls = data.ToolCalls[:trailing.toolCalls]
 		data.Responses = data.Responses[:trailing.responses]
 		offset = trailing.offset
+	}
+	for i, call := range data.ToolCalls {
+		data.ToolCalls[i].Approval = approvals[call.ID]
 	}
 
 	return data, offset, nil
