@@ -491,6 +491,40 @@ func TestObtain_WithoutIDTokenKeepsTheLegacyPath(t *testing.T) {
 	assert.Empty(t, f.warnings)
 }
 
+func TestObtain_WithoutIDTokenMarksAFailedExchange(t *testing.T) {
+	f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+	t.Setenv(IDTokenEnv, "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	cfg := config.NewBlankConfig()
+	require.NoError(t, cfg.Set(u.Host, "api_protocol", "http"))
+	require.NoError(t, cfg.Set(u.Host, "token", testPAT))
+	opts := f.options()
+	opts.Legacy = func() (*api.Client, error) {
+		return api.NewClientFromConfig(u.Host, cfg, false, "glab-test")
+	}
+
+	_, err = Obtain(t.Context(), opts)
+
+	var exchangeErr *LegacyExchangeError
+	require.ErrorAs(t, err, &exchangeErr)
+	assert.Equal(t, exchangeErr.Err.Error(), err.Error())
+}
+
+func TestObtain_OnlyTheExchangeWithoutIDTokenIsMarked(t *testing.T) {
+	f := newFakeExchange(t, http.StatusConflict, http.StatusCreated)
+
+	_, err := Obtain(t.Context(), f.options())
+
+	require.ErrorIs(t, err, ErrMultipleOrganizations)
+	var exchangeErr *LegacyExchangeError
+	assert.NotErrorAs(t, err, &exchangeErr)
+}
+
 func TestObtain_WithoutIDTokenPassesLegacyErrorsThrough(t *testing.T) {
 	f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
 	t.Setenv(IDTokenEnv, "")

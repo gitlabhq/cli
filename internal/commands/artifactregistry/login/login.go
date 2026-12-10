@@ -460,7 +460,10 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			Token lifetime:
 
 			- %[1]s--docker%[1]s exchanges a fresh token on every pull or push,
-			  so %[1]s--duration%[1]s does not apply.
+			  so %[1]s--duration%[1]s does not apply. In a CI/CD job with an ID
+			  token, the command also caches one token for the job, and
+			  %[1]s--duration%[1]s sets its lifetime. The default is the job's
+			  timeout, and the maximum is 12 hours.
 			- %[1]s--dnf%[1]s always requests a 12-hour token, so
 			  %[1]s--duration%[1]s does not apply. On a host running systemd, it
 			  installs %[1]sglab-dnf-{repository}.timer%[1]s, which
@@ -482,11 +485,11 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  is 15 minutes, or the job's timeout in a CI/CD job with an ID token,
 			  and the maximum is 12 hours.
 
-			In a CI/CD job, every login except %[1]s--docker%[1]s and %[1]s--dnf%[1]s picks the first of these that applies:
+			In a CI/CD job, every login except %[1]s--dnf%[1]s picks the first of these that applies:
 
-			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Registry CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect.
-			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job.
-			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution.
+			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Registry CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper.
+			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With %[1]s--docker%[1]s, the command caches this token under %[1]sCI_JOB_ID%[1]s in %[1]s~/.cache/glab-cli/artifact-registry-tokens%[1]s.
+			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With %[1]s--docker%[1]s, the command caches it the same way.
 
 			To fail instead of falling back or using a token without build attribution, pass %[1]s--require-build-attribution%[1]s or set %[1]sARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION%[1]s to %[1]strue%[1]s. The command then writes nothing and exits with an error. The variable accepts only %[1]strue%[1]s or %[1]sfalse%[1]s, and any other value is an error. %[1]s--docker%[1]s and %[1]s--dnf%[1]s do not support build attribution, and fail when it is required.
 
@@ -574,13 +577,14 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 				NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
-				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Registry CI/CD template exports. When it is valid, every login except --docker and --dnf writes it as is and sends no request.
-				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --docker and --dnf, to exchange for a token with build attribution.
+				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Registry CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
+				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
 				ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution. Any value other than "true" or "false" is an error.
 				CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
 				CI_SERVER_TLS_CA_FILE: a CA bundle trusted for the ID token exchange, in addition to the system certificates, when the host has no ca_cert configured.
-				CI_JOB_TOKEN: exchanged for a token, by every login except --docker and --dnf, when the ID token exchange fails and build attribution isn't required.
+				CI_JOB_TOKEN: exchanged for a token, by every login except --dnf, when the ID token exchange fails and build attribution isn't required.
 				CI_JOB_TIMEOUT: the lifetime in seconds of a token exchanged for ARTIFACT_CENTRAL_ID_TOKEN, or for CI_JOB_TOKEN when that exchange fails, when --duration isn't set. At most 12 hours.
+				CI_JOB_ID: with --docker and an ID token, the job the cached token belongs to. The token isn't cached when it is unset. The cache is ~/.cache/glab-cli/artifact-registry-tokens on every platform, whatever XDG_CACHE_HOME is.
 			`),
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -619,8 +623,9 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	// there whose validity a user could choose. Rejecting the flag instead would
 	// break the uniform flag set the other tools use, and silently accepting it
 	// would let a user believe they had shortened a token's life. So it is
-	// accepted, and run() says it did nothing.
-	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --docker and --dnf. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN.")
+	// accepted, and run() says it did nothing. The exception is the job token
+	// the ID token path caches for the helper, which has a lifetime to choose.
+	fl.DurationVar(&opts.duration, "duration", artifactregistry.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --dnf and for --docker, except in a CI/CD job with an ID token, where it sets the lifetime of the token cached for the job. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN.")
 	fl.BoolVar(&opts.requireAttribution, "require-build-attribution", false, "Fail instead of using a token without build attribution. Also enabled by ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION=true.")
 	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance, or to the host of CI_SERVER_URL in a CI/CD job with ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN set.")
 	fl.StringArrayVar(&opts.keyFingerprints, "key-fingerprint", nil, "Fingerprint of a repository signing key to trust (apt only). Repeat for each selected key. Skips reading the fingerprints from the Artifact Registry API, which needs read_repository.")
@@ -752,6 +757,10 @@ func (o *options) validate() error {
 			return err
 		}
 
+		if err := o.validateDockerDuration(); err != nil {
+			return err
+		}
+
 		// Last, after the flag rules: a user who typed a bad --registry should
 		// hear about the flag they can fix, not about their platform.
 		//
@@ -775,10 +784,6 @@ func (o *options) validate() error {
 		if _, err := dockercredhelper.Locate(); err != nil {
 			return err
 		}
-
-		// --duration is not range-checked: nothing on this path sends it, so
-		// rejecting a value run() has already said it ignores would contradict
-		// the warning.
 		return nil
 	}
 
@@ -874,31 +879,7 @@ func (o *options) run(ctx context.Context) error {
 	o.resolvedHostname = hostname
 
 	if o.docker {
-		// Warned before the exchange, so the user still learns the flag did
-		// nothing on a run that then fails.
-		if o.durationChanged {
-			o.io.LogErrorf("%s --duration is ignored for --docker logins: the Docker credential helper exchanges a fresh token for every request.\n", o.io.Color().WarnIcon())
-		}
-
-		apiClient, err := o.credHelperApiClient(hostname)
-		if err != nil {
-			return err
-		}
-
-		// The token is exchanged only to confirm the exchange itself works,
-		// then discarded: the Docker credential helper mints a fresh one on
-		// every request. Without this, a login with no working credential
-		// would still install the shim and write config, and the first sign
-		// of trouble would be an unrelated-looking `docker pull` failure.
-		//
-		// MinDuration, not the server default: nothing ever sends this token, so
-		// the shortest lifetime the server will issue verifies just as much while
-		// leaving a live credential valid for a second instead of five minutes.
-		if _, err := artifactregistry.NewClient(apiClient.Lab()).ExchangeToken(ctx, artifactregistry.MinDuration); err != nil {
-			return o.exchangeError(hostname, dockerExchange, err)
-		}
-
-		return loginDocker(o.io, o.cfg, hostname, o.registry)
+		return o.runDocker(ctx, hostname)
 	}
 
 	if o.dnf {
@@ -918,7 +899,7 @@ func (o *options) run(ctx context.Context) error {
 		o.registryHTTPClient = registryClient.HTTPClient()
 	}
 
-	out, err := artifactregistry.Obtain(ctx, o.obtainOptions(hostname, o.duration, o.durationChanged, func() (*api.Client, error) {
+	out, err := artifactregistry.Obtain(ctx, o.obtainOptions(hostname, o.duration, func() (*api.Client, error) {
 		return o.apiClient(hostname)
 	}))
 	if err != nil {
@@ -928,13 +909,13 @@ func (o *options) run(ctx context.Context) error {
 	return o.writer.login(ctx, o, alias, out.Result)
 }
 
-func (o *options) obtainOptions(hostname string, duration time.Duration, durationSet bool, legacy func() (*api.Client, error)) artifactregistry.Options {
+func (o *options) obtainOptions(hostname string, legacyDuration time.Duration, legacy func() (*api.Client, error)) artifactregistry.Options {
 	return artifactregistry.Options{
 		BareClient:         func() (*api.Client, error) { return o.bareClient(hostname) },
 		Legacy:             legacy,
-		LegacyDuration:     duration,
-		Duration:           duration,
-		DurationSet:        durationSet,
+		LegacyDuration:     legacyDuration,
+		Duration:           o.duration,
+		DurationSet:        o.durationChanged,
 		RequireAttribution: o.requireAttribution,
 		Warn: func(msg string) {
 			o.io.LogErrorf("%s %s\n", o.io.Color().WarnIcon(), msg)

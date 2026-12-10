@@ -131,7 +131,7 @@ func TestTokenCache_PutRejectsATokenThatExpiresWithinTheMargin(t *testing.T) {
 	t.Run("beyond the margin", func(t *testing.T) {
 		cache, _ := newTestCache(t)
 
-		require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: time.Now().Add(2 * tokenExpiryMargin)}))
+		require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: time.Now().Add(2 * CacheReuseMargin)}))
 
 		token, _, ok := cache.GetAttributed("registry.example.com", "42", time.Now())
 		require.True(t, ok)

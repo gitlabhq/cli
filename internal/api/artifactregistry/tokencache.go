@@ -21,6 +21,10 @@ const (
 	staleTempAge   = time.Minute
 )
 
+// CacheReuseMargin is how long before it expires a token stops being reusable:
+// TokenCache refuses to store or return a token that expires within it.
+const CacheReuseMargin = tokenExpiryMargin
+
 var cacheEntryNameRe = regexp.MustCompile(`^[0-9a-f]{64}\.json$`)
 
 // JobID returns the ID of the CI/CD job glab runs in, and an empty string
@@ -70,8 +74,8 @@ func (c *TokenCache) Put(registry, jobID string, r *ExchangeResult) (err error) 
 	if r.ExpiresAt.IsZero() {
 		return errors.New("the token carries no expiry")
 	}
-	if !r.ExpiresAt.After(time.Now().Add(tokenExpiryMargin)) {
-		return fmt.Errorf("the token expires within %s, too soon to reuse", tokenExpiryMargin)
+	if !r.ExpiresAt.After(time.Now().Add(CacheReuseMargin)) {
+		return fmt.Errorf("the token expires within %s, too soon to reuse", CacheReuseMargin)
 	}
 	data, err := json.Marshal(cacheEntry{Registry: registry, JobID: jobID, Token: r.Token, ExpiresAt: r.ExpiresAt, BuildAttribution: r.BuildAttribution}) //nolint:forbidigo // the entry is written to a 0600 file, not to a stream
 	if err != nil {
@@ -118,7 +122,7 @@ func (c *TokenCache) GetAttributed(registry, jobID string, now time.Time) (strin
 		}
 		return "", false, false
 	}
-	if entry.Registry != registry || entry.JobID != jobID || !entry.ExpiresAt.After(now.Add(tokenExpiryMargin)) {
+	if entry.Registry != registry || entry.JobID != jobID || !entry.ExpiresAt.After(now.Add(CacheReuseMargin)) {
 		return "", false, false
 	}
 	return entry.Token, entry.BuildAttribution, true
