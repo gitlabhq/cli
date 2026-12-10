@@ -57,6 +57,18 @@ glab mr list --output json | jq '.[].title'
 Short refs resolve against project context and render as literal text on
 group-level items (epics, group work items); full URLs expand everywhere.
 
+## Target the right project
+
+When working on multiple projects within a session, pass `--repo group/project`
+to every write command so it lands on the intended project. Without it, the
+write can land on the project of the current checkout instead.
+
+`glab mr create` also needs the right checkout: it takes the source branch from
+the current checkout and, with `--push` or `--fill`, pushes that checkout's
+`HEAD` to the source project (the `--repo` project unless the checkout is a
+fork). If your shell resets its directory between commands, run them together:
+`cd <checkout> && glab mr create --push ...`.
+
 ## Comments and discussions
 
 Use the `mr note` subcommands (`create`, `resolve`, `reopen`); flags on the
@@ -276,6 +288,10 @@ JSON for arrays. On GET and DELETE requests, and whenever `--input` is used,
 
 ## Common mistakes
 
+- **IIDs are per project, and the working directory picks the project** — a
+  write without `-R` lands on whatever project the current checkout points
+  to, even if that is not the one you meant. Use `--repo group/project` when
+  working across multiple projects.
 - **`-m` or piped stdin is required on `note` commands** — with neither,
   `glab mr note create`, `glab issue note`, and `glab incident note` open
   `$EDITOR` on a TTY, which hangs in non-interactive environments.
