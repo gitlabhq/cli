@@ -10,7 +10,8 @@ import (
 )
 
 // AddJQFlag registers the --jq flag on a command that emits JSON via
-// IOStreams.PrintJSON. The flag's value is parsed (and the resulting jq
+// IOStreams.PrintJSON, or that filters raw JSON itself with
+// JQFilter.FilterJSON. The flag's value is parsed (and the resulting jq
 // query compiled) by cobra at parse time, via the IOStreams.JQFilter
 // pflag.Value attached to io.JQ.
 //

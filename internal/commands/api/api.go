@@ -234,6 +234,13 @@ func NewCmdApi(f cmdutils.Factory, runF func(*options) error) *cobra.Command {
 
 		For ndjson format specifications, see the
 		[ndjson spec](https://github.com/ndjson/ndjson-spec) and [JSON Lines](https://jsonlines.org/).
+
+		To filter a JSON response, pass a jq expression with %[1]s--jq%[1]s:
+
+		- Each result is printed on its own line: strings without quotes, other values as compact JSON.
+		- Responses that are not JSON, error responses, and GraphQL responses that contain errors are printed unfiltered.
+		- With %[1]s--paginate%[1]s, the expression runs once per page, so %[1]slength%[1]s and similar expressions count per page. To filter all pages at once, use %[1]s--output ndjson%[1]s and pipe to %[1]sjq -s%[1]s.
+		- %[1]s--jq%[1]s requires %[1]s--output json%[1]s.
 		`, "`"),
 		Example: heredoc.Doc(`
 			# List releases for the current project, expanding the :fullpath placeholder
@@ -260,6 +267,12 @@ func NewCmdApi(f cmdutils.Factory, runF func(*options) error) *cobra.Command {
 
 			# Pipe paginated output to jq to filter open issues
 			glab api issues --paginate --output ndjson | jq 'select(.state == "opened")'
+
+			# Print the username of the authenticated user
+			glab api user --jq .username
+
+			# Print the title of every issue, across all pages
+			glab api issues --paginate --jq '.[].title'
 
 			# Run a simple GraphQL query
 			glab api graphql -f query="query { currentUser { username } }"
@@ -340,6 +353,7 @@ func NewCmdApi(f cmdutils.Factory, runF func(*options) error) *cobra.Command {
 	fl.BoolVar(&opts.silent, "silent", false, "Do not print the response body.")
 	fl.Var(cmdutils.NewEnumValue([]string{"json", "ndjson"}, "json", &opts.outputFormat), "output", "Format output as: json, ndjson.")
 	fl.StringArrayVar(&opts.placeholderFlags, "placeholder", nil, "Define a custom placeholder in <name>=<value> format, expanded from :<name>. Repeat the flag to define more than one.")
+	cmdutils.AddJQFlag(cmd, f.IO())
 	cmd.MarkFlagsMutuallyExclusive("paginate", "input")
 	cmd.MarkFlagsMutuallyExclusive("form", "field")
 	cmd.MarkFlagsMutuallyExclusive("form", "raw-field")
@@ -575,10 +589,14 @@ func processResponse(resp *http.Response, opts *options, headersOutputStream io.
 
 	stdout := &lazyPagerWriter{opts: opts}
 
+	succeeded := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && serverError == ""
+
 	var err error
 	switch {
 	case opts.outputFormat == "ndjson" && isJSON && resp.StatusCode == http.StatusOK:
 		err = streamNDJSON(responseBody, stdout)
+	case opts.io.JQ.IsActive() && isJSON && succeeded:
+		err = filterJQ(responseBody, opts.io.JQ, stdout)
 	case isJSON && opts.io.ColorEnabled():
 		out := &bytes.Buffer{}
 		_, err = io.Copy(out, responseBody)
@@ -610,6 +628,19 @@ func processResponse(resp *http.Response, opts *options, headersOutputStream io.
 	}
 
 	return "", nil
+}
+
+// filterJQ writes the jq results for a JSON response body. An empty body, as
+// returned for HEAD requests, produces no output instead of a decode error.
+func filterJQ(body io.Reader, jq *iostreams.JQFilter, out io.Writer) error {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return jq.FilterJSON(out, data)
 }
 
 // lazyPagerWriter starts the pager on the first write, so a response that

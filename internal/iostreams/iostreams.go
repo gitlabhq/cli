@@ -74,9 +74,10 @@ type IOStreams struct {
 
 	programOptions []tea.ProgramOption
 
-	// JQ is the filter applied to JSON output by PrintJSON. It is always
-	// non-nil so callers can pass &s.JQ to cobra's Flags().Var without nil
-	// checks; IsActive reports whether a --jq expression has been supplied.
+	// JQ is the filter applied to JSON output by PrintJSON, and by commands
+	// that print raw JSON, such as glab api. It is always non-nil so callers
+	// can pass &s.JQ to cobra's Flags().Var without nil checks; IsActive
+	// reports whether a --jq expression has been supplied.
 	JQ *JQFilter
 
 	// outputFormat is recorded by cmdutils.EnableJSONOutput during flag

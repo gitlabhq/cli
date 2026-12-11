@@ -1,7 +1,9 @@
 package iostreams
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -42,24 +44,41 @@ func (j *JQFilter) Type() string { return "string" }
 // IsActive reports whether an expression has been supplied.
 func (j *JQFilter) IsActive() bool { return j.query != nil }
 
-// Apply runs the compiled jq query over v and writes results to w. Strings
-// produced by the filter are written raw (matching jq -r); other values are
-// emitted as compact JSON, one result per line.
+// Apply marshals v to JSON and filters it with FilterJSON.
 func (j *JQFilter) Apply(w io.Writer, v any) error {
-	if j.query == nil {
-		return fmt.Errorf("Apply called on inactive JQFilter")
-	}
-
-	// Round-trip through Marshal/Unmarshal so gojq operates on plain
-	// map/slice types instead of arbitrary structs.
 	data, err := json.Marshal(v) //nolint:forbidigo // internal to JQFilter; preparing input for gojq
 	if err != nil {
 		return err
 	}
-	var input any
-	if err := json.Unmarshal(data, &input); err != nil {
-		return err
+	return j.FilterJSON(w, data)
+}
+
+// FilterJSON runs the compiled jq query over a single JSON document and
+// writes results to w. Strings produced by the filter are written raw
+// (matching jq -r); other values are emitted as compact JSON, one result per
+// line. Numbers are decoded as json.Number so integers larger than 2^53 keep
+// their exact value.
+func (j *JQFilter) FilterJSON(w io.Writer, data []byte) error {
+	if j.query == nil {
+		return errors.New("FilterJSON called on inactive JQFilter")
 	}
+
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var input any
+	if err := dec.Decode(&input); err != nil {
+		return fmt.Errorf("--jq input is not valid JSON: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("more than one JSON value")
+		}
+		return fmt.Errorf("--jq input has unexpected data after the JSON value: %w", err)
+	}
+
+	enc := json.NewEncoder(w) //nolint:forbidigo // internal to JQFilter; encoding gojq results
+	// Keep <, > and & as they are, like jq -c; this output is not embedded in HTML.
+	enc.SetEscapeHTML(false)
 
 	iter := j.query.Run(input)
 	for {
@@ -77,11 +96,7 @@ func (j *JQFilter) Apply(w io.Writer, v any) error {
 			}
 			continue
 		}
-		out, err := json.Marshal(result) //nolint:forbidigo // internal to JQFilter; encoding gojq result
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(w, string(out)); err != nil {
+		if err := enc.Encode(result); err != nil {
 			return err
 		}
 	}
