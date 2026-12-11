@@ -10,6 +10,8 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"golang.org/x/term"
+
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
 // IsTerminal reports whether the file descriptor is connected to a terminal
@@ -38,6 +40,13 @@ func isCygwinTerminal(w io.Writer) bool {
 
 func TerminalWidth(out io.Writer) int {
 	defaultWidth := 80
+
+	if cols := strings.TrimSpace(os.Getenv("COLUMNS")); cols != "" {
+		if w, err := strconv.Atoi(cols); err == nil && w > 0 {
+			return w
+		}
+		dbg.Debugf("ignoring invalid COLUMNS value %q", cols)
+	}
 
 	if w, _, err := TerminalSize(out); err == nil {
 		return w
