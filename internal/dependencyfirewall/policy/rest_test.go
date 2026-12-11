@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -218,4 +222,73 @@ func TestRESTSendsCorrectRequest(t *testing.T) {
 	assert.Equal(t, http.MethodPost, gotMethod)
 	assert.Equal(t, "/api/v4/projects/group%2Fproj/dependency_firewall/evaluate", gotPath)
 	assert.Equal(t, evaluateBody{Ecosystem: "maven", Name: "org.slf4j:slf4j-api", Version: "2.0.13"}, gotBody)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// clientOver returns a client with client-go's default retries that sends
+// every request to rt.
+func clientOver(t *testing.T, rt roundTripFunc) *gitlab.Client {
+	t.Helper()
+	client, err := gitlab.NewClient("token", gitlab.WithBaseURL("https://gitlab.example.com/api/v4"),
+		gitlab.WithHTTPClient(&http.Client{Transport: rt}))
+	require.NoError(t, err)
+	return client
+}
+
+func jsonResponse(req *http.Request, body string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+// connectionReset is the error a job saw when GitLab's edge reset an
+// evaluate call.
+func connectionReset() error {
+	return &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", connResetErrno)}
+}
+
+func droppedConnectionErrors() []error {
+	errs := []error{io.ErrUnexpectedEOF}
+	for _, errno := range wantDroppedErrnos {
+		errs = append(errs, &net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", errno)})
+	}
+	return append(errs, connectionReset())
+}
+
+func TestRESTRetriesADroppedConnection(t *testing.T) {
+	t.Parallel()
+	for _, dropped := range droppedConnectionErrors() {
+		t.Run(dropped.Error(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var bodies []string
+				client := clientOver(t, func(req *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					bodies = append(bodies, string(body))
+					if len(bodies) == 1 {
+						return nil, dropped
+					}
+					return jsonResponse(req, `{"outcome":"allowed"}`), nil
+				})
+
+				res, err := newRESTChecker(client, nil).Check(t.Context(), restReq("cargo", "writeable", "0.6.4"))
+
+				require.NoError(t, err)
+				assert.Equal(t, verdict.Allowed, res.Verdict)
+				require.Len(t, bodies, 2)
+				assert.Equal(t, bodies[0], bodies[1], "the retry sends the same query")
+			})
+		})
+	}
 }

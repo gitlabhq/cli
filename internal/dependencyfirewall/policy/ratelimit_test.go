@@ -4,12 +4,15 @@ package policy
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -433,32 +436,42 @@ func TestRateLimitClientDoesNotRetryA429Itself(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load())
 }
 
-func TestRetryUnsentRetriesOnlyFailuresBeforeTheRequestWasSent(t *testing.T) {
+func TestRetryUnansweredRetriesOnlyCallsWithoutAResponse(t *testing.T) {
 	t.Parallel()
 	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
-	reset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	reset := &url.Error{Op: "Post", Err: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", connResetErrno)}}
+	truncated := &url.Error{Op: "Post", Err: io.ErrUnexpectedEOF}
+	untrusted := &url.Error{Op: "Post", Err: x509.UnknownAuthorityError{}}
 	limited := &http.Response{StatusCode: http.StatusTooManyRequests}
 	unavailable := &http.Response{StatusCode: http.StatusServiceUnavailable}
 
-	retry, err := retryUnsent(t.Context(), nil, refused)
+	retry, err := retryUnanswered(t.Context(), nil, refused)
 	require.NoError(t, err)
 	assert.True(t, retry, "connection refused")
 
-	retry, err = retryUnsent(t.Context(), nil, reset)
+	retry, err = retryUnanswered(t.Context(), nil, reset)
 	require.NoError(t, err)
-	assert.False(t, retry, "reset mid-request")
+	assert.True(t, retry, "reset mid-request")
 
-	retry, err = retryUnsent(t.Context(), limited, nil)
+	retry, err = retryUnanswered(t.Context(), nil, truncated)
+	require.NoError(t, err)
+	assert.True(t, retry, "connection closed mid-response")
+
+	retry, err = retryUnanswered(t.Context(), nil, untrusted)
+	require.NoError(t, err)
+	assert.False(t, retry, "untrusted certificate")
+
+	retry, err = retryUnanswered(t.Context(), limited, nil)
 	require.NoError(t, err)
 	assert.False(t, retry, "429")
 
-	retry, err = retryUnsent(t.Context(), unavailable, nil)
+	retry, err = retryUnanswered(t.Context(), unavailable, nil)
 	require.NoError(t, err)
 	assert.False(t, retry, "503 on a POST")
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	retry, err = retryUnsent(canceled, nil, refused)
+	retry, err = retryUnanswered(canceled, nil, reset)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, retry)
 }

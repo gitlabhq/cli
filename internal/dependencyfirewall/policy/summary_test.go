@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -139,7 +140,8 @@ func TestIsUnreachable(t *testing.T) {
 		{"unknown host", dial(&net.DNSError{IsNotFound: true}), false},
 		{"dial timeout", dialTimeout, true},
 		{"read timeout", &url.Error{Op: "Post", Err: &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}}, true},
-		{"reset mid-request", &url.Error{Op: "Post", Err: &net.OpError{Op: "read", Err: syscall.ECONNRESET}}, false},
+		{"reset mid-request", &url.Error{Op: "Post", Err: &net.OpError{Op: "read", Err: os.NewSyscallError("read", connResetErrno)}}, true},
+		{"connection closed mid-response", &url.Error{Op: "Post", Err: io.ErrUnexpectedEOF}, true},
 		{"untrusted certificate", &url.Error{Op: "Post", Err: x509.UnknownAuthorityError{}}, false},
 		{"failed token refresh", &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}, false},
 		{"text that only looks like a dial failure", errors.New("dial tcp: connection refused"), false},
@@ -151,6 +153,11 @@ func TestIsUnreachable(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, isUnreachable(t.Context(), fmt.Errorf("wrapped: %w", tt.err)))
 		})
+	}
+
+	for _, errno := range wantDroppedErrnos {
+		dropped := &url.Error{Op: "Post", Err: &net.OpError{Op: "write", Err: os.NewSyscallError("write", errno)}}
+		assert.True(t, isUnreachable(t.Context(), dropped), errno.Error())
 	}
 
 	expired, cancel := context.WithDeadline(t.Context(), time.Now())
@@ -371,6 +378,36 @@ func TestStoredSummaryAppliesAfterEnablementRetriesGiveUp(t *testing.T) {
 	writeStoredSummary(t, hostOf(gl), baseDir, "group/proj", expiresIn(time.Hour))
 	client, err := gitlab.NewClient("token", gitlab.WithBaseURL(gl.URL+"/api/v4"))
 	require.NoError(t, err)
+
+	s := LoadSummary(t.Context(), newRESTChecker(client, nil), "group/proj", baseDir, nil)
+
+	require.NotNil(t, s)
+	assert.Equal(t, verdict.Warning, s.verdict())
+}
+
+func TestFallbackAppliesWhenTheConnectionKeepsDropping(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		client := clientOver(t, func(*http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			return nil, connectionReset()
+		})
+		summary := &Summary{ProjectID: "group/proj", UnreachableFallback: "warn", ExpiresAt: time.Now().Add(time.Hour)}
+
+		res := check(t, NewCachingChecker(newRESTChecker(client, nil), nil, WithUnreachableFallback(summary)))
+
+		assert.Equal(t, verdict.Warning, res.Verdict, "got %+v", res)
+		assert.False(t, res.CheckFailed)
+		assert.Equal(t, int32(6), attempts.Load(), "the first try and client-go's five retries")
+	})
+}
+
+func TestStoredSummaryAppliesWhenTheEnablementConnectionDrops(t *testing.T) {
+	t.Parallel()
+	baseDir := repoDir(t)
+	writeStoredSummary(t, "gitlab.example.com", baseDir, "group/proj", expiresIn(time.Hour))
+	client := clientOver(t, func(*http.Request) (*http.Response, error) { return nil, connectionReset() })
 
 	s := LoadSummary(t.Context(), newRESTChecker(client, nil), "group/proj", baseDir, nil)
 
