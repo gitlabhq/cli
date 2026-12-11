@@ -257,9 +257,10 @@ func (o *options) run(ctx context.Context) error {
 	go updateJobs(ctx, app, jobsCh, forceUpdateCh, client)
 	go func() {
 		defer recoverPanic(app)
+		var topRow int
 		for {
 			app.SetFocus(root)
-			jobsView(ctx, app, jobsCh, inputCh, root, client)
+			jobsView(ctx, app, jobsCh, inputCh, root, client, &topRow)
 			app.Draw()
 		}
 	}()
@@ -392,10 +393,12 @@ func inputCapture(
 		}
 		event = normalizeViKeys(event)
 		if !modalVisible && !logsVisible && len(jobs) > 0 {
-			curJob = navi.Navigate(jobs, event)
-			root.SendToFront("jobs-" + curJob.Name)
-			if inputCh == nil {
-				inputCh <- struct{}{}
+			if next := navi.Navigate(jobs, event); next != curJob {
+				curJob = next
+				select {
+				case inputCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 		event = normalizeCtrlM(event)
@@ -888,6 +891,7 @@ func jobsView(
 	inputCh <-chan struct{},
 	root *tview.Pages,
 	apiClient *gitlab.Client,
+	topRow *int,
 ) {
 	select {
 	case jobs = <-jobsCh:
@@ -899,6 +903,7 @@ func jobsView(
 	}
 	if curJob == nil && len(jobs) > 0 {
 		curJob = jobs[0]
+		*topRow = 0
 	}
 	if modalVisible {
 		return
@@ -952,55 +957,69 @@ func jobsView(
 		}
 		return
 	}
-	px, _, maxX, maxY := root.GetInnerRect()
-	var (
-		stages    = 0
-		lastStage = ""
-	)
-	// get the number of stages
-	for _, j := range jobs {
-		if j.Stage != lastStage {
-			lastStage = j.Stage
-			stages++
+	px, py, maxX, maxY := root.GetInnerRect()
+	const jobHeight, rowStride = 4, 5
+	firstJobY := max(maxY/6, py+3)
+	visibleRows := max(0, (py+maxY-firstJobY+rowStride-jobHeight)/rowStride)
+	selected := curJob
+	var stageRows []int
+	longest, selectedRow := 0, -1
+	for i, j := range jobs {
+		if i == 0 || j.Stage != jobs[i-1].Stage {
+			stageRows = append(stageRows, 0)
 		}
+		stage := len(stageRows) - 1
+		if j.Stage == selected.Stage && j.Name == selected.Name {
+			selectedRow = stageRows[stage]
+		}
+		stageRows[stage]++
+		longest = max(longest, stageRows[stage])
 	}
-	lastStage = ""
-	var (
-		rowIdx   int
-		stageIdx int
-	)
+	if selectedRow < 0 {
+		selected, selectedRow = jobs[0], 0
+		curJob = selected
+	}
+	*topRow = min(*topRow, max(0, longest-visibleRows))
+	*topRow = min(selectedRow, max(*topRow, selectedRow-visibleRows+1))
+
+	stageIdx, rowIdx := -1, 0
 	boxKeys := make(map[string]bool)
-	for _, j := range jobs {
-		boxX := px + (maxX / stages * stageIdx)
-		if j.Stage != lastStage {
+	titleScroll.follow(selected.Name)
+	for i, j := range jobs {
+		newStage := i == 0 || j.Stage != jobs[i-1].Stage
+		if newStage {
 			stageIdx++
-			lastStage = j.Stage
+			rowIdx = 0
+		}
+		boxX := px + maxX/len(stageRows)*stageIdx
+		if newStage {
 			key := "stage-" + j.Stage
 			boxKeys[key] = true
+			b := box(root, key, boxX, firstJobY-4, maxTitle+2, 3)
+			b.SetText(cases.Title(language.English).String(j.Stage)).SetTextAlign(tview.AlignCenter)
 
-			x, y, w, h := boxX, maxY/6-4, maxTitle+2, 3
-			b := box(root, key, x, y, w, h)
-
-			caser := cases.Title(language.English)
-			b.SetText(caser.String(j.Stage))
-			b.SetTextAlign(tview.AlignCenter)
+			showMore := func(arrow string, y, count int) {
+				if count > 0 {
+					key := arrow + "-stage-" + j.Stage
+					boxKeys[key] = true
+					notice := box(root, key, boxX, y, maxTitle+2, 1)
+					notice.SetBorder(false)
+					notice.SetTextAlign(tview.AlignCenter).SetText(fmt.Sprintf("%s %d more", arrow, count))
+				}
+			}
+			showMore("↑", firstJobY-1, min(*topRow, stageRows[stageIdx]))
+			showMore("↓", py+maxY, stageRows[stageIdx]-*topRow-visibleRows)
 		}
-	}
-	lastStage = jobs[0].Stage
-	rowIdx = 0
-	stageIdx = 0
-	titleScroll.follow(curJob.Name)
-	for _, j := range jobs {
-		if j.Stage != lastStage {
-			rowIdx = 0
-			lastStage = j.Stage
-			stageIdx++
-		}
-		boxX := px + (maxX / stages * stageIdx)
 
 		key := "jobs-" + j.Name
 		boxKeys[key] = true
-		x, y, w, h := boxX, maxY/6+(rowIdx*5), maxTitle+2, 4
+		row := rowIdx - *topRow
+		rowIdx++
+		x, y, w, h := boxX, firstJobY+row*rowStride, maxTitle+2, jobHeight
+		if row < 0 || row >= visibleRows {
+			box(root, key, x, y, w, 0)
+			continue
+		}
 		b := box(root, key, x, y, w, h)
 		// The scope of jobs to show, one or array of: created, pending, running,
 		// failed, success, canceled, skipped; showing all jobs if none provided
@@ -1020,7 +1039,7 @@ func jobsView(
 			b.SetTitleAlign(tview.AlignLeft)
 			// The selected job scrolls its name so the whole of it can be
 			// read. Every other box shows the name from the start again.
-			if j.Name == curJob.Name {
+			if j.Name == selected.Name && j.Stage == selected.Stage {
 				title = tview.Escape(fmt.Sprintf("%c %s", statChar, titleScroll.scroll(name, maxTitle-statusWidth)))
 			}
 		}
@@ -1036,20 +1055,17 @@ func jobsView(
 				end = *j.FinishedAt
 			}
 			b.SetText(triggerText + "\n" + utils.FmtDuration(end.Sub(*j.StartedAt)))
-			b.SetTextAlign(tview.AlignRight)
 		} else {
 			b.SetText(triggerText)
 		}
 		b.SetTextAlign(tview.AlignRight)
-		rowIdx++
-
 	}
 	for k := range boxes {
 		if !boxKeys[k] {
 			root.RemovePage(k)
 		}
 	}
-	root.SendToFront("jobs-" + curJob.Name)
+	root.SendToFront("jobs-" + selected.Name)
 }
 
 func box(root *tview.Pages, key string, x, y, w, h int) *tview.TextView {
@@ -1063,7 +1079,11 @@ func box(root *tview.Pages, key string, x, y, w, h int) *tview.TextView {
 	}
 	b.SetRect(x, y, w, h)
 
-	root.AddPage(key, b, false, true)
+	if h == 0 {
+		root.HidePage(key)
+	} else {
+		root.AddPage(key, b, false, true)
+	}
 	return b
 }
 
@@ -1232,7 +1252,10 @@ func link(
 	firstStage, lastStage bool,
 ) {
 	x1, y1, w, h := v1.GetRect()
-	x2, y2, _, _ := v2.GetRect()
+	x2, y2, _, h2 := v2.GetRect()
+	if h2 == 0 || (x1 == x2 && h == 0) {
+		return
+	}
 
 	dx, dy := x2-x1, y2-y1
 
@@ -1240,10 +1263,10 @@ func link(
 
 	// drawing stages
 	if dx != 0 {
-		hline(screen, x1+w, y2+h/2, dx-w)
+		hline(screen, x1+w, y2+h2/2, dx-w)
 		if dy != 0 {
 			// dy != 0 means the last stage had multiple jobs
-			screen.SetContent(x1+w+p-1, y2+h/2, '╦', nil, tcell.StyleDefault)
+			screen.SetContent(x1+w+p-1, y2+h2/2, '╦', nil, tcell.StyleDefault)
 		}
 		return
 	}

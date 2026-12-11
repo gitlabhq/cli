@@ -481,7 +481,7 @@ func Test_jobsView(t *testing.T) {
 	}
 	now := time.Now()
 	past := now.Add(time.Second * -61)
-	jobs := []*ViewJob{
+	fixture := []*ViewJob{
 		{
 			Name:       "stage1-job1-really-long",
 			Stage:      "stage1",
@@ -532,34 +532,64 @@ func Test_jobsView(t *testing.T) {
 		},
 	}
 
+	t.Cleanup(func() {
+		boxes, jobs, curJob, titleScroll = nil, nil, nil, titleScroller{}
+	})
 	boxes = make(map[string]*tview.TextView)
-	jobsCh := make(chan []*ViewJob)
-	inputCh := make(chan struct{})
+	curJob = nil
+	jobsCh := make(chan []*ViewJob, 1)
 	root := tview.NewPages()
-	root.
-		SetBackgroundColor(tcell.ColorDefault).
-		SetBorderPadding(1, 1, 2, 2)
-
+	root.SetBackgroundColor(tcell.ColorDefault).SetBorderPadding(1, 1, 2, 2)
 	screen := tcell.NewSimulationScreen("UTF-8")
-	err := screen.Init()
-	if err != nil {
-		t.Fatal(err)
+	require.NoError(t, screen.Init())
+	t.Cleanup(screen.Fini)
+	var topRow int
+	render := func(height int) string {
+		width := len([]rune(expected[0]))
+		screen.SetSize(width, height)
+		root.SetRect(0, 0, width, height)
+		jobsCh <- fixture
+		jobsView(t.Context(), nil, jobsCh, nil, root, nil, &topRow)
+		root.Focus(func(p tview.Primitive) { p.Focus(nil) })
+		screen.Clear()
+		root.Draw(screen)
+		require.NoError(t, linkJobs(screen, jobs, boxes))
+		return screenText(screen)
 	}
-	// Set screen to matrix size
-	screen.SetSize(len([]rune(expected[0])), len(expected))
-	w, h := screen.Size()
-	root.SetRect(0, 0, w, h)
 
-	go func() {
-		jobsCh <- jobs
-	}()
-	root.Box.Focus(nil)
-	jobsView(t.Context(), nil, jobsCh, inputCh, root, nil)
-	root.Focus(func(p tview.Primitive) { p.Focus(nil) })
-	root.Draw(screen)
-	linkJobsView(nil)(screen)
-	screen.Sync()
+	render(len(expected))
 	assertScreen(t, screen, expected)
+
+	const shortHeight = 17
+	render(shortHeight)
+	connector, _, _ := screen.Get(26, 6)
+	assert.Equal(t, "═", connector, "link into stage two from the clipped first stage")
+
+	var navi navigator
+	for _, step := range []struct {
+		keys          string
+		height        int
+		shown, hidden []string
+	}{
+		{"", shortHeight, []string{"stage1-job1", "↓ 2 more"}, []string{"stage1-job4", "↑"}},
+		{"jj", shortHeight, []string{"↑ 1 more", "↓ 1 more"}, nil},
+		{"G", shortHeight, []string{"Stage1", "stage1-job4", "↑ 2 more"}, []string{"stage1-job1", "↓"}},
+		{"", len(expected), []string{"stage1-job1", "stage1-job4"}, []string{"more"}},
+		{"", shortHeight, []string{"stage1-job4"}, nil},
+		{"g", shortHeight, []string{"stage1-job1", "↓ 2 more"}, []string{"stage1-job4"}},
+	} {
+		for _, key := range step.keys {
+			event := tcell.NewEventKey(tcell.KeyRune, key, tcell.ModNone)
+			curJob = navi.Navigate(jobs, normalizeViKeys(event))
+		}
+		grid := render(step.height)
+		for _, label := range step.shown {
+			assert.Contains(t, grid, label)
+		}
+		for _, label := range step.hidden {
+			assert.NotContains(t, grid, label)
+		}
+	}
 }
 
 func Test_latestJobs(t *testing.T) {
@@ -1904,7 +1934,7 @@ func Test_jobsView_bracketedJobNames(t *testing.T) {
 		root.SetRect(0, 0, 90, 30)
 		jobsCh := make(chan []*ViewJob, 1)
 		jobsCh <- viewJobs
-		jobsView(t.Context(), nil, jobsCh, make(chan struct{}), root, nil)
+		jobsView(t.Context(), nil, jobsCh, make(chan struct{}), root, nil, new(int))
 
 		titles := make(map[string]string, len(viewJobs))
 		for _, j := range viewJobs {
