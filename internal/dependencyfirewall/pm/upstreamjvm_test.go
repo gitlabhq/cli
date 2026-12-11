@@ -82,6 +82,12 @@ func TestMavenUpstreamProxyFromSettings(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "an empty <active> takes Maven's default, true",
+			files:  map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>corp</id><active> </active><protocol>https</protocol><host>corp</host><port>3128</port></proxy>")},
+			want:   upstreamProxy{Source: "$ROOT/home/.m2/settings.xml (proxy corp)", URL: "http://corp:3128"},
+			wantOK: true,
+		},
+		{
 			name:   "-s replaces ~/.m2/settings.xml",
 			files:  map[string]string{"home/.m2/settings.xml": mavenSettingsXML(other), "ci/settings.xml": mavenSettingsXML(corp)},
 			args:   []string{"-B", "-s", "$ROOT/ci/settings.xml", "package"},

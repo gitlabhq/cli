@@ -113,10 +113,15 @@ func upstreamProxyOptions(manager PackageManager, environ []string, dir string, 
 // listener that only manager's own proxy settings point at, read from environ
 // and the user and global config files as a per-command run reads them. It
 // returns no options when manager would use the outbound proxy that
-// HTTPS_PROXY, HTTP_PROXY and NO_PROXY already give, and otherwise the
-// settings the options came from, for diagnostics. Settings scoped to a
-// command, such as pip's [install] section, are read as for an install.
+// HTTPS_PROXY, HTTP_PROXY and NO_PROXY already give, or would send its
+// traffic around the job-level proxy, and otherwise the settings the options
+// came from, fallbacks a request can reach included, for diagnostics.
+// Settings scoped to a command, such as pip's [install] section, are read as
+// for an install.
 func JobUpstreamProxyOptions(manager PackageManager, environ []string, dir string) ([]proxy.Option, []string, error) {
+	if b, ok := manager.(jobProxyBypasser); ok && b.bypassesJobProxy(environ, dir) {
+		return nil, nil, nil
+	}
 	routes, err := resolveUpstreamRoutes(manager, environ, dir, []string{"install"})
 	if err != nil {
 		return nil, nil, err
@@ -137,8 +142,10 @@ func JobUpstreamProxyOptions(manager PackageManager, environ []string, dir strin
 	}
 	var sources []string
 	for _, r := range routes {
-		if !slices.Contains(sources, r.upstream.Source) {
-			sources = append(sources, r.upstream.Source)
+		for _, s := range r.upstream.reachableSources() {
+			if !slices.Contains(sources, s) {
+				sources = append(sources, s)
+			}
 		}
 	}
 	return opts, sources, nil
@@ -151,6 +158,15 @@ type jobFallbackResolver interface {
 	// resolveJobFallbackProxy reports the HTTPS proxy the job-level proxy
 	// uses for the manager when its resolver finds none, or false.
 	resolveJobFallbackProxy(environ []string, dir string) (upstreamProxy, bool, error)
+}
+
+// jobProxyBypasser is implemented by managers whose own settings can send
+// their traffic around the job-level proxy. bypassesJobProxy reports whether
+// they send all of it around, so a listener for the manager would receive
+// none. Settings that send only some of it around leave the listener running
+// for the rest.
+type jobProxyBypasser interface {
+	bypassesJobProxy(environ []string, dir string) bool
 }
 
 // upstreamRoute is the outbound proxy a manager uses for one URL scheme.
@@ -208,6 +224,8 @@ func routeOptions(routes []upstreamRoute) ([]proxy.Option, error) {
 // matchesEnvironment reports whether the route picks the same outbound proxy
 // as the inspection proxy's default, which reads HTTPS_PROXY, HTTP_PROXY and
 // NO_PROXY and sends plain HTTP through HTTPS_PROXY when HTTP_PROXY is unset.
+// A route with Maven's nonProxyHosts, or with fallback proxies a request can
+// reach, never does.
 func (r upstreamRoute) matchesEnvironment(environ []string) bool {
 	_, want, _ := firstSetEnv(environ, false, "HTTPS_PROXY", "https_proxy")
 	if r.scheme == "http" {
@@ -215,7 +233,36 @@ func (r upstreamRoute) matchesEnvironment(environ []string) bool {
 			want = plain
 		}
 	}
-	return r.upstream.URL == want && r.upstream.NoProxy == envNoProxy(environ)
+	return r.upstream.URL == want && r.upstream.NoProxy == envNoProxy(environ) &&
+		len(r.upstream.NonProxyHosts) == 0 && !r.upstream.reachesFallbacks()
+}
+
+// reachesFallbacks reports whether a request can reach u's fallbacks.
+// proxyFunc tries them only for a host u skips.
+func (u upstreamProxy) reachesFallbacks() bool {
+	return len(u.Fallbacks) > 0 && u.URL != "" && u.skipsHosts()
+}
+
+// skipsHosts reports whether u leaves some hosts to the next proxy, through
+// NonProxyHosts or NoProxy.
+func (u upstreamProxy) skipsHosts() bool {
+	return len(u.NonProxyHosts) > 0 || u.NoProxy != ""
+}
+
+// reachableSources returns the Source of u and of each fallback a request can
+// reach: proxyFunc goes past a fallback only for a host it skips too.
+func (u upstreamProxy) reachableSources() []string {
+	sources := []string{u.Source}
+	if !u.reachesFallbacks() {
+		return sources
+	}
+	for _, f := range u.Fallbacks {
+		sources = append(sources, f.Source)
+		if !f.skipsHosts() {
+			break
+		}
+	}
+	return sources
 }
 
 // proxyFunc returns a proxy selector for the inspection proxy's upstream

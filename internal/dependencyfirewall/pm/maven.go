@@ -355,47 +355,97 @@ func MavenJobArgsEnv(path, proxyURL string, warnf func(format string, args ...an
 	// The firewall proxy goes into the global (-gs) settings so a job's own -s
 	// still layers on top, but Maven merges user settings over global ones and
 	// uses the first active <proxy> per protocol, with user proxies winning. A
-	// <proxy> already in the user settings therefore routes mvn around the
-	// firewall. We cannot merge ours in first without seeing a job's future -s,
-	// so warn rather than silently leave mvn unproxied.
+	// user proxy therefore routes mvn around the firewall for its protocol. We
+	// cannot merge ours in first without seeing a job's future -s, so warn
+	// rather than silently leave mvn unproxied.
 	dir, _ := os.Getwd()
-	userPath, _ := mavenUserSettingsFile(os.Environ(), dir, nil)
-	if mavenUserSettingsHasActiveProxy(userPath) {
-		warnf("dependency firewall: your Maven user settings define a <proxy> that Maven prefers over the firewall's global (-gs) settings; mvn may bypass the firewall\n")
+	https, http := mavenJobUserProxies(os.Environ(), dir)
+	if https.allHosts() && http.allHosts() {
+		warnf("%s\n", mavenUserProxyWarning("https and plain-HTTP repositories", https))
+	} else {
+		if len(https) > 0 {
+			warnf("%s\n", mavenUserProxyWarning("https repositories", https))
+		}
+		if len(http) > 0 {
+			warnf("%s\n", mavenUserProxyWarning("plain-HTTP repositories", http))
+		}
 	}
 	return mavenArgsEnv("-gs " + settings), nil
 }
 
-// mavenUserSettingsHasActiveProxy reports whether the user settings file at
-// settingsPath defines a <proxy> that is not explicitly inactive. An omitted
-// <active> counts as active, so the check never misses one. Parse errors and a
-// missing file report false: this only drives an advisory warning.
-func mavenUserSettingsHasActiveProxy(settingsPath string) bool {
-	if settingsPath == "" {
-		return false
+// mavenUserProxies are the active <proxy> entries of one protocol in Maven's
+// user settings, which Maven picks ahead of the firewall's entries in the
+// global settings.
+type mavenUserProxies []mavenProxy
+
+// allHosts reports whether Maven sends every host of the protocol through
+// ps. It takes the first proxy whose nonProxyHosts don't list the host, so
+// one without nonProxyHosts takes every host the ones before it skip. When
+// all of them have nonProxyHosts, a host that every one lists moves on to
+// the firewall's entry.
+func (ps mavenUserProxies) allHosts() bool {
+	return slices.ContainsFunc(ps, func(p mavenProxy) bool { return p.nonProxyHosts() == nil })
+}
+
+// mavenUserProxyWarning returns the warning that Maven sends downloads from
+// repos through ps instead of the firewall.
+func mavenUserProxyWarning(repos string, ps mavenUserProxies) string {
+	msg := "dependency firewall: mvn sends downloads from " + repos + " through the <proxy> in your Maven user settings instead of the firewall"
+	switch {
+	case ps.allHosts():
+	case len(ps) == 1:
+		msg += ", except for hosts in its nonProxyHosts"
+	default:
+		msg += ", except for hosts that all of them list in nonProxyHosts"
 	}
-	raw, err := os.ReadFile(settingsPath)
+	return msg
+}
+
+// mavenJobUserProxies returns the active https and http proxies in the user
+// settings file the mvn on PATH reads in dir, in Maven's order. Maven picks
+// those ahead of the firewall's global (-gs) settings for their protocol,
+// taking the first whose nonProxyHosts don't list the host, as
+// maven-resolver's DefaultProxySelector does. The https result drives the
+// warnings and also decides whether the daemon starts a maven listener. A
+// missing or unparsable file reports neither.
+func mavenJobUserProxies(environ []string, dir string) (mavenUserProxies, mavenUserProxies) {
+	path, _ := mavenUserSettingsFile(environ, dir, nil)
+	if path == "" {
+		dbg.Debugf("dependency firewall: maven has no user home, so no user settings file; assuming no user proxies")
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		dbg.Debugf("dependency firewall: could not read the maven user settings at %s: %v; assuming no user proxies", path, err)
+		return nil, nil
 	}
-	var parsed struct {
-		Proxies []struct {
-			Active string `xml:"active"`
-		} `xml:"proxies>proxy"`
-	}
-	dec, err := newMavenXMLDecoder(raw)
-	if err == nil {
-		err = dec.Decode(&parsed)
-	}
+	proxies, err := mavenProxiesIn(path, data, environ, mavenProperties(environ, mavenLauncherArgs(environ, dir, nil, false)))
 	if err != nil {
-		return false
+		dbg.Debugf("dependency firewall: could not parse the maven user settings at %s: %s; assuming no user proxies", path, mavenSettingsError(err))
+		return nil, nil
 	}
-	for _, p := range parsed.Proxies {
-		if !strings.EqualFold(strings.TrimSpace(p.Active), "false") {
-			return true
+	var https, http mavenUserProxies
+	for _, p := range proxies {
+		if !p.active() {
+			continue
+		}
+		switch strings.ToLower(p.Protocol) {
+		case "https":
+			https = append(https, p)
+		case "http":
+			http = append(http, p)
 		}
 	}
-	return false
+	return https, http
+}
+
+// bypassesJobProxy reports whether Maven sends all of its downloads from
+// https repositories through proxies in its user settings rather than through
+// the job-level proxy's entry in the global settings. With nonProxyHosts on
+// every such proxy, the hosts they all list still reach the job-level proxy.
+func (m *mavenManager) bypassesJobProxy(environ []string, dir string) bool {
+	https, _ := mavenJobUserProxies(environ, dir)
+	return https.allHosts()
 }
 
 // mavenJobGlobalSettings returns the global settings file the mvn on PATH

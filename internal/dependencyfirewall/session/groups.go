@@ -23,7 +23,7 @@ const (
 	NoticesFile = "notices.txt"
 )
 
-// proxyGroup is a family of package-manager proxy variables that the job
+// proxyGroup is a family of package-manager proxy settings that the job
 // points at a listener of its own when the managers reading them have an
 // outbound proxy of their own. The daemon cannot tell which tool sent a
 // request, but it knows which listener received it, so each family's traffic
@@ -32,8 +32,13 @@ type proxyGroup struct {
 	name string
 	// manager's resolver reads the family's variables and config files.
 	manager pm.PackageManager
-	owns    func(key string) bool
+	// owns reports whether a routing variable belongs to the family. Maven
+	// reads no routing variable: JVMTrustEnv names its listener in the
+	// generated settings.xml instead.
+	owns func(key string) bool
 }
+
+const mavenGroup = "maven"
 
 // proxyGroups lists the families. npm, pnpm, node-gyp under npm and Yarn
 // Classic's fallback all read npm_config_* in any case, so those variables
@@ -44,6 +49,7 @@ func proxyGroups() []proxyGroup {
 		{name: "yarn", manager: pm.Yarn(), owns: func(k string) bool { return hasPrefixFold(k, "yarn_") }},
 		{name: "pip", manager: pm.Pip(), owns: func(k string) bool { return k == "PIP_PROXY" }},
 		{name: "cargo", manager: pm.Cargo(), owns: func(k string) bool { return k == "CARGO_HTTP_PROXY" }},
+		{name: mavenGroup, manager: pm.Maven(), owns: func(string) bool { return false }},
 	}
 }
 

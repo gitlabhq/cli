@@ -225,6 +225,49 @@ func TestServeRoutesAManagersOwnProxyThroughItsListener(t *testing.T) {
 	assert.Equal(t, []string{"pypi.org:443"}, corporate.Targets())
 }
 
+// Not parallel: it sets the variables Serve reads from its environment.
+func TestServeRoutesMavenThroughItsListener(t *testing.T) {
+	for _, v := range []string{
+		"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "PIP_CONFIG_FILE", "MAVEN_ARGS",
+	} {
+		t.Setenv(v, "")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MAVEN_OPTS", "-Duser.home="+home)
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	corporate := &recordingProxy{}
+	server := httptest.NewServer(corporate)
+	t.Cleanup(server.Close)
+	corporateURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".m2"), 0o700))
+	settings := "<settings><proxies><proxy><id>corp</id><host>" + corporateURL.Hostname() + "</host><port>" + corporateURL.Port() + "</port></proxy></proxies></settings>"
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".m2", "settings.xml"), []byte(settings), 0o600))
+
+	p := startServe(t, t.TempDir())
+
+	require.Contains(t, p.listeners, "maven")
+	assert.Contains(t, strings.Join(p.notices, "\n"), filepath.Join(".m2", "settings.xml")+" (proxy corp)")
+	listenerURL, err := url.Parse(p.listeners["maven"])
+	require.NoError(t, err)
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		Proxy:           http.ProxyURL(listenerURL),
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // client -> inspection proxy hop only
+	}}
+	// The corporate proxy refuses the tunnel, so the request never leaves the
+	// machine; only its destination matters.
+	if resp, err := client.Get("https://repo.maven.apache.org/maven2/org/junit/junit-bom/5.11.4/junit-bom-5.11.4.pom"); err == nil {
+		resp.Body.Close()
+	}
+	client.CloseIdleConnections()
+	p.stop()
+
+	assert.Equal(t, []string{"repo.maven.apache.org:443"}, corporate.Targets())
+}
+
 // recordingProxy records the target of each request it receives and refuses
 // it.
 type recordingProxy struct {

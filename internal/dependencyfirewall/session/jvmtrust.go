@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -20,10 +21,13 @@ import (
 // generated store passwords differ). Each trust store also folds in the system
 // roots, so public dependencies the proxy does not intercept still validate.
 //
+// Maven's settings point at the maven group's listener in groupURLs when the
+// daemon started one, and at proxyURL otherwise.
+//
 // It returns whatever environment it could build together with an error
 // naming each ecosystem it could not cover, so the caller can report a
 // partial setup rather than leave mvn or gradle silently bypassing the proxy.
-func JVMTrustEnv(stateDir, proxyURL, proxyCAPath string, warnf func(string, ...any)) ([]string, error) {
+func JVMTrustEnv(stateDir, proxyURL string, groupURLs map[string]string, proxyCAPath string, warnf func(string, ...any)) ([]string, error) {
 	caPEM, err := os.ReadFile(proxyCAPath)
 	if err != nil {
 		return nil, err
@@ -37,7 +41,7 @@ func JVMTrustEnv(stateDir, proxyURL, proxyCAPath string, warnf func(string, ...a
 	if err := os.WriteFile(mavenCA, caPEM, 0o644); err != nil {
 		errs = append(errs, fmt.Errorf("maven: %w", err))
 	} else {
-		args, argsErr := pm.MavenJobArgsEnv(mavenCA+".settings.xml", proxyURL, warnf)
+		args, argsErr := pm.MavenJobArgsEnv(mavenCA+".settings.xml", cmp.Or(groupURLs[mavenGroup], proxyURL), warnf)
 		opts := pm.JVMTrustOpts(mavenCA)
 		switch {
 		case argsErr != nil:

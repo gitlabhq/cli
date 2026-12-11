@@ -115,8 +115,11 @@ type mavenProxy struct {
 // the pattern plexus-cipher 2.0 uses to recognise "{...}".
 var mavenEncryptedRe = regexp.MustCompile(`\{.*?[^\\]\}`)
 
+// active reads <active> as Maven 3.9's SettingsXpp3Reader does: a missing or
+// empty value, once trimmed, takes the default, true, and any other value is
+// true only when it is "true" in any case.
 func (p mavenProxy) active() bool {
-	return p.Active == nil || strings.EqualFold(*p.Active, "true")
+	return p.Active == nil || *p.Active == "" || strings.EqualFold(*p.Active, "true")
 }
 
 func (p mavenProxy) upstream() (upstreamProxy, error) {
@@ -137,13 +140,19 @@ func (p mavenProxy) upstream() (upstreamProxy, error) {
 		}
 		u.User = url.UserPassword(p.Username, p.Password)
 	}
-	var nonProxyHosts []string
+	return upstreamProxy{Source: p.source, URL: u.String(), NonProxyHosts: p.nonProxyHosts()}, nil
+}
+
+// nonProxyHosts returns the host patterns in the proxy's "|"-separated
+// nonProxyHosts, or nil when it lists none.
+func (p mavenProxy) nonProxyHosts() []string {
+	var hosts []string
 	for h := range strings.SplitSeq(p.NonProxyHosts, "|") {
 		if h != "" {
-			nonProxyHosts = append(nonProxyHosts, h)
+			hosts = append(hosts, h)
 		}
 	}
-	return upstreamProxy{Source: p.source, URL: u.String(), NonProxyHosts: nonProxyHosts}, nil
+	return hosts
 }
 
 // readMavenSettings returns the <proxy> entries of the settings file at path,

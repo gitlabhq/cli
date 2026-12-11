@@ -150,14 +150,14 @@ func (o *options) start(ctx context.Context) error {
 	if host := session.DockerDaemonHost(os.Getenv("DOCKER_HOST")); host != "" {
 		noProxy = noProxy + "," + host
 	}
-	env, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy)
+	env, groupURLs, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy)
 	if err != nil {
 		return err
 	}
 	// Maven/Gradle need a generated settings.xml and JVM trust store rather than
 	// the env-var routing/trust the other managers use; best-effort, so a failure
 	// here never blocks the rest of the job's coverage.
-	jvm, jvmErr := session.JVMTrustEnv(stateDir, proxyURL, caPath, o.io.LogErrorf)
+	jvm, jvmErr := session.JVMTrustEnv(stateDir, proxyURL, groupURLs, caPath, o.io.LogErrorf)
 	if jvmErr != nil {
 		o.io.LogErrorf("dependency firewall: Java (Maven/Gradle) not fully routed through the proxy: %v\n", jvmErr)
 	}
@@ -176,13 +176,13 @@ func (o *options) start(ctx context.Context) error {
 
 // routingEnv returns the job's routing and trust variables, with each proxy
 // group's variables pointing at the listener the daemon in stateDir started
-// for it.
-func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string) ([]string, error) {
+// for it, and the URLs of those listeners.
+func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string) ([]string, map[string]string, error) {
 	groupURLs, err := session.ReadListenerURLs(stateDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy), nil
+	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy), groupURLs, nil
 }
 
 // waitForFile polls path until it exists and is non-empty, returning its
