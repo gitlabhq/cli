@@ -466,15 +466,15 @@ var KeySchema = []KeyDef{
 		Description: "The domains of associated container registries. These are used to configure the\nDocker credential helper.",
 	},
 	{
-		Name: "artifact_registry_domains", Scope: ScopePerHost, Type: TypeString,
+		Name: "artifact_central_domains", Scope: ScopePerHost, Type: TypeString,
 		UserSettable: true,
-		EnvVars:      []string{"GLAB_ARTIFACT_REGISTRY_DOMAINS", "ARTIFACT_REGISTRY_DOMAINS"},
-		Description: "The domains of associated Artifact Registries. These are used to configure the\n" +
-			"Docker credential helper. Only list a domain here if it is actually backed by\n" +
-			"GitLab Artifact Registry: the credential helper tries this key first, and a\n" +
-			"successful token exchange is used as-is, with no fallback to\n" +
+		EnvVars:      []string{"GLAB_ARTIFACT_CENTRAL_DOMAINS", "ARTIFACT_CENTRAL_DOMAINS"},
+		Description: "The domains of associated Artifact Central registries. These are used to\n" +
+			"configure the Docker credential helper. Only list a domain here if it is actually\n" +
+			"backed by GitLab Artifact Central: the credential helper tries this key first,\n" +
+			"and a successful token exchange is used as-is, with no fallback to\n" +
 			"container_registry_domains. A container-registry domain listed here by mistake\n" +
-			"gets an artifact-registry token the registry rejects, and 'docker pull' hard-fails.",
+			"gets an Artifact Central token the registry rejects, and 'docker pull' hard-fails.",
 	},
 	{
 		Name: "custom_headers", Scope: ScopePerHost, Type: TypeList,

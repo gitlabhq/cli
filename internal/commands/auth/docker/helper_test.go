@@ -301,13 +301,13 @@ hosts:
 }
 
 // TestHelper_Get_Precedence pins the dual-listed-domain precedence rule: the
-// artifact registry is tried first, the container registry is only a
-// fallback, and a domain configured solely for artifact registry gets its
+// Artifact Central is tried first, the container registry is only a
+// fallback, and a domain configured solely for Artifact Central gets its
 // real exchange error rather than "unknown domain".
 func TestHelper_Get_Precedence(t *testing.T) {
 	futureDate := time.Now().Add(24 * time.Hour).Format(time.RFC822)
 
-	t.Run("dual-listed domain, artifact registry exchange succeeds", func(t *testing.T) {
+	t.Run("dual-listed domain, Artifact Central exchange succeeds", func(t *testing.T) {
 		wantToken := tokenexchangetest.MakeJWT(t, jwt.RegisteredClaims{
 			Issuer:    "https://gitlab.example.com",
 			Subject:   "gid://gitlab/User/1",
@@ -326,7 +326,7 @@ hosts:
     token: token1
     oauth2_expiry_date: ` + futureDate + `
     container_registry_domains: registry.gitlab.example.com
-    artifact_registry_domains: registry.gitlab.example.com
+    artifact_central_domains: registry.gitlab.example.com
     api_host: ` + host + `
     api_protocol: http
 `)
@@ -339,7 +339,7 @@ hosts:
 		assert.EqualValues(t, 1, count.Load())
 	})
 
-	t.Run("dual-listed domain, artifact registry exchange fails, container registry used", func(t *testing.T) {
+	t.Run("dual-listed domain, Artifact Central exchange fails, container registry used", func(t *testing.T) {
 		srv, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 		})
@@ -355,7 +355,7 @@ hosts:
     token: token1
     oauth2_expiry_date: ` + futureDate + `
     container_registry_domains: registry.gitlab.example.com
-    artifact_registry_domains: registry.gitlab.example.com
+    artifact_central_domains: registry.gitlab.example.com
     api_host: ` + host + `
     api_protocol: http
 `)
@@ -368,10 +368,10 @@ hosts:
 		assert.Equal(t, "token1", gotToken)
 		// The fall-through must be visible on stderr without DEBUG=1, since
 		// Docker forwards the helper's stderr but not its debug logging.
-		assert.Contains(t, errOut.String(), "artifact registry exchange failed")
+		assert.Contains(t, errOut.String(), "Artifact Central exchange failed")
 	})
 
-	t.Run("artifact-registry-only domain, exchange fails, hard error", func(t *testing.T) {
+	t.Run("Artifact Central-only domain, exchange fails, hard error", func(t *testing.T) {
 		srv, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -388,7 +388,7 @@ hosts:
     user: user1
     token: token1
     oauth2_expiry_date: ` + futureDate + `
-    artifact_registry_domains: registry.gitlab.example.com
+    artifact_central_domains: registry.gitlab.example.com
     api_host: ` + host + `
     api_protocol: http
 `)
@@ -402,7 +402,7 @@ hosts:
 
 	// Dual-listed domain, both exchanges fail: the container-registry error
 	// names a real failure (an empty stored token), not just an unassociated
-	// domain, so it must not be swallowed by the artifact-registry error alone.
+	// domain, so it must not be swallowed by the Artifact Central error alone.
 	t.Run("dual-listed domain, both exchanges fail, container registry error is not swallowed", func(t *testing.T) {
 		srv, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -421,7 +421,7 @@ hosts:
     token: token1
     oauth2_expiry_date: ` + futureDate + `
     container_registry_domains: registry.gitlab.example.com
-    artifact_registry_domains: registry.gitlab.example.com
+    artifact_central_domains: registry.gitlab.example.com
     api_host: ` + host + `
     api_protocol: http
 `)
@@ -445,7 +445,7 @@ hosts:
     token: token1
     oauth2_expiry_date: ` + futureDate + `
 `),
-			failKey: "artifact_registry_domains",
+			failKey: "artifact_central_domains",
 			err:     errors.New("keyring is locked"),
 		}
 		helper := Helper{cfg: cfg}

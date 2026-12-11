@@ -40,7 +40,7 @@ type Installation struct {
 
 // PathWarning is what to tell the user when OnPath is false. It lives next to
 // the field rather than in each caller so the commands that install the shim
-// (`glab auth configure-docker` and `glab artifact-registry login --docker`)
+// (`glab auth configure-docker` and `glab artifact-central login --docker`)
 // cannot drift apart on the remedy they name.
 //
 // No leading icon and no trailing newline: those belong to how the caller
@@ -79,7 +79,7 @@ type Registration struct {
 
 // ShadowedLoginWarning is what to tell the user when ShadowedLogin is set. It
 // lives next to the field rather than in each caller so the commands that
-// register domains (`glab auth configure-docker` and `glab artifact-registry
+// register domains (`glab auth configure-docker` and `glab artifact-central
 // login --docker`) cannot drift apart on the remedy they name.
 //
 // No leading icon and no trailing newline: those belong to how the caller

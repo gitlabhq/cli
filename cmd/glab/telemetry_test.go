@@ -310,7 +310,7 @@ func Test_sendTelemetryData_skipsMachineInvokedCommands(t *testing.T) {
 	// These run from shell startup files, from git, and from the go command. A
 	// blocking network call there is exactly what ShouldSkipUpdate already
 	// avoids.
-	for _, path := range []string{"completion", "auth git-credential", "auth credential-helper", "artifact-registry go-auth"} {
+	for _, path := range []string{"completion", "auth git-credential", "auth credential-helper", "artifact-central go-auth", "artifact-registry go-auth"} {
 		t.Run(path, func(t *testing.T) {
 			f, sent := telemetryServer(t)
 

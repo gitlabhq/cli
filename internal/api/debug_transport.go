@@ -53,7 +53,7 @@ func (d *debugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // sensitiveBodyFields are the fields that carry a credential, in a JSON body
 // at any depth, a form-encoded body or a query string. In responses: the
-// token returned by an agent session token mint, `glab artifact-registry
+// token returned by an agent session token mint, `glab artifact-central
 // get-token`, `glab cluster agent get-token`, or `glab token create`; the
 // tokens of an OAuth token response and the device code of an OAuth device
 // authorization; the runner registration token in the project and group

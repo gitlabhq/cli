@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestKnownKeys_IncludesUserSettableKeysFromSchema(t *testing.T) {
@@ -91,4 +92,13 @@ func TestIsKnownKey(t *testing.T) {
 	assert.False(t, IsKnownKey("oauth2_refresh_token"), "internal-state keys are not user-settable")
 	assert.False(t, IsKnownKey(""))
 	assert.False(t, IsKnownKey("hosts"))
+}
+
+func TestRenamedKeyError(t *testing.T) {
+	t.Parallel()
+
+	require.EqualError(t, RenamedKeyError("artifact_registry_domains"),
+		`"artifact_registry_domains" was renamed to "artifact_central_domains"`)
+	assert.NoError(t, RenamedKeyError("artifact_central_domains"))
+	assert.NoError(t, RenamedKeyError("editor"))
 }

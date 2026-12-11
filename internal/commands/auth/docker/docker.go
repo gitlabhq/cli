@@ -57,10 +57,10 @@ func NewCmdCredentialHelper(f cmdutils.Factory) *cobra.Command {
 			helperArgCheck,
 			cobra.OnlyValidArgs,
 		),
-		Short: "A Docker credential helper for GitLab container and artifact registries.",
+		Short: "A Docker credential helper for GitLab container registries and Artifact Central.",
 		Long: heredoc.Doc(`
 		Responds to Docker credential helper requests for GitLab container
-		registries and Artifact Registries. Docker invokes this command
+		registries and Artifact Central. Docker invokes this command
 		automatically.
 		`),
 		Example: heredoc.Doc(`

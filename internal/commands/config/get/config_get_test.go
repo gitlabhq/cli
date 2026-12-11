@@ -123,3 +123,14 @@ func TestConfigGet(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigGet_RejectsRenamedKey(t *testing.T) {
+	t.Parallel()
+
+	cfg := configStub{"gitlab.com:artifact_registry_domains": "registry.example.com"}
+	exec := cmdtest.SetupCmdForTest(t, NewCmdGet, true, cmdtest.WithConfig(cfg))
+
+	out, err := exec("artifact_registry_domains --host gitlab.com")
+	require.EqualError(t, err, `"artifact_registry_domains" was renamed to "artifact_central_domains"`)
+	assert.Empty(t, out.OutBuf.String())
+}

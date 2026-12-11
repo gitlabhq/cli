@@ -199,6 +199,19 @@ func TestConfigSet_RejectsUnknownKey(t *testing.T) {
 	assert.False(t, written, "config should not be written when key is rejected")
 }
 
+func TestConfigSet_RejectsRenamedKey(t *testing.T) {
+	t.Parallel()
+
+	cfg := configStub{}
+	exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
+
+	_, err := exec("artifact_registry_domains registry.example.com --host gitlab.com")
+	require.EqualError(t, err, `"artifact_registry_domains" was renamed to "artifact_central_domains"`)
+
+	_, written := cfg["_written"]
+	assert.False(t, written, "config should not be written when key is rejected")
+}
+
 // Global-only keys, such as state glab maintains for itself, are read from
 // the global file only, so `config set` must not put them in the repository's
 // local file where nothing would read them again. configStub.Local returns

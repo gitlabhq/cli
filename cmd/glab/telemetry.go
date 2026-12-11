@@ -46,6 +46,7 @@ var telemetrySkippedCommands = map[string]struct{}{
 	"completion":                {},
 	"auth git-credential":       {},
 	"auth credential-helper":    {},
+	"artifact-central go-auth":  {},
 	"artifact-registry go-auth": {},
 	"minder setup-prompt-check": {},
 }
