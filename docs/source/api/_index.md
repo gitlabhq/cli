@@ -139,6 +139,13 @@ The `--output` flag controls the output format:
 For ndjson format specifications, see the
 [ndjson spec](https://github.com/ndjson/ndjson-spec) and [JSON Lines](https://jsonlines.org/).
 
+To filter a JSON response, pass a jq expression with `--jq`:
+
+- Each result is printed on its own line: strings without quotes, other values as compact JSON.
+- Responses that are not JSON, error responses, and GraphQL responses that contain errors are printed unfiltered.
+- With `--paginate`, the expression runs once per page, so `length` and similar expressions count per page. To filter all pages at once, use `--output ndjson` and pipe to `jq -s`.
+- `--jq` requires `--output json`.
+
 ```plaintext
 glab api <endpoint> [flags]
 ```
@@ -170,6 +177,12 @@ glab api issues --paginate --output ndjson
 
 # Pipe paginated output to jq to filter open issues
 glab api issues --paginate --output ndjson | jq 'select(.state == "opened")'
+
+# Print the username of the authenticated user
+glab api user --jq .username
+
+# Print the title of every issue, across all pages
+glab api issues --paginate --jq '.[].title'
 
 # Run a simple GraphQL query
 glab api graphql -f query="query { currentUser { username } }"
@@ -232,6 +245,7 @@ GLAB_DEBUG_HTTP: print the full HTTP request and response, including headers and
       --hostname string           The GitLab hostname for the request. Defaults to gitlab.com, or the authenticated host in the current Git directory.
   -i, --include                   Include HTTP response headers in the output.
       --input string              The file to use as the body for the HTTP request. Sent as 'application/json' unless you set another 'Content-Type' with --header.
+      --jq string                 Filter JSON output with a jq expression.
   -X, --method string             The HTTP method for the request. (default "GET")
       --output string             Format output as: json, ndjson. (default "json")
       --paginate                  Make additional HTTP requests to fetch all pages of results.
