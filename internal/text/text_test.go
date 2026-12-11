@@ -102,6 +102,33 @@ func TestSanitizeInline(t *testing.T) {
 	}
 }
 
+func TestSanitizeInlineVisible(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain value unchanged", in: "Publish from CI/CD.", want: "Publish from CI/CD."},
+		{name: "newlines, tabs and ansi escapes flattened", in: "a\n\n\033[31mb\033[0m\tc", want: "a b c"},
+		{name: "format characters removed", in: "a\u200bb\u202ec\U000E0041", want: "abc"},
+		{name: "variation selectors removed", in: "a\ufe0fb\U000E0100", want: "ab"},
+		{name: "hangul fillers removed", in: "a\u3164b\uffa0", want: "ab"},
+		{name: "private-use code points removed", in: "a\ue000b\U000F0041", want: "ab"},
+		{name: "unassigned code points removed", in: "a\U0003FFFEb\u0378", want: "ab"},
+		{name: "no stray spaces where invisible characters were", in: "a \u200b b \ue000", want: "a b"},
+		{name: "only invisible characters gives an empty string", in: "\u200b \ue000 \ufe0f", want: ""},
+		{name: "non-breaking and line separators collapse to one space", in: "a\u00a0\u2028b", want: "a b"},
+		{name: "letters, marks and symbols kept", in: "café ✅ naïve", want: "café ✅ naïve"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SanitizeInlineVisible(tt.in); got != tt.want {
+				t.Errorf("SanitizeInlineVisible(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestStringWidth(t *testing.T) {
 	type args struct {
 		s string

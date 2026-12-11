@@ -79,6 +79,24 @@ func SanitizeInline(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// SanitizeInlineVisible is SanitizeInline for text that a developer and a
+// coding agent both read. It also drops every character that is not graphic,
+// such as private-use and unassigned code points, and the variation selectors
+// and fillers that are graphic but render as nothing, so no text is hidden
+// from the developer while the agent still reads it.
+func SanitizeInlineVisible(s string) string {
+	visible := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return r
+		}
+		if !unicode.IsGraphic(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return r
+	}, s)
+	return SanitizeInline(visible)
+}
+
 // StringWidth returns the actual width of the string without colors
 func StringWidth(s string) int {
 	return runewidth.StringWidth(Strip(s))
