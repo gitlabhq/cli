@@ -22,7 +22,7 @@ func TestJVMTrustEnvRoutesMavenAndGradle(t *testing.T) {
 	caPath := filepath.Join(dir, "proxy-ca.pem")
 	require.NoError(t, os.WriteFile(caPath, testCAPEM(t), 0o644))
 
-	env, err := JVMTrustEnv(dir, "http://127.0.0.1:9999", caPath, func(string, ...any) {})
+	env, err := JVMTrustEnv(dir, "http://127.0.0.1:9999", nil, caPath, func(string, ...any) {})
 	require.NoError(t, err)
 	m := envMap(t, env)
 
@@ -41,6 +41,27 @@ func TestJVMTrustEnvRoutesMavenAndGradle(t *testing.T) {
 	assert.NotContains(t, m, "JDK_JAVA_OPTIONS")
 }
 
+// Not parallel: it clears PATH and the JVM option variables.
+func TestJVMTrustEnvPointsMavenAtItsListener(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, k := range []string{"MAVEN_ARGS", "GRADLE_OPTS"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "proxy-ca.pem")
+	require.NoError(t, os.WriteFile(caPath, testCAPEM(t), 0o644))
+
+	env, err := JVMTrustEnv(dir, "http://127.0.0.1:9999", map[string]string{mavenGroup: "http://127.0.0.1:2222"}, caPath, func(string, ...any) {})
+	require.NoError(t, err)
+	m := envMap(t, env)
+
+	settings, err := os.ReadFile(strings.Fields(m["MAVEN_ARGS"])[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(settings), "<port>2222</port>")
+	assert.NotContains(t, string(settings), "9999")
+	assert.Contains(t, m["GRADLE_OPTS"], "-Dhttps.proxyPort=9999", "Gradle stays on the default listener")
+}
+
 func TestJVMTrustEnvReportsAnEcosystemItCannotCover(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -49,7 +70,7 @@ func TestJVMTrustEnvReportsAnEcosystemItCannotCover(t *testing.T) {
 	// A directory where Maven's CA copy goes makes that write fail.
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "maven-ca.pem"), 0o755))
 
-	env, err := JVMTrustEnv(dir, "http://127.0.0.1:9999", caPath, func(string, ...any) {})
+	env, err := JVMTrustEnv(dir, "http://127.0.0.1:9999", nil, caPath, func(string, ...any) {})
 	require.ErrorContains(t, err, "maven")
 	m := envMap(t, env)
 	assert.NotContains(t, m, "MAVEN_ARGS")

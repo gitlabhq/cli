@@ -117,6 +117,78 @@ func TestJobUpstreamProxyOptions(t *testing.T) {
 			files:       map[string]string{"cargo/config.toml": "[http]\nproxy = \"http://own:1\"\n"},
 			wantSources: []string{"$ROOT/cargo/config.toml (http.proxy)"},
 		},
+		{
+			name:        "maven http proxy in ~/.m2/settings.xml",
+			manager:     Maven(),
+			env:         []string{"MAVEN_OPTS=-Duser.home=$ROOT/home"},
+			files:       map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>p</id><host>own</host><port>1</port></proxy>")},
+			wantSources: []string{"$ROOT/home/.m2/settings.xml (proxy p)"},
+		},
+		{
+			name:    "maven https proxy in ~/.m2/settings.xml bypasses the job-level proxy",
+			manager: Maven(),
+			env:     []string{"MAVEN_OPTS=-Duser.home=$ROOT/home"},
+			files:   map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>p</id><protocol>https</protocol><host>own</host><port>1</port></proxy>")},
+		},
+		{
+			name:        "maven https proxy with nonProxyHosts in ~/.m2/settings.xml leaves the listed hosts to the job-level proxy",
+			manager:     Maven(),
+			env:         []string{"MAVEN_OPTS=-Duser.home=$ROOT/home"},
+			files:       map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>p</id><protocol>https</protocol><host>own</host><port>1</port><nonProxyHosts>nexus.internal</nonProxyHosts></proxy>")},
+			wantSources: []string{"$ROOT/home/.m2/settings.xml (proxy p)"},
+		},
+		{
+			name:    "maven names the global proxy that takes the hosts a user proxy skips",
+			manager: Maven(),
+			env:     []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "MAVEN_ARGS=-gs $ROOT/conf/settings.xml"},
+			files: map[string]string{
+				"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>u</id><protocol>https</protocol><host>own</host><port>1</port><nonProxyHosts>repo.maven.apache.org</nonProxyHosts></proxy>"),
+				"conf/settings.xml":     mavenSettingsXML("<proxy><id>corp</id><host>corp</host><port>3128</port></proxy>"),
+			},
+			wantSources: []string{"$ROOT/home/.m2/settings.xml (proxy u)", "$ROOT/conf/settings.xml (proxy corp)"},
+		},
+		{
+			name:    "maven names no fallback past one without nonProxyHosts",
+			manager: Maven(),
+			env:     []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "MAVEN_ARGS=-gs $ROOT/conf/settings.xml"},
+			files: map[string]string{
+				"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>u</id><protocol>https</protocol><host>own</host><port>1</port><nonProxyHosts>repo.maven.apache.org</nonProxyHosts></proxy>"),
+				"conf/settings.xml": mavenSettingsXML(
+					"<proxy><id>s</id><protocol>https</protocol><host>corp</host><port>3128</port></proxy>",
+					"<proxy><id>p</id><host>plain</host><port>3128</port></proxy>",
+				),
+			},
+			wantSources: []string{"$ROOT/home/.m2/settings.xml (proxy u)", "$ROOT/conf/settings.xml (proxy s)"},
+		},
+		{
+			name:        "maven https proxy in the global settings",
+			manager:     Maven(),
+			env:         []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "MAVEN_ARGS=-gs $ROOT/conf/settings.xml"},
+			files:       map[string]string{"conf/settings.xml": mavenSettingsXML("<proxy><id>g</id><protocol>https</protocol><host>own</host><port>1</port></proxy>")},
+			wantSources: []string{"$ROOT/conf/settings.xml (proxy g)"},
+		},
+		{
+			name:    "maven proxy equal to HTTPS_PROXY matches the default",
+			manager: Maven(),
+			env:     []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "HTTPS_PROXY=http://corp:3128"},
+			files:   map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>p</id><host>corp</host><port>3128</port></proxy>")},
+		},
+		{
+			name:    "maven https and http proxies equal to HTTPS_PROXY match the default, as the http one is never reached",
+			manager: Maven(),
+			env:     []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "MAVEN_ARGS=-gs $ROOT/conf/settings.xml", "HTTPS_PROXY=http://corp:3128"},
+			files: map[string]string{"conf/settings.xml": mavenSettingsXML(
+				"<proxy><id>s</id><protocol>https</protocol><host>corp</host><port>3128</port></proxy>",
+				"<proxy><id>p</id><host>corp</host><port>3128</port></proxy>",
+			)},
+		},
+		{
+			name:        "maven proxy equal to HTTPS_PROXY still skips its nonProxyHosts",
+			manager:     Maven(),
+			env:         []string{"MAVEN_OPTS=-Duser.home=$ROOT/home", "HTTPS_PROXY=http://corp:3128"},
+			files:       map[string]string{"home/.m2/settings.xml": mavenSettingsXML("<proxy><id>p</id><host>corp</host><port>3128</port><nonProxyHosts>nexus.internal</nonProxyHosts></proxy>")},
+			wantSources: []string{"$ROOT/home/.m2/settings.xml (proxy p)"},
+		},
 		{name: "manager without its own settings", manager: Uv(), env: []string{"HTTPS_PROXY=http://corp:3128"}},
 	}
 	if runtime.GOOS != "windows" {

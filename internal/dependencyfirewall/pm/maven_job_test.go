@@ -5,6 +5,7 @@ package pm
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -81,52 +82,158 @@ func TestMavenJobArgsEnvWarnsWhenTheGlobalSettingsCantBeResolved(t *testing.T) {
 	assert.Contains(t, warned[0], "could not resolve the maven global settings")
 }
 
-// Not parallel: it sets PATH and MAVEN_ARGS.
-func TestMavenJobArgsEnvWarnsWhenUserSettingsHaveAProxy(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // no mvn: skip global-settings resolution
-	userSettings := filepath.Join(t.TempDir(), "settings.xml")
-	require.NoError(t, os.WriteFile(userSettings, []byte(
-		`<settings><proxies><proxy><id>corp</id><active>true</active><protocol>https</protocol><host>proxy.corp</host><port>8080</port></proxy></proxies></settings>`), 0o600))
-	t.Setenv("MAVEN_ARGS", "-s "+userSettings)
-
-	var warned []string
-	warnf := func(format string, a ...any) { warned = append(warned, fmt.Sprintf(format, a...)) }
-	_, err := MavenJobArgsEnv(filepath.Join(t.TempDir(), "job.xml"), "http://127.0.0.1:9999", warnf)
-	require.NoError(t, err)
-	require.Len(t, warned, 1)
-	assert.Contains(t, warned[0], "may bypass the firewall")
+// mavenActiveCases are <proxy> <active> elements and whether Maven 3.9's
+// SettingsXpp3Reader reads the proxy as active: it trims the value, gives an
+// empty one the default, true, and otherwise takes Boolean.valueOf.
+var mavenActiveCases = []struct {
+	name   string
+	elem   string
+	active bool
+}{
+	{name: "no active element", active: true},
+	{name: "empty active", elem: "<active></active>", active: true},
+	{name: "self-closed active", elem: "<active/>", active: true},
+	{name: "whitespace-only active", elem: "<active> \n </active>", active: true},
+	{name: "active true", elem: "<active>true</active>", active: true},
+	{name: "active TRUE with spaces", elem: "<active> TRUE </active>", active: true},
+	{name: "active yes", elem: "<active>yes</active>"},
+	{name: "active false", elem: "<active>false</active>"},
 }
 
-func TestMavenUserSettingsHasActiveProxy(t *testing.T) {
-	t.Parallel()
-	write := func(t *testing.T, body string) string {
-		t.Helper()
-		p := filepath.Join(t.TempDir(), "settings.xml")
-		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
-		return p
+// Not parallel: it sets PATH and MAVEN_ARGS.
+func TestMavenJobArgsEnvWarnsAboutUserSettingsProxies(t *testing.T) {
+	const (
+		httpsWarning = "dependency firewall: mvn sends downloads from https repositories through the <proxy> in your Maven user settings instead of the firewall\n"
+		httpWarning  = "dependency firewall: mvn sends downloads from plain-HTTP repositories through the <proxy> in your Maven user settings instead of the firewall\n"
+		oneWarning   = "dependency firewall: mvn sends downloads from https repositories through the <proxy> in your Maven user settings instead of the firewall, except for hosts in its nonProxyHosts\n"
+		allWarning   = "dependency firewall: mvn sends downloads from https repositories through the <proxy> in your Maven user settings instead of the firewall, except for hosts that all of them list in nonProxyHosts\n"
+	)
+	type warnCase struct {
+		name    string
+		proxies string
+		want    []string
 	}
-	cases := []struct {
-		name string
-		body string
-		want bool
-	}{
-		{"active proxy", `<settings><proxies><proxy><active>true</active><host>h</host></proxy></proxies></settings>`, true},
-		{"omitted active counts as active", `<settings><proxies><proxy><host>h</host></proxy></proxies></settings>`, true},
-		{"inactive proxy", `<settings><proxies><proxy><active>false</active><host>h</host></proxy></proxies></settings>`, false},
-		{"no proxies", `<settings><mirrors></mirrors></settings>`, false},
+	cases := []warnCase{
+		{
+			name:    "http proxy only",
+			proxies: `<proxy><id>corp</id><host>proxy.corp</host></proxy>`,
+			want:    []string{httpWarning},
+		},
+		{
+			name:    "https and http proxies",
+			proxies: `<proxy><id>s</id><protocol>https</protocol><host>proxy.corp</host></proxy><proxy><id>p</id><protocol>http</protocol><host>proxy.corp</host></proxy>`,
+			want:    []string{"dependency firewall: mvn sends downloads from https and plain-HTTP repositories through the <proxy> in your Maven user settings instead of the firewall\n"},
+		},
+		{
+			name:    "https proxy with nonProxyHosts",
+			proxies: `<proxy><id>corp</id><protocol>https</protocol><host>proxy.corp</host><nonProxyHosts>nexus.internal</nonProxyHosts></proxy>`,
+			want:    []string{oneWarning},
+		},
+		{
+			name:    "https proxies that each have nonProxyHosts",
+			proxies: `<proxy><id>a</id><protocol>https</protocol><host>proxy.corp</host><nonProxyHosts>repo.maven.apache.org</nonProxyHosts></proxy><proxy><id>b</id><protocol>https</protocol><host>proxy.corp</host><nonProxyHosts>nexus.internal</nonProxyHosts></proxy>`,
+			want:    []string{allWarning},
+		},
+		{
+			name:    "https proxy with nonProxyHosts and an http proxy",
+			proxies: `<proxy><id>s</id><protocol>https</protocol><host>proxy.corp</host><nonProxyHosts>nexus.internal</nonProxyHosts></proxy><proxy><id>p</id><host>proxy.corp</host></proxy>`,
+			want:    []string{oneWarning, httpWarning},
+		},
+		{name: "no proxy"},
+	}
+	for _, a := range mavenActiveCases {
+		c := warnCase{name: "https proxy, " + a.name, proxies: `<proxy><id>corp</id>` + a.elem + `<protocol>https</protocol><host>proxy.corp</host></proxy>`}
+		if a.active {
+			c.want = []string{httpsWarning}
+		}
+		cases = append(cases, c)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir()) // no mvn: skip global-settings resolution
+			userSettings := filepath.Join(t.TempDir(), "settings.xml")
+			require.NoError(t, os.WriteFile(userSettings, []byte(mavenSettingsXML(tc.proxies)), 0o600))
+			t.Setenv("MAVEN_ARGS", "-s "+userSettings)
+
+			var warned []string
+			warnf := func(format string, a ...any) { warned = append(warned, fmt.Sprintf(format, a...)) }
+			_, err := MavenJobArgsEnv(filepath.Join(t.TempDir(), "job.xml"), "http://127.0.0.1:9999", warnf)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, warned)
+		})
+	}
+}
+
+func TestMavenJobUserProxies(t *testing.T) {
+	t.Parallel()
+	type userCase struct {
+		name                string
+		proxies             string
+		wantHTTPS, wantHTTP []string // proxy ids, in order
+		wantAllHTTPS        bool
+	}
+	cases := []userCase{
+		{name: "omitted protocol is http", proxies: `<proxy><id>p</id><host>h</host></proxy>`, wantHTTP: []string{"p"}},
+		{name: "protocol from an environment variable", proxies: `<proxy><id>p</id><protocol>${env.PROTO}</protocol><host>h</host></proxy>`, wantHTTPS: []string{"p"}, wantAllHTTPS: true},
+		{name: "no proxies"},
+		{
+			name:      "https proxy with nonProxyHosts",
+			proxies:   `<proxy><id>p</id><protocol>https</protocol><host>h</host><nonProxyHosts>nexus.internal</nonProxyHosts></proxy>`,
+			wantHTTPS: []string{"p"},
+		},
+		{
+			name:         "a later https proxy takes the hosts an earlier one skips",
+			proxies:      `<proxy><id>a</id><protocol>https</protocol><host>h</host><nonProxyHosts>nexus.internal</nonProxyHosts></proxy><proxy><id>b</id><protocol>https</protocol><host>h</host></proxy>`,
+			wantHTTPS:    []string{"a", "b"},
+			wantAllHTTPS: true,
+		},
+	}
+	for _, a := range mavenActiveCases {
+		c := userCase{name: "https proxy, " + a.name, proxies: `<proxy><id>p</id>` + a.elem + `<protocol>https</protocol><host>h</host></proxy>`}
+		if a.active {
+			c.wantHTTPS, c.wantAllHTTPS = []string{"p"}, true
+		}
+		cases = append(cases, c)
+	}
+	ids := func(ps mavenUserProxies) []string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.ID)
+		}
+		return out
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, mavenUserSettingsHasActiveProxy(write(t, tc.body)))
+			path := filepath.Join(t.TempDir(), "settings.xml")
+			require.NoError(t, os.WriteFile(path, []byte(mavenSettingsXML(tc.proxies)), 0o600))
+			https, http := mavenJobUserProxies([]string{"MAVEN_ARGS=-s " + path, "PROTO=https"}, t.TempDir())
+			assert.Equal(t, tc.wantHTTPS, ids(https), "https")
+			assert.Equal(t, tc.wantHTTP, ids(http), "http")
+			assert.Equal(t, tc.wantAllHTTPS, https.allHosts(), "every https host")
 		})
 	}
 	t.Run("missing file", func(t *testing.T) {
 		t.Parallel()
-		assert.False(t, mavenUserSettingsHasActiveProxy(filepath.Join(t.TempDir(), "nope.xml")))
+		https, http := mavenJobUserProxies([]string{"MAVEN_ARGS=-s " + filepath.Join(t.TempDir(), "nope.xml")}, t.TempDir())
+		assert.Empty(t, https, "https")
+		assert.Empty(t, http, "http")
 	})
-	t.Run("empty path", func(t *testing.T) {
-		t.Parallel()
-		assert.False(t, mavenUserSettingsHasActiveProxy(""))
-	})
+}
+
+// Not parallel: it replaces currentUser and changes the working directory.
+func TestMavenJobUserProxiesWithoutAUserHome(t *testing.T) {
+	saved := currentUser
+	currentUser = func() (*user.User, error) { return &user.User{}, nil }
+	t.Cleanup(func() { currentUser = saved })
+	// Without a user home there is no user settings file, so a relative
+	// .m2/settings.xml in the working directory must not stand in for it.
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ".m2"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".m2", "settings.xml"), []byte(mavenSettingsXML(`<proxy><protocol>https</protocol><host>h</host></proxy>`)), 0o600))
+	t.Chdir(dir)
+
+	https, http := mavenJobUserProxies(nil, dir)
+	assert.Empty(t, https, "https")
+	assert.Empty(t, http, "http")
 }
