@@ -74,7 +74,7 @@ hosts:
     use_keyring: "true"
     user: default-user
     container_registry_domains: registry.gitlab.com
-    artifact_registry_domains: artifacts.gitlab.com
+    artifact_central_domains: artifacts.gitlab.com
   gitlab.example.com:
     user: example-user
     token: example-token
@@ -116,7 +116,7 @@ hosts:
 		require.ErrorContains(t, err, "glab token for this registryURL (hostname) is empty")
 	})
 
-	t.Run("the default host's artifact registry names the missing keyring token", func(t *testing.T) {
+	t.Run("the default host's Artifact Central names the missing keyring token", func(t *testing.T) {
 		_, err := run(t, "artifacts.gitlab.com")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "operating system keyring")

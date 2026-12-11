@@ -68,6 +68,10 @@ func (o *options) complete(args []string) {
 }
 
 func (o *options) run() error {
+	if err := config.RenamedKeyError(o.key); err != nil {
+		return err
+	}
+
 	cfg := o.config()
 
 	val, err := cfg.Get(o.hostname, o.key)

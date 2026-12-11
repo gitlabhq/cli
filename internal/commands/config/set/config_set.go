@@ -82,6 +82,9 @@ func (o *options) complete(args []string) {
 }
 
 func (o *options) validate() error {
+	if err := config.RenamedKeyError(o.key); err != nil {
+		return err
+	}
 	if !config.IsKnownKey(o.key) {
 		return fmt.Errorf("%q is not a recognized glab config key, run `glab config` to see the supported keys", o.key)
 	}

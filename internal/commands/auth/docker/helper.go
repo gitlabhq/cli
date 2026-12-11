@@ -25,9 +25,9 @@ var _ credentials.Helper = (*Helper)(nil)
 // domain-specific error or sentinel.
 var errNoHostnameForDomain = errors.New("no hostname associated with domain")
 
-// artifactRegistryTimeout bounds the artifact-registry token exchange Get
+// artifactRegistryTimeout bounds the Artifact Central token exchange Get
 // attempts before falling back to (or failing with) the container-registry
-// path. An instance without Artifact Registry answers 403/404 in
+// path. An instance without Artifact Central answers 403/404 in
 // milliseconds; this is only spent when the server accepts the connection
 // and never answers.
 const artifactRegistryTimeout = 30 * time.Second
@@ -38,27 +38,27 @@ type Helper struct {
 	client *http.Client
 	cfg    config.Config
 	io     *iostreams.IOStreams
-	// userAgent is used only when building the artifact-registry API client,
+	// userAgent is used only when building the Artifact Central API client,
 	// since that client is built fresh per-host rather than reused from the
 	// caller's default-host client.
 	userAgent       string
 	httpDebugWriter io.Writer
 	// ctx is the command's context, so a cancellation or deadline set by the
 	// caller (rather than a fresh, unrelated context.Background()) governs the
-	// artifact-registry exchange. Get is a fixed third-party interface method
+	// Artifact Central exchange. Get is a fixed third-party interface method
 	// with no context parameter of its own, so this is the only way to thread
 	// one through. A zero-value Helper (as constructed by tests that only
 	// exercise config-driven paths) falls back to context.Background().
 	ctx context.Context
 }
 
-// Get fetches the glab auth token for registryURL. It tries the Artifact
-// Registry first; on any failure, it falls back to the container-registry
-// path, using that credential and logging the fall-through if the fallback
-// succeeds. If neither produces a credential, it prefers the artifact
-// registry error whenever the domain was configured for it, since that
-// names the actual failure, where the container-registry path can only say
-// the domain is unassociated.
+// Get fetches the glab auth token for registryURL. It tries Artifact Central
+// first; on any failure, it falls back to the container-registry path, using
+// that credential and logging the fall-through if the fallback succeeds. If
+// neither produces a credential, it prefers the Artifact Central error
+// whenever the domain was configured for it, since that names the actual
+// failure, where the container-registry path can only say the domain is
+// unassociated.
 func (h *Helper) Get(registryURL string) (string, string, error) {
 	base := h.ctx
 	if base == nil {
@@ -71,15 +71,18 @@ func (h *Helper) Get(registryURL string) (string, string, error) {
 	if arErr == nil {
 		return arUser, arToken, nil
 	}
+	if errors.Is(arErr, errNotArtifactRegistry) {
+		h.warnIfLegacyArtifactRegistryDomain(registryURL)
+	}
 
 	crUser, crToken, crErr := h.getContainerRegistryToken(registryURL)
 	if crErr == nil {
 		// LogErrorf, not dbg.Debugf: Docker forwards the helper's stderr, so
-		// this is the only way a broken artifact-registry config (silently
+		// this is the only way a broken Artifact Central config (silently
 		// degrading to the container-registry credential on every pull) is
 		// visible without DEBUG=1.
 		if !errors.Is(arErr, errNotArtifactRegistry) {
-			h.io.LogErrorf("%s artifact registry exchange failed for %s, falling back to container registry credentials: %v\n",
+			h.io.LogErrorf("%s Artifact Central exchange failed for %s, falling back to container registry credentials: %v\n",
 				h.io.Color().WarnIcon(), registryURL, arErr)
 		}
 		return crUser, crToken, nil
@@ -92,7 +95,7 @@ func (h *Helper) Get(registryURL string) (string, string, error) {
 		// A domain simply unassociated with container_registry_domains carries
 		// no such signal, so it is left out: arErr already names the actual
 		// exchange failure, and "no hostname associated" would read as if the
-		// domain were unknown rather than misconfigured for artifact registry.
+		// domain were unknown rather than misconfigured for Artifact Central.
 		if !errors.Is(crErr, errNoHostnameForDomain) {
 			return "", "", errors.Join(arErr, crErr)
 		}
@@ -182,7 +185,7 @@ func (h *Helper) getContainerRegistryToken(registryURL string) (string, string, 
 //
 // The returned error wraps errNoHostnameForDomain when the domain is simply
 // unassociated, so Get can tell that case apart from a real container-registry
-// failure worth surfacing alongside an artifact-registry error.
+// failure worth surfacing alongside an Artifact Central error.
 func (h *Helper) findAssociatedHostname(registryURL string) (string, error) {
 	hostname, err := h.findHostnameByDomain("container_registry_domains", registryURL)
 	if errors.Is(err, errNoHostnameForDomain) {

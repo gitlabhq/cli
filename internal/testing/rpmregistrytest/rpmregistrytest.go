@@ -1,5 +1,5 @@
 // Package rpmregistrytest provides a fake Artifact Registry RPM repository and
-// OpenPGP key fixtures, for internal/api/artifactregistry and the commands
+// OpenPGP key fixtures, for internal/api/artifactcentral and the commands
 // built on it.
 package rpmregistrytest
 

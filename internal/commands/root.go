@@ -10,7 +10,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	aliasCmd "gitlab.com/gitlab-org/cli/internal/commands/alias"
 	apiCmd "gitlab.com/gitlab-org/cli/internal/commands/api"
-	artifactRegistryCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactregistry"
+	artifactCentralCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral"
 	attestationCmd "gitlab.com/gitlab-org/cli/internal/commands/attestation"
 	authCmd "gitlab.com/gitlab-org/cli/internal/commands/auth"
 	autoflowCmd "gitlab.com/gitlab-org/cli/internal/commands/autoflow"
@@ -119,7 +119,8 @@ func NewCmdRoot(f cmdutils.Factory) *cobra.Command {
 	rootCmd.AddCommand(authCmd.NewCmdAuth(f))
 
 	rootCmd.AddCommand(apiCmd.NewCmdApi(f, nil))
-	rootCmd.AddCommand(artifactRegistryCmd.NewCmd(f))
+	rootCmd.AddCommand(artifactCentralCmd.NewCmd(f))
+	rootCmd.AddCommand(artifactCentralCmd.NewLegacyCmd(f))
 	rootCmd.AddCommand(autoflowCmd.NewCmd(f))
 	rootCmd.AddCommand(changelogCmd.NewCmdChangelog(f))
 	rootCmd.AddCommand(clusterCmd.NewCmdCluster(f))

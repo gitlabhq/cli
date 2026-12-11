@@ -580,9 +580,11 @@ func Test_machineInvoked(t *testing.T) {
 		auth := &cobra.Command{Use: "auth"}
 		mr := &cobra.Command{Use: "mr"}
 		minder := &cobra.Command{Use: "minder"}
-		ar := &cobra.Command{Use: "artifact-registry", Aliases: []string{"ar"}}
-		root.AddCommand(auth, mr, minder, ar, &cobra.Command{Use: "completion"})
+		ac := &cobra.Command{Use: "artifact-central", Aliases: []string{"ac"}}
+		ar := &cobra.Command{Use: "artifact-registry", Aliases: []string{"ar"}, Hidden: true}
+		root.AddCommand(auth, mr, minder, ac, ar, &cobra.Command{Use: "completion"})
 		auth.AddCommand(&cobra.Command{Use: "git-credential"}, &cobra.Command{Use: "credential-helper"}, &cobra.Command{Use: "login"})
+		ac.AddCommand(&cobra.Command{Use: "go-auth"}, &cobra.Command{Use: "get-token"})
 		ar.AddCommand(&cobra.Command{Use: "go-auth"}, &cobra.Command{Use: "get-token"})
 		mr.AddCommand(&cobra.Command{Use: "list"})
 		minder.AddCommand(&cobra.Command{Use: "setup-prompt-check"}, &cobra.Command{Use: "setup"})
@@ -597,7 +599,10 @@ func Test_machineInvoked(t *testing.T) {
 		{args: []string{"completion", "-s", "zsh"}, want: true},
 		{args: []string{"minder", "setup-prompt-check", "/work"}, want: true},
 		{args: []string{"artifact-registry", "go-auth", "--registry", "https://ar.example.com"}, want: true},
+		{args: []string{"artifact-central", "go-auth", "--registry", "https://ar.example.com"}, want: true},
+		{args: []string{"ac", "go-auth", "--registry", "https://ar.example.com"}, want: true},
 		{args: []string{"ar", "go-auth", "--registry", "https://ar.example.com"}, want: true},
+		{args: []string{"ac", "get-token"}},
 		{args: []string{"ar", "get-token"}},
 		{args: []string{"minder", "setup"}},
 		{args: []string{"auth", "login"}},
