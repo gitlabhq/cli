@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -375,33 +374,27 @@ func outputFor(toolName string, verdict toolcallmatcher.Verdict) *hookOutput {
 	}
 }
 
-// withoutInvisible drops the characters that render as nothing, such as the
-// tag characters and variation selectors that can hide text from the
-// developer while the agent reads it.
-func withoutInvisible(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
-			return -1
-		}
-		return r
-	}, s)
-}
-
 // policyMessage puts a policy message on one line, without terminal control
-// sequences or invisible characters, and cuts it at maxMessageRunes. The
-// invisible characters go first, so that the spaces around them collapse.
+// sequences or invisible characters, and cuts it at maxMessageRunes.
 func policyMessage(message string) string {
-	message = text.SanitizeInline(withoutInvisible(message))
+	message = text.SanitizeInlineVisible(message)
 	if runes := []rune(message); len(runes) > maxMessageRunes {
 		message = strings.TrimRight(string(runes[:maxMessageRunes-1]), " ") + "…"
 	}
 	return message
 }
 
+// policyNames falls back to a policy's ID when nothing visible is left of its
+// name, so the developer can still tell which policy decided.
 func policyNames(matches []toolcallmatcher.Match) string {
 	names := make([]string, 0, len(matches))
 	for _, match := range matches {
-		names = append(names, strconv.Quote(text.SanitizeInline(withoutInvisible(match.PolicyName))))
+		name := text.SanitizeInlineVisible(match.PolicyName)
+		if name == "" {
+			names = append(names, "ID "+strconv.FormatUint(match.PolicyID, 10))
+			continue
+		}
+		names = append(names, strconv.Quote(name))
 	}
 	if len(names) == 1 {
 		return "GitLab policy " + names[0]

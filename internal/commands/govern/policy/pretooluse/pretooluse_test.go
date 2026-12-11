@@ -178,6 +178,11 @@ func commandPolicy(name, mode, action, message string, patterns ...string) polic
 	}
 }
 
+func withID(policy policysnapshot.Policy, id uint64) policysnapshot.Policy {
+	policy.ID = id
+	return policy
+}
+
 func fileRule(operations []string, patterns ...string) policysnapshot.Rule {
 	return policysnapshot.Rule{Target: "file", Operations: operations, PathPatterns: patterns}
 }
@@ -232,6 +237,30 @@ func TestPreToolUse_PrintsTheDecision(t *testing.T) {
 			},
 		},
 		{
+			name:     "private-use and unassigned code points are removed from a policy name and message",
+			policies: []policysnapshot.Policy{commandPolicy("No\ue000 publishing\U000F0041", "enforce", "block", "Publish \U0003FFFEfrom\ue000 CI/CD.", publish)},
+			want: hookOutput{
+				SystemMessage: `GitLab policy "No publishing" blocked this Bash call: Publish from CI/CD.`,
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policy "No publishing": Publish from CI/CD.`,
+				},
+			},
+		},
+		{
+			name:     "a policy whose name is only invisible characters is named by its ID",
+			policies: []policysnapshot.Policy{commandPolicy("\u200b\ue000 \ufe0f", "enforce", "block", "Publish from CI/CD.", publish)},
+			want: hookOutput{
+				SystemMessage: `GitLab policy ID 12 blocked this Bash call: Publish from CI/CD.`,
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policy ID 12: Publish from CI/CD.`,
+				},
+			},
+		},
+		{
 			name:     "a long policy message is cut between characters, without a space before the ellipsis",
 			policies: []policysnapshot.Policy{commandPolicy("No publishing", "enforce", "block", strings.Repeat("é", 498)+" "+strings.Repeat("é", 100), publish)},
 			want: hookOutput{
@@ -267,6 +296,21 @@ func TestPreToolUse_PrintsTheDecision(t *testing.T) {
 					HookEventName:            "PreToolUse",
 					PermissionDecision:       "deny",
 					PermissionDecisionReason: `Blocked by GitLab policies "No publishing", "No npm": Publish from CI/CD. Use the internal registry.`,
+				},
+			},
+		},
+		{
+			name: "a policy named by its ID stands on its own among named policies",
+			policies: []policysnapshot.Policy{
+				commandPolicy("No publishing", "enforce", "block", "Publish from CI/CD.", publish),
+				withID(commandPolicy("\u200b", "enforce", "block", "Use the internal registry.", `^npm\b`), 14),
+			},
+			want: hookOutput{
+				SystemMessage: `GitLab policies "No publishing", ID 14 blocked this Bash call: Publish from CI/CD. Use the internal registry.`,
+				HookSpecificOutput: &hookSpecificOutput{
+					HookEventName:            "PreToolUse",
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: `Blocked by GitLab policies "No publishing", ID 14: Publish from CI/CD. Use the internal registry.`,
 				},
 			},
 		},
