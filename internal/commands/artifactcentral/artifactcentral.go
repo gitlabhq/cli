@@ -8,6 +8,7 @@ import (
 	getTokenCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral/gettoken"
 	goAuthCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral/goauth"
 	loginCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral/login"
+	publishCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral/publish"
 	statusCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral/status"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/text"
@@ -17,12 +18,13 @@ import (
 func NewCmd(f cmdutils.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "artifact-central <command>",
-		Short:   "Authenticate with GitLab Artifact Central. (EXPERIMENTAL)",
+		Short:   "Authenticate with and publish to GitLab Artifact Central. (EXPERIMENTAL)",
 		Aliases: []string{"ac"},
 		Long: heredoc.Docf(`
 			Exchange a GitLab credential for a short-lived Artifact Central access
 			token, either to check your access, to hand the token to a caller, or to
 			configure a package manager to authenticate against Artifact Central.
+			Publish packages to Artifact Central.
 
 			This command was previously named %[1]sglab artifact-registry%[1]s. The old
 			name still works, but it is deprecated and prints a warning.
@@ -33,6 +35,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	cmd.AddCommand(getTokenCmd.NewCmd(f))
 	cmd.AddCommand(loginCmd.NewCmd(f))
 	cmd.AddCommand(goAuthCmd.NewCmd(f))
+	cmd.AddCommand(publishCmd.NewCmd(f))
 
 	return cmd
 }

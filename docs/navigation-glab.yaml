@@ -21,6 +21,8 @@
       url: 'cli/artifact-central/go-auth/'
     - title: glab artifact-central login
       url: 'cli/artifact-central/login/'
+    - title: glab artifact-central publish
+      url: 'cli/artifact-central/publish/'
     - title: glab artifact-central status
       url: 'cli/artifact-central/status/'
 - title: glab attestation

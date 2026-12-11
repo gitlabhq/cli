@@ -24,6 +24,7 @@ func TestNewCmd(t *testing.T) {
 	assert.Contains(t, stdout.String(), "get-token")
 	assert.Contains(t, stdout.String(), "login")
 	assert.Contains(t, stdout.String(), "go-auth")
+	assert.Contains(t, stdout.String(), "publish")
 }
 
 func TestNewCmd_NameAndAlias(t *testing.T) {
