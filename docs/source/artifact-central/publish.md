@@ -18,11 +18,11 @@ With `--go`, the command builds a Go module zip and uploads it to the Go reposit
 
 The module path comes from the committed `go.mod`. Pass `--module` to check it, or to name a module at the repository root that has no `go.mod`. Like the go command, the command refuses a module without a `go.mod` in a subdirectory or with a major version suffix such as `/v2`, a `+incompatible` version of a module with a `go.mod`, and a `/vN` module whose directory and `vN` subdirectory both have a `go.mod`.
 
-The command prints the two `go.sum` lines the registry returns on `stdout`, and its status on `stderr`, so the output can be appended to `go.sum`. It fails if their hashes differ from the ones it computed. Publishing a version again with the same content succeeds; with different content, it fails.
+The command prints the two `go.sum` lines the registry returns on `stdout`, and its status on `stderr`, so the output can be appended to `go.sum`. It fails if their hashes differ from the ones it computed. Publishing a version again with the same content succeeds. Publishing it with different content fails.
 
 The command gets its token like `glab artifact-central get-token`: in a CI/CD job it uses `ARTIFACT_CENTRAL_TOKEN` or `ARTIFACT_CENTRAL_ID_TOKEN` when set, and otherwise exchanges your GitLab credential. To fail instead of uploading with a token without build attribution, pass `--require-build-attribution` or set `ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION` to `true`.
 
-The command needs a GitLab Enterprise Edition (EE) instance on GitLab 19.4 or later.
+The command requires a GitLab Enterprise Edition (EE) instance on GitLab 19.4 or later.
 
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.

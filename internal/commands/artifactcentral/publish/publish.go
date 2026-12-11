@@ -117,11 +117,11 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			The module path comes from the committed %[1]sgo.mod%[1]s. Pass %[1]s--module%[1]s to check it, or to name a module at the repository root that has no %[1]sgo.mod%[1]s. Like the go command, the command refuses a module without a %[1]sgo.mod%[1]s in a subdirectory or with a major version suffix such as %[1]s/v2%[1]s, a %[1]s+incompatible%[1]s version of a module with a %[1]sgo.mod%[1]s, and a %[1]s/vN%[1]s module whose directory and %[1]svN%[1]s subdirectory both have a %[1]sgo.mod%[1]s.
 
-			The command prints the two %[1]sgo.sum%[1]s lines the registry returns on %[1]sstdout%[1]s, and its status on %[1]sstderr%[1]s, so the output can be appended to %[1]sgo.sum%[1]s. It fails if their hashes differ from the ones it computed. Publishing a version again with the same content succeeds; with different content, it fails.
+			The command prints the two %[1]sgo.sum%[1]s lines the registry returns on %[1]sstdout%[1]s, and its status on %[1]sstderr%[1]s, so the output can be appended to %[1]sgo.sum%[1]s. It fails if their hashes differ from the ones it computed. Publishing a version again with the same content succeeds. Publishing it with different content fails.
 
 			The command gets its token like %[1]sglab artifact-central get-token%[1]s: in a CI/CD job it uses %[1]sARTIFACT_CENTRAL_TOKEN%[1]s or %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s when set, and otherwise exchanges your GitLab credential. To fail instead of uploading with a token without build attribution, pass %[1]s--require-build-attribution%[1]s or set %[1]sARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION%[1]s to %[1]strue%[1]s.
 
-			The command needs a GitLab Enterprise Edition (EE) instance on GitLab 19.4 or later.
+			The command requires a GitLab Enterprise Edition (EE) instance on GitLab 19.4 or later.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Publish the module in the current directory as v1.2.0
