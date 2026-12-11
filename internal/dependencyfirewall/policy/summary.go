@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,8 +167,9 @@ func readSummary(path string) (*Summary, error) {
 
 // isUnreachable is glab's own check, modeled on client-go v3.52.0's unexported
 // retryHTTPCheck. It leaves out the isMethodRetryable branch (any error on a
-// repeatable method) and the idempotent-only gate, so a reset mid-request on a
-// GET doesn't count as unreachable.
+// repeatable method) and the idempotent-only gate, so an error such as an
+// untrusted certificate doesn't count. It adds a connection dropped
+// mid-request, which leaves the call as unanswered as a read timeout does.
 func isUnreachable(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
@@ -177,6 +180,9 @@ func isUnreachable(ctx context.Context, err error) bool {
 	if errResp, ok := errors.AsType[*gitlab.ErrorResponse](err); ok {
 		return errResp.HasStatusCode(http.StatusTooManyRequests) || errResp.HasStatusCode(0) ||
 			(errResp.StatusCode >= http.StatusInternalServerError && !errResp.HasStatusCode(http.StatusNotImplemented))
+	}
+	if droppedConnection(err) {
+		return true
 	}
 	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
 		return !dnsErr.IsNotFound
@@ -195,4 +201,9 @@ func isUnreachable(ctx context.Context, err error) bool {
 		return strings.Contains(err.Error(), "net/http: TLS handshake timeout")
 	}
 	return false
+}
+
+func droppedConnection(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) ||
+		slices.ContainsFunc(droppedErrnos, func(errno error) bool { return errors.Is(err, errno) })
 }

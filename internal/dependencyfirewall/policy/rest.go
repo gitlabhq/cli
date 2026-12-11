@@ -106,7 +106,7 @@ func (c restChecker) attempt(ctx context.Context, probe bool, projectID string, 
 	ctx, cancel := context.WithTimeout(ctx, AttemptTimeout)
 	defer cancel()
 	eval, _, err := c.client.SecurityDependencyFirewall.EvaluatePackage(projectID, opt,
-		gitlab.WithContext(ctx), gitlab.WithRequestRetry(retryUnsent))
+		gitlab.WithContext(ctx), gitlab.WithRequestRetry(retryUnanswered))
 
 	errResp, isHTTP := errors.AsType[*gitlab.ErrorResponse](err)
 	switch {
@@ -121,10 +121,13 @@ func (c restChecker) attempt(ctx context.Context, probe bool, projectID string, 
 	return eval, false, err
 }
 
-// retryUnsent retries only a call that failed before it was sent, as
-// client-go does for a POST, and never a 429: the gate waits a 429 out once
-// for every call, where client-go would sleep separately in each.
-func retryUnsent(ctx context.Context, _ *http.Response, err error) (bool, error) {
+// retryUnanswered retries a call that got no response: one that failed
+// before it was sent, as client-go does for a POST, or one whose connection
+// dropped. A resend after GitLab processed the call can repeat its audit
+// event and activity count, but GitLab returns the same verdict. It never
+// retries a 429: the gate waits a 429 out once for every call, where
+// client-go would sleep separately in each.
+func retryUnanswered(ctx context.Context, _ *http.Response, err error) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
