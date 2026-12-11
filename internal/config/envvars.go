@@ -32,6 +32,7 @@ type EnvVarDoc struct {
 // nonSchemaEnvVars are read directly with os.Getenv rather than resolved
 // through KeySchema, so they have to be listed by hand.
 var nonSchemaEnvVars = []EnvVarDoc{
+	{Name: "COLUMNS", Description: "Width in columns for table output. Overrides the detected terminal width.", Group: GroupBehaviour},
 	{Name: "FORCE_HYPERLINKS", ConfigKey: "display_hyperlinks", Description: "Set to 1 to force terminal hyperlinks when not writing to a TTY. A falsy value falls through to 'display_hyperlinks'.", Group: GroupBehaviour},
 	{Name: "GITLAB_GROUP", Description: "Default group for supported commands, including 'glab mr list', 'glab issue list', 'glab variable list', 'glab deploy-token get', and 'glab deploy-token list'. An explicit '--group' or '--repo' takes precedence.", Group: GroupAccess},
 	{Name: "GITLAB_ORGANIZATION_ID", Description: "Numeric ID of the GitLab organization that glab's requests belong to. Sent as an HTTP header so a GitLab Cells deployment can route the request.", Group: GroupAccess},

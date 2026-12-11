@@ -123,6 +123,7 @@ For more information, see
 
 | Variable | Configuration key | Default | Description |
 |----------|-------------------|---------|-------------|
+| `COLUMNS` | - | - | Width in columns for table output. Overrides the detected terminal width. |
 | `FORCE_HYPERLINKS` | `display_hyperlinks` | - | Set to 1 to force terminal hyperlinks when not writing to a TTY. A falsy value falls through to `display_hyperlinks`. |
 | `GITLAB_RELEASE_ASSETS_USE_PACKAGE_REGISTRY` | - | - | Set to true or 1 to upload release assets to the generic package registry of the project. The `--use-package-registry` flag takes precedence. |
 | `GLAB_BRANCH_PREFIX` | `branch_prefix` | - | Prefix used by `glab stack` when naming generated branches. Defaults to the current user's username (from `os/user.Current`), falling back to `glab-stack` if unavailable. |
