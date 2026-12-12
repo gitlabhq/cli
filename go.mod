@@ -68,7 +68,7 @@ require (
 	google.golang.org/protobuf v1.36.12
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
-	mvdan.cc/xurls/v2 v2.6.0
+	mvdan.cc/xurls/v2 v2.7.0
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
 
