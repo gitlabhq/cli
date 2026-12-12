@@ -137,7 +137,9 @@ func mergeNoProxy(callerNoProxy string) string {
 	for e := range strings.SplitSeq(callerNoProxy, ",") {
 		add(e)
 	}
-	for _, e := range []string{"localhost", "127.0.0.1", "::1"} {
+	// No registry is reached at 0.0.0.0, but a client connecting to a service
+	// listening on it, such as a gRPC readiness check, is.
+	for _, e := range []string{"localhost", "127.0.0.1", "::1", "0.0.0.0"} {
 		add(e)
 	}
 	return strings.Join(out, ",")
