@@ -20,7 +20,7 @@ Start it once at the beginning of the job, in `before_script`, and evaluate its 
 
 The proxy checks each package the job downloads or publishes against the policy for the current project, refuses blocked packages, and records blocked and flagged packages in `.gitlab/df/ci-log.json`. Run `glab dependency-firewall ci-summary` as the last command in `script`, not in `after_script`, to fail the job when a package was blocked. GitLab ignores the exit code of `after_script`.
 
-Unlike the per-command wrappers, the job-level proxy also covers tools that are not package managers (for example a raw `curl` of a tarball), because the whole job's HTTP and HTTPS traffic is routed through it. Traffic that isn't a package download, such as a call to a service container, is forwarded unchanged.
+Unlike the per-command wrappers, the job-level proxy also covers tools that are not package managers (for example a raw `curl` of a tarball), because the whole job's HTTP and HTTPS traffic is routed through it. Traffic that isn't a package download, such as a call to a service container, is forwarded unchanged. Traffic that isn't HTTP, such as gRPC, passes through the proxy without being decrypted.
 
 The command preserves your existing configuration. It keeps your `NO_PROXY` and, when a corporate egress proxy is configured through `HTTPS_PROXY`, chains to it. When npm, Yarn, pip, Cargo or Maven has a proxy of its own, set in its proxy variables (such as `PIP_PROXY`) or its user and global configuration files (such as `~/.npmrc`, `pip.conf`, or the `conf/settings.xml` of the `mvn` on `PATH`), that manager's traffic goes through that proxy instead, as it does with the per-command wrappers, and the command prints which settings it used.
 

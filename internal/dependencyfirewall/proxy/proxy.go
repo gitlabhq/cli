@@ -21,12 +21,14 @@ import (
 	"net/url"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http/httpproxy"
 
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -140,10 +142,13 @@ type Proxy struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// inflight tracks MITM tunnels and plain-HTTP handlers. Shutdown skips
+	// inflight tracks CONNECT tunnels and plain-HTTP handlers. Shutdown skips
 	// hijacked connections and Close waits for nothing, so Stop drains this
 	// (bounded) before Verdicts(), or a late Block never reaches the CI log.
 	inflight sync.WaitGroup
+	// clientFirstWait is how long a tunnel waits for the client's first
+	// bytes; see defaultClientFirstWait.
+	clientFirstWait time.Duration
 
 	mu       sync.Mutex
 	verdicts []verdict.Entry
@@ -293,6 +298,7 @@ func New(matcher Matcher, checker policy.Checker, projectID string, opts ...Opti
 		projectID:         projectID,
 		seen:              map[string]struct{}{},
 		warnedAuthorities: map[string]struct{}{},
+		clientFirstWait:   defaultClientFirstWait,
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -571,7 +577,15 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *
 		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
 		return
 	}
-	clientConn, _, err := hijacker.Hijack()
+	// Track the tunnel so Stop can drain in-flight ones before the caller
+	// snapshots Verdicts(): http.Server.Shutdown does not wait for hijacked
+	// connections, so without this a policy check completing after the child
+	// exits could record a Block that never reaches the CI log. Add before
+	// Hijack: until then Shutdown waits for this request, so Stop cannot reach
+	// Wait first.
+	p.inflight.Add(1)
+	defer p.inflight.Done()
+	clientConn, brw, err := hijacker.Hijack()
 	if err != nil {
 		return
 	}
@@ -579,11 +593,37 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *
 
 	_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 
+	// Read on from clientConn, not through brw, which still reads through the
+	// server's own connection reader.
+	early, _ := brw.Reader.Peek(brw.Reader.Buffered())
+	br := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(slices.Clone(early)), clientConn), maxClientHello)
+	kind, ok := classifyTunnel(clientConn, br, p.clientFirstWait)
+	if !ok {
+		return
+	}
+	if kind == tunnelSilent {
+		if p.relayServerFirst(p.ctx, clientConn, br, authority, upstream) {
+			return
+		}
+		if kind, ok = classifyTunnel(clientConn, br, p.clientFirstWait); !ok {
+			return
+		}
+	}
+	client := &bufferedConn{Conn: clientConn, r: br}
+	switch kind {
+	case tunnelRelay:
+		p.relay(p.ctx, clientConn, br, authority, upstream)
+		return
+	case tunnelHTTP:
+		p.serveTunnel(p.ctx, client, "http", authority, upstream)
+		return
+	}
+
 	leaf, err := p.ca.leafFor(host)
 	if err != nil {
 		return
 	}
-	tlsConn := tls.Server(clientConn, &tls.Config{Certificates: []tls.Certificate{*leaf}}) //nolint:gosec // leaf cert dictates negotiated version; min version not required for localhost MITM
+	tlsConn := tls.Server(client, &tls.Config{Certificates: []tls.Certificate{*leaf}}) //nolint:gosec // leaf cert dictates negotiated version; min version not required for localhost MITM
 	if err := tlsConn.Handshake(); err != nil {
 		return
 	}
@@ -592,17 +632,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *
 	// A hijacked MITM tunnel outlives the CONNECT request and serves many
 	// requests, so r.Context() (cancelled when handleConnect returns) is the
 	// wrong lifetime. Use the proxy-lifetime context, which Stop cancels.
-	//
-	// Track the tunnel so Stop can drain in-flight ones before the caller
-	// snapshots Verdicts(): http.Server.Shutdown does not wait for hijacked
-	// connections, so without this a policy check completing after the child
-	// exits could record a Block that never reaches the CI log.
-	p.inflight.Add(1)
-	defer p.inflight.Done()
-	p.serveTunnel(p.ctx, tlsConn, authority, upstream)
+	p.serveTunnel(p.ctx, tlsConn, "https", authority, upstream)
 }
 
-func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string, upstream *http.Transport) {
+func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authority string, upstream *http.Transport) {
 	br := bufio.NewReader(conn)
 	for {
 		req, err := http.ReadRequest(br)
@@ -610,10 +643,18 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string
 			return
 		}
 
-		req.URL.Scheme = "https"
+		req.URL.Scheme = scheme
 		req.URL.Host = authority
 		req.RequestURI = ""
 		req.Header.Del("Accept-Encoding")
+		// A WebSocket carries no package requests, so once its opening request
+		// passes the check it is relayed. Any other upgrade offer is dropped,
+		// as handlePlain does, so the requests that follow are still HTTP/1.1
+		// and still checked: libcurl offers h2c on every plain-HTTP request.
+		websocket := httpguts.HeaderValuesContainsToken(req.Header["Upgrade"], "websocket")
+		if !websocket {
+			req.Header.Del("Upgrade")
+		}
 
 		if ecosystem, reason, checkFailed, ok := p.admit(ctx, req); !ok {
 			_, _ = io.WriteString(conn, blockResponse(ecosystem, reason, checkFailed))
@@ -634,6 +675,16 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, authority string
 			if inbound == nil || !inbound.readFailed.Load() {
 				p.warnUpstreamFailureOnce(authority, err)
 			}
+			return
+		}
+
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			// net/http hands back the switched connection as the body, so
+			// reading it to the end would never return.
+			if websocket {
+				p.relayUpgraded(ctx, conn, br, resp)
+			}
+			resp.Body.Close()
 			return
 		}
 

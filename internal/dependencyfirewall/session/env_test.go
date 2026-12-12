@@ -50,7 +50,7 @@ func TestBuildJobEnvRoutesAndTrustsAdditively(t *testing.T) {
 	}
 
 	for _, k := range []string{"NO_PROXY", "no_proxy"} {
-		for _, host := range []string{"corp.internal", "localhost", "127.0.0.1", "::1"} {
+		for _, host := range []string{"corp.internal", "localhost", "127.0.0.1", "::1", "0.0.0.0"} {
 			assert.Contains(t, strings.Split(m[k], ","), host, k)
 		}
 	}
@@ -61,7 +61,7 @@ func TestMergeNoProxyAddsLoopbackAndDedups(t *testing.T) {
 	// The caller's NO_PROXY and no_proxy arrive joined, so either can be empty
 	// and both can repeat a host.
 	got := strings.Split(mergeNoProxy("corp.internal, localhost,,corp.internal,svc.local"), ",")
-	assert.Equal(t, []string{"corp.internal", "localhost", "svc.local", "127.0.0.1", "::1"}, got)
+	assert.Equal(t, []string{"corp.internal", "localhost", "svc.local", "127.0.0.1", "::1", "0.0.0.0"}, got)
 }
 
 func TestDockerDaemonHost(t *testing.T) {
