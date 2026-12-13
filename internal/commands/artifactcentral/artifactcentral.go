@@ -21,13 +21,9 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Short:   "Authenticate with and publish to GitLab Artifact Central. (EXPERIMENTAL)",
 		Aliases: []string{"ac"},
 		Long: heredoc.Docf(`
-			Exchange a GitLab credential for a short-lived Artifact Central access
-			token, either to check your access, to hand the token to a caller, or to
-			configure a package manager to authenticate against Artifact Central.
-			Publish packages to Artifact Central.
+			Exchange a GitLab credential for a short-lived Artifact Central access token, either to check your access, to hand the token to a caller, or to configure a package manager to authenticate against Artifact Central. Publish packages to Artifact Central.
 
-			This command was previously named %[1]sglab artifact-registry%[1]s. The old
-			name still works, but it is deprecated and prints a warning.
+			This command was previously named %[1]sglab artifact-registry%[1]s. The old name still works, but it is deprecated and prints a warning.
 		`, "`") + text.ExperimentalString,
 	}
 
@@ -53,18 +49,6 @@ func NewLegacyCmd(f cmdutils.Factory) *cobra.Command {
 		f.IO().LogErrorf("%s 'glab artifact-registry' is deprecated and will be removed in a future release. Use 'glab artifact-central' instead.\n",
 			f.IO().Color().WarnIcon())
 	}
-	excludeFromMCP(cmd)
+	mcpannotations.ExcludeTree(cmd)
 	return cmd
-}
-
-// excludeFromMCP marks cmd and every command under it, because the MCP server
-// reads the annotation on each command, not on its parents.
-func excludeFromMCP(cmd *cobra.Command) {
-	if cmd.Annotations == nil {
-		cmd.Annotations = map[string]string{}
-	}
-	cmd.Annotations[mcpannotations.Exclude] = "true"
-	for _, sub := range cmd.Commands() {
-		excludeFromMCP(sub)
-	}
 }

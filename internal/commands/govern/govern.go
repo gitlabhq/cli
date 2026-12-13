@@ -62,18 +62,6 @@ func NewLegacyCmd(f cmdutils.Factory) *cobra.Command {
 		Hidden: true,
 	}
 	addLegacySubcommands(governCmd, f)
-	excludeFromMCP(governCmd)
+	mcpannotations.ExcludeTree(governCmd)
 	return governCmd
-}
-
-// excludeFromMCP marks cmd and every command under it, because the MCP server
-// reads the annotation on each command, not on its parents.
-func excludeFromMCP(cmd *cobra.Command) {
-	if cmd.Annotations == nil {
-		cmd.Annotations = map[string]string{}
-	}
-	cmd.Annotations[mcpannotations.Exclude] = "true"
-	for _, sub := range cmd.Commands() {
-		excludeFromMCP(sub)
-	}
 }

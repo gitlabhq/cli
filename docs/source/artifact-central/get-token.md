@@ -14,9 +14,7 @@ Get a short-lived access token for GitLab Artifact Central. (EXPERIMENTAL)
 
 ## Synopsis
 
-Exchange a GitLab credential for a short-lived access token scoped to
-GitLab Artifact Central. The command prints the bare token to stdout,
-so a shell can capture it directly, for example to feed `docker login`.
+Exchange a GitLab credential for a short-lived access token scoped to GitLab Artifact Central. The command prints the bare token to stdout, so a shell can capture it directly, for example to feed `docker login`.
 
 Prerequisites:
 

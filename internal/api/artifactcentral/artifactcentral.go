@@ -19,7 +19,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/api/tokenexchange"
 )
 
-// tokenExchangeAudience identifies the Artifact Central as the intended
+// tokenExchangeAudience identifies Artifact Central as the intended
 // recipient of the exchanged token.
 const tokenExchangeAudience = "gitlab-artifact-registry"
 

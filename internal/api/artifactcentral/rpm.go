@@ -107,7 +107,7 @@ func canonicalHost(hostname, port string) (string, error) {
 // they are exactly the ones the repository's settings select, so a key the
 // management API does not vouch for is never trusted.
 //
-// token is an exchanged Artifact Registry token. httpClient must not add
+// token is an exchanged Artifact Central token. httpClient must not add
 // credentials of its own. FetchRPMKeys follows no redirect, so the token
 // never leaves repo's host.
 func FetchRPMKeys(ctx context.Context, httpClient *http.Client, repo *RPMRepository, token string) (*PublicKeys, error) {

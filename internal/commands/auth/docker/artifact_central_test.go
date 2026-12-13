@@ -231,7 +231,7 @@ hosts:
 func TestHelper_Get_LegacyArtifactRegistryDomains(t *testing.T) {
 	const registry = "registry.gitlab.example.com"
 	const renamed = "renamed to artifact_central_domains"
-	const relogin = "run 'glab artifact-central login --docker --registry " + registry + " --hostname gitlab.example.com' again."
+	const relogin = "run 'GITLAB_HOST=gitlab.example.com glab artifact-central login --docker --registry " + registry + "' again."
 
 	t.Run("warns when only the old config key lists the domain", func(t *testing.T) {
 		cfg := config.NewFromString(`
@@ -250,6 +250,27 @@ hosts:
 		assert.Contains(t, stderr.String(), renamed)
 		assert.Contains(t, stderr.String(), relogin)
 	})
+
+	// --hostname rejects both of these hosts, so the hint must not use it.
+	for _, host := range []string{"gitlab.example.com:8443", "gl.test/gitlab"} {
+		t.Run("names "+host+" through GITLAB_HOST", func(t *testing.T) {
+			cfg := config.NewFromString(`
+---
+hosts:
+  ` + host + `:
+    user: user1
+    token: token1
+    artifact_registry_domains: ` + registry + `
+`)
+			ios, _, _, stderr := cmdtest.TestIOStreams()
+			helper := Helper{cfg: cfg, io: ios}
+
+			_, _, err := helper.Get(registry)
+			require.ErrorContains(t, err, "no hostname associated", "the old key must not pick a host")
+			assert.Contains(t, stderr.String(), "run 'GITLAB_HOST="+host+" glab artifact-central login --docker --registry "+registry+"' again.")
+			assert.NotContains(t, stderr.String(), "--hostname")
+		})
+	}
 
 	for _, name := range []string{"GLAB_ARTIFACT_REGISTRY_DOMAINS", "ARTIFACT_REGISTRY_DOMAINS"} {
 		// The helper never read domains from the environment, so these

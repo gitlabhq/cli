@@ -40,10 +40,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Use:   "status",
 		Short: "Check your access to GitLab Artifact Central. (EXPERIMENTAL)",
 		Long: heredoc.Doc(`
-			Exchange a GitLab credential for a short-lived Artifact Central access
-			token, then print the token's issuer, subject, audience, and expiry so
-			you can confirm which identity and instance you are authenticated as. No
-			credentials are written to disk.
+			Exchange a GitLab credential for a short-lived Artifact Central access token, then print the token's issuer, subject, audience, and expiry so you can confirm which identity and instance you are authenticated as. No credentials are written to disk.
 
 			Prerequisites:
 

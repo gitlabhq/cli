@@ -48,9 +48,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Use:   "get-token",
 		Short: "Get a short-lived access token for GitLab Artifact Central. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
-			Exchange a GitLab credential for a short-lived access token scoped to
-			GitLab Artifact Central. The command prints the bare token to stdout,
-			so a shell can capture it directly, for example to feed %[1]sdocker login%[1]s.
+			Exchange a GitLab credential for a short-lived access token scoped to GitLab Artifact Central. The command prints the bare token to stdout, so a shell can capture it directly, for example to feed %[1]sdocker login%[1]s.
 
 			Prerequisites:
 

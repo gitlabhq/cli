@@ -30,10 +30,11 @@ func (h *Helper) warnIfLegacyArtifactRegistryDomain(registryURL string) {
 	if !ok {
 		return
 	}
-	// --hostname is required: without it, login writes the domain under the
-	// default host, which may not be the one that lists it.
-	h.io.LogErrorf("%s %s is listed under %s, which glab no longer reads. The key was renamed to artifact_central_domains. To use Artifact Central credentials for it, run 'glab artifact-central login --docker --registry %s --hostname %s' again.\n",
-		h.io.Color().WarnIcon(), registryURL, legacyArtifactRegistryDomainsKey, registryURL, hostname)
+	// The host is required: without it, login writes the domain under the
+	// default host, which may not be the one that lists it. GITLAB_HOST, unlike
+	// --hostname, accepts a host with a port or a path.
+	h.io.LogErrorf("%s %s is listed under %s, which glab no longer reads. The key was renamed to artifact_central_domains. To use Artifact Central credentials for it, run 'GITLAB_HOST=%s glab artifact-central login --docker --registry %s' again.\n",
+		h.io.Color().WarnIcon(), registryURL, legacyArtifactRegistryDomainsKey, hostname, registryURL)
 }
 
 // legacyArtifactRegistryDomainsHost returns the host that lists registryURL
@@ -92,7 +93,7 @@ func (h *Helper) getArtifactRegistryToken(ctx context.Context, registryURL strin
 		return "", "", fmt.Errorf("failed to get Artifact Central token: %w", err)
 	}
 
-	// "__token__" is a placeholder username the Artifact Central ignores; it
+	// "__token__" is a placeholder username Artifact Central ignores; it
 	// only checks the secret. Do not change this to "<token>": that exact
 	// string is Docker's own sentinel (see docker/cli's tokenUsername) for
 	// "treat the secret as an OAuth2 IdentityToken and refresh it through the

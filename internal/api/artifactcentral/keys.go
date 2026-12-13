@@ -44,7 +44,7 @@ func (e *KeyMismatchError) Error() string {
 // expected, and every expected key served. expected holds uppercase
 // hexadecimal v4 fingerprints.
 //
-// The Artifact Registry generates primary keys with no subkey, so a key with a
+// Artifact Central generates primary keys with no subkey, so a key with a
 // subkey is refused.
 func CheckPublicKeys(armored []byte, expected []string) (*PublicKeys, error) {
 	entities, err := readArmoredKeys(armored)
