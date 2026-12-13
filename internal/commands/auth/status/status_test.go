@@ -203,7 +203,7 @@ hosts:
 		tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_doe"}, nil, nil),
 	)
 
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -258,7 +258,7 @@ hosts:
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(nil, &gitlab.Response{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, errors.New("GET https://gitlab.example.com/api/v4/user: 401 {error: invalid_token}"))
 
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -316,7 +316,7 @@ hosts:
 		tc := gitlabtesting.NewTestClient(t)
 		tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(nil, &gitlab.Response{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, errors.New("GET https://gitlab.example.com/api/v4/user: 401 {error: invalid_token}"))
 
-		client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+		client := func(token, hostname string) (*api.Client, error) {
 			return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 		}
 
@@ -392,7 +392,7 @@ hosts:
 		tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(nil, &gitlab.Response{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, errors.New("GET https://test.example/api/v4/user: 401 {message: no token provided}")),
 	)
 
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -461,7 +461,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -502,7 +502,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -544,7 +544,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -614,7 +614,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -654,7 +654,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -789,7 +789,7 @@ hosts:
 		tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil),
 		tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(nil, &gitlab.Response{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, errors.New("GET http://another.example/gitlab/api/v4/user: 401 {message: 401 Unauthorized}")),
 	)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -858,7 +858,7 @@ hosts:
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
@@ -1067,7 +1067,7 @@ func Test_statusRun_jsonOutputIncompleteOAuth2Warning(t *testing.T) {
 
 	tc := gitlabtesting.NewTestClient(t)
 	tc.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "john_smith"}, nil, nil)
-	client := func(token, hostname string) (*api.Client, error) { //nolint:unparam
+	client := func(token, hostname string) (*api.Client, error) {
 		return cmdtest.NewTestApiClient(t, nil, token, hostname, api.WithGitLabClient(tc.Client)), nil
 	}
 
