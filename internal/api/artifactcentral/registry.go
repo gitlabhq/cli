@@ -19,7 +19,7 @@ const maxRegistryResponseBytes = 1 << 20
 // downloaded key against.
 var ErrNoSigningKeyFingerprint = errors.New("the repository has no signing key fingerprint")
 
-// StatusError is a non-2xx answer from the Artifact Registry. Code and Message
+// StatusError is a non-2xx answer from Artifact Central. Code and Message
 // come from the error envelope in the body, when it has one. A 403 from a
 // namespace's condition gate carries its reason only there.
 type StatusError struct {
@@ -47,7 +47,7 @@ type errorEnvelope struct {
 	} `json:"error"`
 }
 
-// RegistryClient calls the Artifact Registry itself, not GitLab, with a token
+// RegistryClient calls Artifact Central itself, not GitLab, with a token
 // from the token exchange.
 type RegistryClient struct {
 	httpClient *http.Client

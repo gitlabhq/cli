@@ -471,7 +471,7 @@ func WithAPIBaseURL(baseURL string) FromConfigOption {
 // transport settings (proxy, CA, client certificate).
 //
 // Use it for a request to a host other than the GitLab host, where the user's
-// skip_tls_verify was never meant to apply, such as the Artifact Registry
+// skip_tls_verify was never meant to apply, such as Artifact Central
 // requests that decide which signing keys apt trusts.
 func WithVerifiedTLS() FromConfigOption {
 	return fromConfigOptionFunc(func(o *fromConfigOptions) {

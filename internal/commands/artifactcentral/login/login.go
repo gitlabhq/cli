@@ -284,7 +284,7 @@ type aptHost struct {
 	aptRoot          string
 	executable       func() (string, error)
 	rootOnlyWritable func(path string, parent bool) (string, error)
-	// registryHTTPClient sends --apt's requests to the Artifact Central.
+	// registryHTTPClient sends --apt's requests to Artifact Central.
 	// When it is nil, run builds it with newRegistryAPIClient.
 	registryHTTPClient *http.Client
 }
@@ -343,9 +343,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 		Use:   "login",
 		Short: "Authenticate a package manager against GitLab Artifact Central. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
-			Configure a package manager to authenticate against
-			GitLab Artifact Central, using a short-lived access token exchanged from your GitLab
-			session.
+			Configure a package manager to authenticate against GitLab Artifact Central, using a short-lived access token exchanged from your GitLab session.
 
 			Use the flag for your package manager:
 
@@ -485,7 +483,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 
 			In a CI/CD job, every login except %[1]s--dnf%[1]s picks the first of these that applies:
 
-			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Registry CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper.
+			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper.
 			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With %[1]s--docker%[1]s, the command caches this token under %[1]sCI_JOB_ID%[1]s in %[1]s~/.cache/glab-cli/artifact-registry-tokens%[1]s.
 			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With %[1]s--docker%[1]s, the command caches it the same way.
 
@@ -575,7 +573,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 				NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
-				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Registry CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
+				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
 				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
 				ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution. Any value other than "true" or "false" is an error.
 				CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.

@@ -14,13 +14,9 @@ Authenticate with and publish to GitLab Artifact Central. (EXPERIMENTAL)
 
 ## Synopsis
 
-Exchange a GitLab credential for a short-lived Artifact Central access
-token, either to check your access, to hand the token to a caller, or to
-configure a package manager to authenticate against Artifact Central.
-Publish packages to Artifact Central.
+Exchange a GitLab credential for a short-lived Artifact Central access token, either to check your access, to hand the token to a caller, or to configure a package manager to authenticate against Artifact Central. Publish packages to Artifact Central.
 
-This command was previously named `glab artifact-registry`. The old
-name still works, but it is deprecated and prints a warning.
+This command was previously named `glab artifact-registry`. The old name still works, but it is deprecated and prints a warning.
 
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.

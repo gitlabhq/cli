@@ -263,7 +263,7 @@ func warnIfAnotherHostResolvesRegistry(io *iostreams.IOStreams, cfg config.Confi
 // before this login and now hard-fails on an Artifact Central token the
 // container registry rejects. So the message leads with undoing this login,
 // and keeps dropping the container_registry_domains entry as the remedy for a
-// domain the Artifact Central really backs.
+// domain Artifact Central really backs.
 //
 // A read failure here is reported, not returned: the login itself already
 // succeeded, and failing it now would misreport work that is on disk.

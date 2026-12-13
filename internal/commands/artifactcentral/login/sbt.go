@@ -12,7 +12,7 @@ import (
 )
 
 // sbtCredentialRealm is the realm sbt records the credentials under. It is
-// what the Artifact Central sends on the maven route that both --gradle and
+// what Artifact Central sends on the maven route that both --gradle and
 // --sbt use: `Basic realm="artifact-registry"`, lower case and hyphenated.
 //
 // The realm has to match that header because Ivy keys its credentials store on

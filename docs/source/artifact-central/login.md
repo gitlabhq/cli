@@ -14,9 +14,7 @@ Authenticate a package manager against GitLab Artifact Central. (EXPERIMENTAL)
 
 ## Synopsis
 
-Configure a package manager to authenticate against
-GitLab Artifact Central, using a short-lived access token exchanged from your GitLab
-session.
+Configure a package manager to authenticate against GitLab Artifact Central, using a short-lived access token exchanged from your GitLab session.
 
 Use the flag for your package manager:
 
@@ -156,7 +154,7 @@ Token lifetime:
 
 In a CI/CD job, every login except `--dnf` picks the first of these that applies:
 
-1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Registry CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper.
+1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper.
 2. A token exchanged for the job's CI/CD ID token in `ARTIFACT_CENTRAL_ID_TOKEN`. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like `CI_JOB_TOKEN` and never print or log it. It is presented only to the instance in `CI_SERVER_URL`, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With `--docker`, the command caches this token under `CI_JOB_ID` in `~/.cache/glab-cli/artifact-registry-tokens`.
 3. A token exchanged for `CI_JOB_TOKEN`, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With `--docker`, the command caches it the same way.
 
@@ -257,7 +255,7 @@ XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unse
 LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
-ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Registry CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
+ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
 ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
 ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution. Any value other than "true" or "false" is an error.
 CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
