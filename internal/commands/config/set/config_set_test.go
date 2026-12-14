@@ -4,6 +4,7 @@ package set
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -271,6 +272,72 @@ func TestConfigSet_GlobalOnlyKeyOutsideARepositorySaysNothing(t *testing.T) {
 
 			assert.Empty(t, out.Stderr())
 			assert.Equal(t, tt.value, cfg[tt.key])
+			assert.Equal(t, "true", cfg["_written"])
+		})
+	}
+}
+
+func TestConfigSet_HostKeyRefusedWithoutHostOrGlobal(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		args  string
+		local string
+		want  []string
+	}{
+		{name: "api_host", args: "api_host example.com", want: []string{"per-host setting", "--host <host>"}},
+		{name: "token", args: "token glpat-x", want: []string{"per-host setting", "glab config set token <value> --host <host>"}},
+		{name: "host", args: "host example.com", want: []string{"only in the global configuration", "glab auth login --hostname example.com"}},
+		{name: "host alias", args: "gitlab_host example.com", want: []string{"glab config set gitlab_host example.com --global"}},
+		{name: "empty host", args: `host ""`, want: []string{"glab auth login --hostname <host>", "export GITLAB_HOST=<host>"}},
+		{name: "stale local value", args: "api_host example.com", local: "api_host", want: []string{"is ignored", "glab config edit --local"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.NewBlankConfig()
+			local, err := cfg.Local()
+			require.NoError(t, err)
+			if tc.local != "" {
+				require.NoError(t, local.SetStringValue(tc.local, "stale.example.com"))
+			}
+			key := strings.Fields(tc.args)[0]
+			globalBefore, err := cfg.Get("", key)
+			require.NoError(t, err)
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
+			_, err = exec(tc.args)
+			require.Error(t, err)
+			for _, want := range tc.want {
+				assert.Contains(t, err.Error(), want)
+			}
+			assert.NotContains(t, err.Error(), "glpat-x")
+
+			localAfter, _ := local.GetStringValue(config.ConfigKeyEquivalence(key))
+			if tc.local == "" {
+				assert.Empty(t, localAfter, "nothing is written to the local file")
+			}
+			globalAfter, err := cfg.Get("", key)
+			require.NoError(t, err)
+			assert.Equal(t, globalBefore, globalAfter, "nothing is written to the global file")
+		})
+	}
+}
+
+func TestConfigSet_HostKeyAllowedWithHostOrGlobal(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range []string{"api_host example.com --host gitlab.com", "api_host example.com --global", "host example.com --global"} {
+		t.Run(args, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := configStub{}
+			exec := cmdtest.SetupCmdForTest(t, NewCmdSet, true, cmdtest.WithConfig(cfg))
+
+			_, err := exec(args)
+			require.NoError(t, err)
 			assert.Equal(t, "true", cfg["_written"])
 		})
 	}

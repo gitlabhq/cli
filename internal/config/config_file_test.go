@@ -309,7 +309,8 @@ local:
 	eq(t, val, "https://gitlab.mycompany.env")
 }
 
-func Test_parseConfigHostLocal(t *testing.T) {
+// A repository's local file must not choose which host glab trusts.
+func Test_parseConfigHostLocalIgnored(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -323,7 +324,7 @@ local:
 
 	val, err := config.Get("", "host")
 	eq(t, err, nil)
-	eq(t, val, "https://gitlab.mycompany.local")
+	eq(t, val, "https://gitlab.mycompany.global")
 }
 
 func Test_parseConfigHostGlobal(t *testing.T) {

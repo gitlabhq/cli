@@ -97,7 +97,7 @@ func (f *DefaultFactory) HTTPDebugWriter() io.Writer {
 
 // hostDefaults returns the default host and protocol, and the environment
 // variable that set the host, if one did. It reads the host from environment
-// variables, then the local config.yml, then the global config.yml.
+// variables, then the global config.yml.
 func hostDefaults(cfg config.Config) (string, string, string) {
 	hostname, protocol, envVar := glinstance.DefaultHostname, glinstance.DefaultProtocol, ""
 	customGLHost, hostSource, _ := cfg.GetWithSource("", "host", true)

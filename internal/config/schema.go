@@ -64,6 +64,9 @@ type KeyDef struct {
 	// ordinary ScopeGlobal keys such as git_protocol are meant to be set per
 	// repository.
 	GlobalOnly bool
+	// ChoosesHost marks a global key that decides which host glab trusts with
+	// credentials. Like per-host keys, a repository's local file cannot set it.
+	ChoosesHost bool
 }
 
 // globalOnlyKeys holds the names and aliases of every GlobalOnly KeyDef.
@@ -89,6 +92,37 @@ var globalOnlyKeys = func() map[string]struct{} {
 // itself, or a program glab runs, which lives only in the global config file.
 func IsGlobalOnlyKey(key string) bool {
 	_, ok := globalOnlyKeys[ConfigKeyEquivalence(key)]
+	return ok
+}
+
+// IsPerHostKey reports whether key is stored per host, under hosts.<host>.
+func IsPerHostKey(key string) bool {
+	def := findKeyDef(ConfigKeyEquivalence(key))
+	return def != nil && def.Scope == ScopePerHost
+}
+
+// hostKeys holds the names and aliases of every per-host or ChoosesHost KeyDef.
+var hostKeys = func() map[string]struct{} {
+	keys := map[string]struct{}{}
+
+	for _, def := range KeySchema {
+		if def.Scope != ScopePerHost && !def.ChoosesHost {
+			continue
+		}
+
+		keys[def.Name] = struct{}{}
+		for _, alias := range def.Aliases {
+			keys[alias] = struct{}{}
+		}
+	}
+
+	return keys
+}()
+
+// IsHostKey reports whether key configures how glab reaches or authenticates
+// to a host. Only the global config file can set these keys.
+func IsHostKey(key string) bool {
+	_, ok := hostKeys[ConfigKeyEquivalence(key)]
 	return ok
 }
 
@@ -226,7 +260,8 @@ var KeySchema = []KeyDef{
 		Default: "gitlab.com", UserSettable: true,
 		Aliases:     []string{"gitlab_host", "gitlab_uri", "gl_host"},
 		EnvVars:     []string{"GITLAB_HOST", "GITLAB_URI", "GL_HOST"},
-		Description: "Default GitLab hostname to use. Inside a repository, a Git remote on another host takes precedence over the config key. A host from an environment variable, such as 'GITLAB_HOST', always wins, and glab errors if no remote matches it.",
+		Description: "Default GitLab hostname to use. Inside a repository, a Git remote on another host takes precedence over the config key. A host from an environment variable, such as 'GITLAB_HOST', always wins, and glab errors if no remote matches it. A repository's local configuration cannot set it.",
+		ChoosesHost: true,
 	},
 	{
 		Name: "no_prompt", Scope: ScopeGlobal, Type: TypeBool,

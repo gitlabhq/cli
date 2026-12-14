@@ -1,6 +1,7 @@
 package set
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,6 +41,8 @@ func NewCmdSet(f cmdutils.Factory) *cobra.Command {
 		Specifying the %[1]s--host%[1]s flag also saves to the global configuration file.
 
 		Keys that glab manages for itself, and keys that name a program glab runs (%[1]seditor%[1]s, %[1]sbrowser%[1]s, %[1]sglab_pager%[1]s), are always written to the global configuration, even without %[1]s--global%[1]s.
+
+		A repository's local configuration cannot configure a host. Set per-host keys with %[1]s--host%[1]s, and %[1]shost%[1]s with %[1]s--global%[1]s.
 		`, "`"),
 		Example: heredoc.Doc(`
 glab config set editor vim
@@ -100,6 +103,12 @@ func (o *options) run() error {
 	cfg := o.config()
 
 	localCfg, _ := cfg.Local()
+
+	if !o.isGlobal && o.hostname == "" {
+		if err := localHostKeyError(o.key, o.value, localCfg); err != nil {
+			return err
+		}
+	}
 
 	if err := o.clearStaleOAuth2Config(cfg); err != nil {
 		return err
@@ -174,4 +183,43 @@ func (o *options) clearStaleOAuth2Config(cfg config.Config) error {
 
 	o.io.LogErrorf("%s Cleared the OAuth configuration for %s, which authenticates with the token you set.\n", o.io.Color().WarnIcon(), o.hostname)
 	return nil
+}
+
+// localHostKeyError refuses host keys without --host or --global rather than
+// routing them, which would widen a value meant for one repository to every
+// host or directory.
+func localHostKeyError(key, value string, local *config.LocalConfig) error {
+	var msg string
+	switch {
+	case config.IsPerHostKey(key):
+		msg = fmt.Sprintf("%[1]s is a per-host setting. Set it with: glab config set %[1]s <value> --host <host>", key)
+	case config.IsHostKey(key):
+		host := value
+		if host == "" {
+			host = "<host>"
+		}
+		msg = fmt.Sprintf("%[1]s can be set only in the global configuration.\n"+
+			"  To use %[2]s for a repository, add a Git remote that points at it.\n"+
+			"  To add %[2]s without making it the default: glab auth login --hostname %[2]s\n"+
+			"  To make %[2]s the default host: glab config set %[1]s %[2]s --global\n"+
+			"  To use it for this shell only: export GITLAB_HOST=%[2]s", key, host)
+	default:
+		return nil
+	}
+	if hasLocalValue(local, key) {
+		msg += "\n  The value in this repository's .git/glab-cli/config.yml is ignored. To remove it, run: glab config edit --local"
+	}
+	return errors.New(msg + "\n  Run 'glab config set --help' for details")
+}
+
+func hasLocalValue(local *config.LocalConfig, key string) bool {
+	if local == nil {
+		return false
+	}
+	for _, k := range []string{key, config.ConfigKeyEquivalence(key)} {
+		if v, _ := local.GetStringValue(k); v != "" {
+			return true
+		}
+	}
+	return false
 }
