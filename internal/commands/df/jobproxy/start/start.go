@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,47 +28,114 @@ import (
 // fetches the policy summary first, so the wait covers that call's AttemptTimeout.
 const readyTimeout = policy.AttemptTimeout + 20*time.Second
 
+// Values of the --scope flag.
+const (
+	scopeJob             = "job"
+	scopePackageManagers = "package-managers"
+)
+
+// scopeEnv sets --scope when the flag isn't given, so a project can choose the
+// scope in a CI/CD variable.
+const scopeEnv = "GLAB_DF_JOB_PROXY_SCOPE"
+
+var scopes = []string{scopeJob, scopePackageManagers}
+
 type options struct {
-	io *iostreams.IOStreams
+	io    *iostreams.IOStreams
+	scope string
 }
 
 func NewCmd(f cmdutils.Factory) *cobra.Command {
 	opts := &options{io: f.IO()}
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start the job-level proxy and print shell exports to route the job through it.",
+		Short: "Start the job-level proxy and print shell exports to route the job's package managers through it.",
 		Long: heredoc.Docf(`
-			Start the job-level Dependency Firewall proxy as a background process and print %[1]sexport%[1]s lines that route the current shell through it. Evaluate the output so the exports apply to the rest of the job.
+			Start the job-level Dependency Firewall proxy as a background process and print %[1]sexport%[1]s lines that route the job's package managers through it, or with %[1]s--scope job%[1]s every process in the job. Evaluate the output so the exports apply to the rest of the job.
 
 			If the proxy cannot start, the command prints %[1]sfalse%[1]s, so the %[1]seval%[1]s fails and a CI/CD job (which runs with %[1]sset -e%[1]s) stops instead of running without the firewall.
 
 			The proxy stores the project's unreachable fallback in %[1]s.gitlab/df/policy-summary.json%[1]s. Cache that file between jobs with %[1]scache:paths%[1]s, so a job that starts while GitLab is unreachable can still apply it. The stored copy is used only when Git confirms it isn't committed, so the job needs %[1]sgit%[1]s and a checkout of the repository. A job with %[1]sGIT_STRATEGY: none%[1]s gets no fallback.
+
+			By default, the job's shell doesn't get %[1]sHTTP_PROXY%[1]s, %[1]sHTTPS_PROXY%[1]s, %[1]sSSL_CERT_FILE%[1]s, %[1]sCURL_CA_BUNDLE%[1]s, or %[1]sREQUESTS_CA_BUNDLE%[1]s, so the project's own code and tests don't send their requests through the proxy. Package managers with proxy settings of their own, such as npm, pip, and Maven, keep them. %[1]sbundle%[1]s, %[1]sgem%[1]s, %[1]suv%[1]s, %[1]suvx%[1]s, %[1]stwine%[1]s, %[1]spoetry%[1]s, %[1]spipenv%[1]s, and %[1]sdotnet%[1]s get the variables from wrappers that the command puts first on %[1]sPATH%[1]s, except for subcommands that run the project's code, such as %[1]sbundle exec%[1]s, %[1]suv run%[1]s, and %[1]sdotnet test%[1]s.
+
+			In both scopes, %[1]sNO_PROXY%[1]s adds the GitLab instance, a Docker-in-Docker daemon, and loopback. If the runner sets %[1]sHTTPS_PROXY%[1]s for its own network, the job's requests to those hosts don't use the runner's proxy either.
+
+			In the default scope, the firewall doesn't check downloads made with %[1]scurl%[1]s or %[1]swget%[1]s, or by a tool that has no wrapper and reads only %[1]sHTTPS_PROXY%[1]s, such as %[1]spdm%[1]s. It also doesn't check %[1]spip --isolated%[1]s, which ignores %[1]sPIP_PROXY%[1]s, or a package manager run by its full path, through a binstub such as %[1]sbin/bundle%[1]s, or as a Python module such as %[1]spython -m twine%[1]s, or one found through a version manager's shims or a Python virtual environment, such as %[1]s. .venv/bin/activate%[1]s, added to %[1]sPATH%[1]s after the %[1]seval%[1]s.
+
+			The firewall also doesn't check packages that %[1]suv run%[1]s, %[1]sdotnet run%[1]s, %[1]sdotnet test%[1]s, or %[1]sdotnet watch%[1]s install on their own, or gems that %[1]sbundle exec%[1]s installs when Bundler's %[1]sauto_install%[1]s setting is on, so run %[1]suv sync%[1]s, %[1]sdotnet restore%[1]s, or %[1]sbundle install%[1]s first.
+
+			The wrappers are on %[1]sPATH%[1]s even for tools the image doesn't have, so %[1]scommand -v%[1]s and %[1]swhich%[1]s find them, and a script that installs a tool only when it is missing skips the install. To give every process in the job the variables instead, use %[1]s--scope job%[1]s.
+
+			Node.js code that sends requests with axios still goes through the proxy in the default scope, because axios reads the %[1]snpm_config_proxy%[1]s and %[1]snpm_config_https_proxy%[1]s variables that npm keeps.
 		`, "`"),
 		Example: heredoc.Doc(`
-			# In before_script: route the rest of the CI/CD job through the proxy
+			# In before_script: route the job's package managers through the proxy
 			eval "$(glab dependency-firewall job-proxy start)"
+
+			# Route every process in the job through the proxy, not only the package managers
+			eval "$(glab dependency-firewall job-proxy start --scope job)"
 
 			# As the last command in script: fail the job if a package was blocked
 			glab dependency-firewall ci-summary
 		`),
-		Args:              cobra.NoArgs,
+		Args:              opts.noArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
-			"help:environment":     "DOCKER_HOST: when it is a tcp:// address or has no scheme, start adds the Docker daemon host to NO_PROXY, so the Docker CLI reaches a Docker-in-Docker service directly.\n" + session.StateDirEnv + ": directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.\n",
+			"help:environment":     "DOCKER_HOST: when it is a tcp:// address or has no scheme, start adds the Docker daemon host to NO_PROXY, so the Docker CLI reaches a Docker-in-Docker service directly.\n" + session.StateDirEnv + ": directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.\n" + scopeEnv + ": the scope to use when --scope isn't given. Set it in a CI/CD variable to choose the scope without changing the job script.\n",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts.complete(cmd)
 			return opts.run(cmd.Context())
 		},
 	}
+	opts.bindFlags(cmd)
 	return cmd
+}
+
+func (o *options) bindFlags(cmd *cobra.Command) {
+	cmd.Flags().Var(cmdutils.NewEnumValue(scopes, scopePackageManagers, &o.scope), "scope",
+		fmt.Sprintf("Which processes get the proxy's HTTP(S)_PROXY and CA variables. Allowed values: %s.", strings.Join(scopes, ", ")))
+	// Cobra rejects a bad flag before RunE, so print the false that run would.
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		o.io.LogInfo("false")
+		return &cmdutils.FlagError{Err: err}
+	})
+}
+
+// noArgs is cobra.NoArgs, printing the false that run would: cobra checks
+// arguments before RunE, and empty output would let the eval succeed.
+func (o *options) noArgs(cmd *cobra.Command, args []string) error {
+	if err := cobra.NoArgs(cmd, args); err != nil {
+		o.io.LogInfo("false")
+		return err
+	}
+	return nil
+}
+
+func (o *options) complete(cmd *cobra.Command) {
+	if v := os.Getenv(scopeEnv); v != "" && !cmd.Flags().Changed("scope") {
+		o.scope = v
+	}
+}
+
+func (o *options) validate() error {
+	if !slices.Contains(scopes, o.scope) {
+		return &cmdutils.FlagError{Err: fmt.Errorf("%s must be one of: %s", scopeEnv, strings.Join(scopes, ", "))}
+	}
+	return nil
 }
 
 // run starts the proxy. Its output is eval'd, so on failure it prints `false`:
 // empty output would make the eval succeed and leave the job running green
 // with no firewall.
 func (o *options) run(ctx context.Context) error {
-	if err := o.start(ctx); err != nil {
+	err := o.validate()
+	if err == nil {
+		err = o.start(ctx)
+	}
+	if err != nil {
 		o.io.LogInfo("false")
 		return err
 	}
@@ -170,8 +238,35 @@ func (o *options) start(ctx context.Context) error {
 	pm.WarnJobTrustStoreOverrides(os.Environ(), logDir, o.io.LogErrorf)
 	env = append(env, cilog.DirEnv+"="+logDir)
 
+	env, err = o.applyScope(stateDir, env)
+	if err != nil {
+		return err
+	}
 	o.io.LogInfof("%s", session.ShellExports(env))
 	return nil
+}
+
+// applyScope returns env as the job's shell gets it: whole in job scope, and
+// with the generic variables moved into wrappers in package-managers scope.
+func (o *options) applyScope(stateDir string, env []string) ([]string, error) {
+	if o.scope != scopePackageManagers {
+		return env, nil
+	}
+	return o.wrapManagers(stateDir, env)
+}
+
+// wrapManagers moves the variables every HTTP client reads out of env and into
+// wrappers for the package managers that need them, and puts the wrappers
+// first on PATH.
+func (o *options) wrapManagers(stateDir string, env []string) ([]string, error) {
+	job, wrapped := session.SplitWrapped(env)
+	dir := filepath.Join(stateDir, session.WrappersDir)
+	if err := session.WriteWrappers(dir, wrapped); err != nil {
+		return nil, fmt.Errorf("writing the package manager wrappers: %w", err)
+	}
+	o.io.LogErrorf("dependency firewall: only %s get HTTP(S)_PROXY and the proxy's CA variables, and not for subcommands that run the project's code, such as bundle exec. Use --scope job to give them to the whole job\n",
+		strings.Join(session.WrappedCommands(), ", "))
+	return append(job, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH")), nil
 }
 
 // routingEnv returns the job's routing and trust variables, with each proxy
