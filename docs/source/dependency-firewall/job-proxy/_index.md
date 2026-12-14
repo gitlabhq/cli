@@ -14,13 +14,15 @@ Run one Dependency Firewall proxy for a whole CI/CD job. (EXPERIMENTAL)
 
 ## Synopsis
 
-Run a single Dependency Firewall inspection proxy for the length of a CI/CD job and route every tool in the job through it, instead of wrapping each package-manager command with `glab dependency-firewall npm` and the like.
+Run a single Dependency Firewall inspection proxy for the length of a CI/CD job and route the job's package managers through it, instead of wrapping each package-manager command with `glab dependency-firewall npm` and the like.
 
 Start it once at the beginning of the job, in `before_script`, and evaluate its output with `eval`. The output sets the environment variables that route the job's package managers through the proxy and make them trust its certificate. The command requires `git` in the job image, unless you set `GITLAB_REPO` to `$CI_PROJECT_PATH`.
 
 The proxy checks each package the job downloads or publishes against the policy for the current project, refuses blocked packages, and records blocked and flagged packages in `.gitlab/df/ci-log.json`. Run `glab dependency-firewall ci-summary` as the last command in `script`, not in `after_script`, to fail the job when a package was blocked. GitLab ignores the exit code of `after_script`.
 
-Unlike the per-command wrappers, the job-level proxy also covers tools that are not package managers (for example a raw `curl` of a tarball), because the whole job's HTTP and HTTPS traffic is routed through it. Traffic that isn't a package download, such as a call to a service container, is forwarded unchanged. Traffic that isn't HTTP, such as gRPC, passes through the proxy without being decrypted.
+By default, only package managers go through the proxy, so the project's own code and tests reach the network as they would without it. With `job-proxy start --scope job`, the whole job's HTTP and HTTPS traffic goes through the proxy, so it also covers tools that are not package managers, such as a raw `curl` of a tarball.
+
+Traffic that isn't a package download, such as a call to a service container, is forwarded unchanged. Traffic that isn't HTTP, such as gRPC, passes through the proxy without being decrypted.
 
 The command preserves your existing configuration. It keeps your `NO_PROXY` and, when a corporate egress proxy is configured through `HTTPS_PROXY`, chains to it. When npm, Yarn, pip, Cargo or Maven has a proxy of its own, set in its proxy variables (such as `PIP_PROXY`) or its user and global configuration files (such as `~/.npmrc`, `pip.conf`, or the `conf/settings.xml` of the `mvn` on `PATH`), that manager's traffic goes through that proxy instead, as it does with the per-command wrappers, and the command prints which settings it used.
 

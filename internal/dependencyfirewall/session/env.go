@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -217,7 +218,7 @@ func WriteMergedBundle(stateDir, proxyCAPath string, userBundlePaths []string, l
 	}
 
 	path := filepath.Join(stateDir, "ca-bundle.pem")
-	if err := os.WriteFile(path, bundle, 0o644); err != nil {
+	if err := writeShared(path, bundle, 0o644); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -225,7 +226,7 @@ func WriteMergedBundle(stateDir, proxyCAPath string, userBundlePaths []string, l
 
 // writeCAPEM writes the proxy CA certificate to path as a single PEM block.
 func writeCAPEM(path string, ca *x509.Certificate) error {
-	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), 0o644)
+	return writeShared(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), 0o644)
 }
 
 // callerBundleEnvVars names the environment variables whose values point at a
@@ -343,7 +344,16 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, b, 0o644)
+	return writeShared(dst, b, 0o644)
+}
+
+// writeShared writes data to path and then sets perm, which the umask can't
+// narrow, so a command the job runs as another user can still read the file.
+func writeShared(path string, data []byte, perm fs.FileMode) error {
+	if err := os.WriteFile(path, data, perm); err != nil {
+		return err
+	}
+	return os.Chmod(path, perm)
 }
 
 // ShellExports renders env ("KEY=value" strings) as POSIX `export` lines that a

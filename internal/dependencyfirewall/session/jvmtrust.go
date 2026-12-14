@@ -38,7 +38,7 @@ func JVMTrustEnv(stateDir, proxyURL string, groupURLs map[string]string, proxyCA
 	// Maven: MAVEN_ARGS carries a -gs settings file with the proxy entries,
 	// MAVEN_OPTS carries the trust store.
 	mavenCA := filepath.Join(stateDir, "maven-ca.pem")
-	if err := os.WriteFile(mavenCA, caPEM, 0o644); err != nil {
+	if err := writeShared(mavenCA, caPEM, 0o644); err != nil {
 		errs = append(errs, fmt.Errorf("maven: %w", err))
 	} else {
 		args, argsErr := pm.MavenJobArgsEnv(mavenCA+".settings.xml", cmp.Or(groupURLs[mavenGroup], proxyURL), warnf)
@@ -57,7 +57,7 @@ func JVMTrustEnv(stateDir, proxyURL string, groupURLs map[string]string, proxyCA
 	// store, as for a per-command run. It is not mirrored into JAVA_TOOL_OPTIONS,
 	// which would proxy every JVM in the job and ignore NO_PROXY.
 	gradleCA := filepath.Join(stateDir, "gradle-ca.pem")
-	if err := os.WriteFile(gradleCA, caPEM, 0o644); err != nil {
+	if err := writeShared(gradleCA, caPEM, 0o644); err != nil {
 		errs = append(errs, fmt.Errorf("gradle: %w", err))
 	} else {
 		gradle := pm.Gradle()
