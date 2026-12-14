@@ -237,6 +237,14 @@ list-todo: ## Detect FIXME, TODO and other comment keywords
 bootstrap: ## Install development tools for git hooks
 	@./scripts/bootstrap.sh
 
+.PHONY: lint-i18n-docs
+lint-i18n-docs: ## Lint translated docs in docs-locale/
+	@scripts/lint-i18n-docs
+
+.PHONY: docs-i18n-verify-paths
+docs-i18n-verify-paths: ## Check that every translated doc has an English source
+	@scripts/docs-i18n-verify-paths
+
 .PHONY: lint-shell
 lint-shell: ## Lint all shell scripts
 	@if command -v shellcheck > /dev/null 2>&1; then \

@@ -1,0 +1,40 @@
+---
+# Markdownlint configuration for translated docs in docs-locale/.
+# Used by scripts/lint-i18n-docs. Copied from gitlab-org/gitlab-runner, plus the
+# CLI overrides from the root .markdownlint-cli2.yaml (MD014, MD029, and MD055
+# and MD056, which rumdl checks).
+# See https://github.com/DavidAnson/markdownlint/blob/main/doc/Rules.md for explanations of each rule
+# Inline comments such as <!-- markdownlint-disable --> are honored, as in the
+# root config. Translated redirect pages and the generated configuration.md keep
+# the same disable comments as their English source.
+config:
+  # First, set the default
+  default: true
+
+  # Per-rule settings in alphabetical order
+  code-block-style:                 # MD046
+    style: "fenced"
+  # Matches the root config: generated command docs show commands without output
+  commands-show-output: false       # MD014
+  emphasis-style: false             # MD049
+  header-style:                     # MD003
+    style: "atx"
+  hr-style:                         # MD035
+    style: "---"
+  line-length: false
+  no-duplicate-heading:             # MD024
+    siblings_only: true
+  no-emphasis-as-heading: false     # MD036
+  no-inline-html: false             # MD033
+  no-trailing-punctuation:          # MD026
+    punctuation: ".,;:!。，；：！"
+  no-trailing-spaces: false         # MD009
+  # Matches the root config: 1. 1. 1. numbering is rendered verbatim in CLI output
+  ol-prefix: false                  # MD029
+  reference-links-images: false     # MD052
+  ul-style:                         # MD004
+    style: "dash"
+  link-fragments: false             # MD051
+  table-column-count: false         # MD056, enforced by rumdl
+  table-column-style: false         # MD060
+  table-pipe-style: false           # MD055, enforced by rumdl

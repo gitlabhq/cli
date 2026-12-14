@@ -10,6 +10,8 @@ ignores:
   - ".gitlab/merge_request_templates/**"
   - ".gitlab/.argo/**"
   - "**/testdata/**"
+  # Translations use docs-locale/.markdownlint/ (make lint-i18n-docs).
+  - "docs-locale/**"
 
 config:
   # First, set the default

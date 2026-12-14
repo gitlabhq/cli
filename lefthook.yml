@@ -55,6 +55,8 @@ pre-commit:
     markdownlint-fix:
       tags: docs style
       glob: "*.md"
+      # Translations have their own lint: make lint-i18n-docs
+      exclude: ["docs-locale/**"]
       run: |
         if ! command -v markdownlint-cli2 > /dev/null 2>&1; then
           echo "⚠️  markdownlint-cli2 not found. Run 'make bootstrap' to install tools."
@@ -200,6 +202,8 @@ pre-push:
     markdownlint:
       tags: docs lint
       glob: "*.md"
+      # Translations have their own lint: make lint-i18n-docs
+      exclude: ["docs-locale/**"]
       run: |
         if ! command -v markdownlint-cli2 > /dev/null 2>&1; then
           echo "⚠️  markdownlint-cli2 not found. Run 'make bootstrap' to install tools."
@@ -212,6 +216,8 @@ pre-push:
     rumdl:
       tags: docs lint
       glob: "*.md"
+      # Translations have their own lint: make lint-i18n-docs
+      exclude: ["docs-locale/**"]
       run: |
         if ! command -v rumdl > /dev/null 2>&1; then
           echo "⚠️  rumdl not found. Run 'make bootstrap' to install tools."
@@ -236,6 +242,8 @@ pre-push:
     lychee:
       tags: docs links
       glob: "*.md"
+      # Translations have their own lint: make lint-i18n-docs
+      exclude: ["docs-locale/**"]
       run: |
         if ! command -v lychee > /dev/null 2>&1; then
           echo "⚠️  lychee not found. Run 'make bootstrap' to install tools."
