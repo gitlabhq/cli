@@ -39,7 +39,7 @@ func NewCmdSaveStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetT
 			glab stack save added_file
 
 			# Add all tracked files to staged changes and save diff
-			glab stack save -a -m "added a function to exisiting file"
+			glab stack save -a -m "added a function to existing file"
 
 			# Add all tracked and untracked files to staged changes and save diff
 			glab stack save . -m "added new file"`),
