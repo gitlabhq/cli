@@ -16,7 +16,7 @@ require (
 	github.com/avast/retry-go/v5 v5.1.1
 	github.com/briandowns/spinner v1.23.2
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/d2lang/d2 v0.9.0
 	github.com/denisbrodbeck/machineid v1.0.1
 	github.com/docker/cli v29.10.1+incompatible
