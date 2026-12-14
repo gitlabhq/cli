@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -21,9 +20,8 @@ import (
 )
 
 type updateOptions struct {
-	io           *iostreams.IOStreams
-	factory      cmdutils.Factory
-	gitlabClient func() (*gitlab.Client, error)
+	io      *iostreams.IOStreams
+	factory cmdutils.Factory
 
 	// Flags.
 	message string
@@ -41,13 +39,12 @@ type updateOptions struct {
 
 func NewCmdUpdate(f cmdutils.Factory) *cobra.Command {
 	opts := &updateOptions{
-		io:           f.IO(),
-		factory:      f,
-		gitlabClient: f.GitLabClient,
+		io:      f.IO(),
+		factory: f,
 	}
 
 	cmd := &cobra.Command{
-		Use:   "update [<id> | <branch>] <note-id>",
+		Use:   "update {[<id> | <branch>] <note-id> | <note-url>}",
 		Short: "Update the body of a note on a merge request. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
 			Replace the body of an existing note on a merge request.
@@ -57,6 +54,8 @@ func NewCmdUpdate(f cmdutils.Factory) *cobra.Command {
 
 			- %[1]sglab mr note list -F json%[1]s (the %[1]s.id%[1]s field)
 			- Note URLs: %[1]s.../merge_requests/1#note_12345%[1]s
+
+			You can also pass the note's URL in place of both arguments.
 
 			You can change only the note body. You cannot move the position of diff notes.
 
@@ -74,6 +73,9 @@ func NewCmdUpdate(f cmdutils.Factory) *cobra.Command {
 
 			# Add a screenshot to the existing note body
 			glab mr note update 1 12345 --attach ./screenshot.png
+
+			# Update a note by its URL
+			glab mr note update https://gitlab.com/group/project/-/merge_requests/1#note_12345 -m "Updated comment"
 		`),
 		Args: cobra.RangeArgs(1, 2),
 		Annotations: map[string]string{
@@ -97,23 +99,12 @@ func NewCmdUpdate(f cmdutils.Factory) *cobra.Command {
 }
 
 func (o *updateOptions) complete(cmd *cobra.Command, args []string) error {
-	// Last arg is always the note ID.
-	noteIDStr := args[len(args)-1]
-	noteID, err := strconv.ParseInt(noteIDStr, 10, 64)
-	if err != nil {
-		return fmt.Errorf("invalid note ID %q: must be a numeric note ID, not a discussion ID prefix", noteIDStr)
-	}
-	o.noteID = noteID
-
-	if len(args) == 2 {
-		o.mrArgs = args[:1]
-	}
-
-	client, err := o.gitlabClient()
+	mrArgs, noteID, err := noteFromArgs(args, o.factory.DefaultHostname(), o.factory.Config())
 	if err != nil {
 		return err
 	}
-	o.client = client
+	o.mrArgs = mrArgs
+	o.noteID = noteID
 
 	mr, repo, err := mrutils.MRFromArgs(cmd.Context(), o.factory, o.mrArgs, "any")
 	if err != nil {
@@ -122,7 +113,12 @@ func (o *updateOptions) complete(cmd *cobra.Command, args []string) error {
 	o.mr = mr
 	o.repo = repo
 
-	discussionID, note, err := mrutils.FindNoteInDiscussionPaginated(cmd.Context(), client, repo.FullName(), mr.IID, noteID)
+	o.client, err = mrutils.ClientForRepo(o.factory, repo)
+	if err != nil {
+		return err
+	}
+
+	discussionID, note, err := mrutils.FindNoteInDiscussionPaginated(cmd.Context(), o.client, repo.FullName(), mr.IID, noteID)
 	if err != nil {
 		if errors.Is(err, mrutils.ErrNoteNotFound) {
 			return fmt.Errorf("note %d not found in merge request !%d", noteID, mr.IID)

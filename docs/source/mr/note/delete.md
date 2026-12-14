@@ -22,6 +22,8 @@ You can find note IDs with:
 - `glab mr note list -F json` (the `.id` field)
 - Note URLs: `.../merge_requests/1#note_12345`
 
+You can also pass the note's URL in place of both arguments.
+
 Deletion is permanent and cannot be undone. Unless you pass `--yes`,
 the command prompts you to confirm.
 
@@ -31,7 +33,7 @@ For more information, see
 <https://docs.gitlab.com/policy/development_stages_support/>.
 
 ```plaintext
-glab mr note delete [<id> | <branch>] <note-id> [flags]
+glab mr note delete {[<id> | <branch>] <note-id> | <note-url>} [flags]
 ```
 
 ## Examples
@@ -45,6 +47,9 @@ glab mr note delete 1 12345 --yes
 
 # Delete a note on the current branch's merge request
 glab mr note delete 12345
+
+# Delete a note by its URL
+glab mr note delete https://gitlab.com/group/project/-/merge_requests/1#note_12345
 
 ```
 

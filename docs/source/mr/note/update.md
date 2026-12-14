@@ -22,6 +22,8 @@ You can find note IDs with:
 - `glab mr note list -F json` (the `.id` field)
 - Note URLs: `.../merge_requests/1#note_12345`
 
+You can also pass the note's URL in place of both arguments.
+
 You can change only the note body. You cannot move the position of diff notes.
 
 `--attach` uploads a file and references it at the end of the note. Repeat the flag for more than one file, or pass `-` to read the file from standard input. Without `--message`, standard input that is not a terminal is read as the new body. It replaces the existing body, unless `--attach -` reads the file from standard input. With neither `--message` nor piped input, the references are added to the body the note already has, instead of replacing it. The command waits until standard input closes, so to keep the existing body from a script, redirect standard input from `/dev/null`.
@@ -32,7 +34,7 @@ For more information, see
 <https://docs.gitlab.com/policy/development_stages_support/>.
 
 ```plaintext
-glab mr note update [<id> | <branch>] <note-id> [flags]
+glab mr note update {[<id> | <branch>] <note-id> | <note-url>} [flags]
 ```
 
 ## Examples
@@ -49,6 +51,9 @@ echo "new body" | glab mr note update 1 12345
 
 # Add a screenshot to the existing note body
 glab mr note update 1 12345 --attach ./screenshot.png
+
+# Update a note by its URL
+glab mr note update https://gitlab.com/group/project/-/merge_requests/1#note_12345 -m "Updated comment"
 
 ```
 

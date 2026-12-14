@@ -151,6 +151,19 @@ func MRFromArgs(ctx context.Context, f cmdutils.Factory, args []string, state st
 	return MRFromArgsWithOpts(ctx, f, args, &gitlab.GetMergeRequestsOptions{}, state)
 }
 
+// ClientForRepo returns the API client for repo's host. f.GitLabClient uses
+// the base repository's host, which a repository from a URL may not share.
+func ClientForRepo(f cmdutils.Factory, repo glrepo.Interface) (*gitlab.Client, error) {
+	if baseRepo, err := f.BaseRepo(); err == nil && baseRepo.RepoHost() == repo.RepoHost() {
+		return f.GitLabClient()
+	}
+	apiClient, err := f.ApiClient(repo.RepoHost())
+	if err != nil {
+		return nil, err
+	}
+	return apiClient.Lab(), nil
+}
+
 // mrTarget is a merge request identified from command-line arguments, before
 // the merge request itself has been fetched from the API. Exactly one of mrID
 // and branch is set: mrID when the argument was an ID or a merge request URL,
@@ -165,6 +178,23 @@ type mrTarget struct {
 // resolveMRTarget interprets the command-line arguments without calling the API.
 // It falls back to the current branch when no argument is given.
 func resolveMRTarget(f cmdutils.Factory, args []string) (*mrTarget, error) {
+	// Without a checkout, callers' clients fall back to the default host, so only
+	// its URLs can skip the base repository.
+	if len(args) > 0 {
+		if urlMRID, urlRepo := cmdutils.ParseMergeRequestFromURL(args[0], f.DefaultHostname(), f.Config()); urlMRID != 0 {
+			if urlRepo.RepoHost() != f.DefaultHostname() {
+				if _, err := f.BaseRepo(); err != nil {
+					return nil, err
+				}
+			}
+			client, err := ClientForRepo(f, urlRepo)
+			if err != nil {
+				return nil, fmt.Errorf("failed to connect to GitLab instance %s from URL (%s): %w", urlRepo.RepoHost(), args[0], err)
+			}
+			return &mrTarget{client: client, baseRepo: urlRepo, mrID: urlMRID}, nil
+		}
+	}
+
 	var mrID int
 
 	client, err := f.GitLabClient()
@@ -180,26 +210,12 @@ func resolveMRTarget(f cmdutils.Factory, args []string) (*mrTarget, error) {
 	var branch string
 
 	if len(args) > 0 {
-		// First, try to parse as a GitLab MR URL
-		if urlMRID, urlRepo := cmdutils.ParseMergeRequestFromURL(args[0], f.DefaultHostname(), f.Config()); urlMRID != 0 {
-			mrID = urlMRID
-			// Update client to use the hostname from the URL if it's different
-			if urlRepo.RepoHost() != baseRepo.RepoHost() {
-				apiClient, err := f.ApiClient(urlRepo.RepoHost())
-				if err != nil {
-					return nil, fmt.Errorf("failed to connect to GitLab instance %s from URL (%s): %w", urlRepo.RepoHost(), args[0], err)
-				}
-				client = apiClient.Lab()
-			}
-			baseRepo = urlRepo
-		} else {
-			// If not a URL, try to parse as an integer (with optional ! prefix)
-			mrID, err = strconv.Atoi(strings.TrimPrefix(args[0], "!"))
-			if err != nil {
-				branch = args[0]
-			} else if mrID == 0 { // to check for cases where the user explicitly specified mrID to be zero
-				return nil, fmt.Errorf("invalid merge request ID provided")
-			}
+		// If not a URL, try to parse as an integer (with optional ! prefix)
+		mrID, err = strconv.Atoi(strings.TrimPrefix(args[0], "!"))
+		if err != nil {
+			branch = args[0]
+		} else if mrID == 0 { // to check for cases where the user explicitly specified mrID to be zero
+			return nil, fmt.Errorf("invalid merge request ID provided")
 		}
 	}
 

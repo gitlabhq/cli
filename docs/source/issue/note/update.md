@@ -14,7 +14,7 @@ Update the body of a comment on an issue. (EXPERIMENTAL)
 
 ## Synopsis
 
-`<note-id>` is the numeric ID at the end of the comment's URL, such as `12345` in `.../-/work_items/1#note_12345`.
+`<note-id>` is the numeric ID at the end of the comment's URL, such as `12345` in `.../-/work_items/1#note_12345`. You can also pass the comment's URL in place of both arguments.
 
 Without `--message`, opens an editor with the current body at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
 
@@ -24,7 +24,7 @@ For more information, see
 <https://docs.gitlab.com/policy/development_stages_support/>.
 
 ```plaintext
-glab issue note update <issue-id> <note-id> [flags]
+glab issue note update {<issue-id> <note-id> | <note-url>} [flags]
 ```
 
 ## Examples
@@ -38,6 +38,9 @@ glab issue note update 1 12345
 
 # Read the new body from a file
 glab issue note update 1 12345 < comment.md
+
+# Update a comment by its URL
+glab issue note update https://gitlab.com/group/project/-/work_items/1#note_12345 --message "Corrected comment"
 
 ```
 

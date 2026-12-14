@@ -109,6 +109,10 @@ func NewCmdCheckout(f cmdutils.Factory) *cobra.Command {
 }
 
 func (o *options) complete(ctx context.Context, args []string) error {
+	if _, err := o.factory.BaseRepo(); err != nil {
+		return err
+	}
+
 	mr, baseRepo, err := mrutils.MRFromArgs(ctx, o.factory, args, "any")
 	if err != nil {
 		return err

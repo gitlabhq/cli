@@ -179,6 +179,20 @@ func TestMrCheckout(t *testing.T) {
 		require.EqualError(t, err, `invalid branch name "--orphan=x"`)
 	})
 
+	t.Run("when an MR URL is given outside a Git checkout", func(t *testing.T) {
+		t.Parallel()
+		testClient := gitlabtesting.NewTestClient(t)
+		mockGit := git_testing.NewMockGitRunner(gomock.NewController(t))
+
+		exec := setupTest(t, testClient,
+			cmdtest.WithGitRunner(mockGit),
+			cmdtest.WithBaseRepoError(errors.New("not a git repository")),
+		)
+		_, err := exec("https://gitlab.com/OWNER/REPO/-/merge_requests/123")
+
+		require.EqualError(t, err, "not a git repository")
+	})
+
 	t.Run("when a remote matches the MR project, its name is used for the fetch and the branch remote", func(t *testing.T) {
 		t.Parallel()
 		testClient := gitlabtesting.NewTestClient(t)
