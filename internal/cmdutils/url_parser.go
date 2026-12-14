@@ -12,9 +12,11 @@
 package cmdutils
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
@@ -194,6 +196,16 @@ func ParseGroupWorkItemFromURL(urlStr string, cfg config.Config) (string, int) {
 		return "", 0
 	}
 	return m[1], id
+}
+
+// ParseNoteFromURL returns the note ID in the #note_<id> fragment of a comment URL.
+func ParseNoteFromURL(urlStr string) (int64, error) {
+	if u := parseResourceURL(urlStr); u != nil {
+		if id, ok := strings.CutPrefix(u.Fragment, "note_"); ok {
+			return ParseID(id, "note ID")
+		}
+	}
+	return 0, fmt.Errorf("%q is not a note URL: it has no #note_<id> fragment", urlStr)
 }
 
 func parseResourceURL(urlStr string) *url.URL {

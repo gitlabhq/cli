@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -20,9 +19,8 @@ import (
 )
 
 type deleteOptions struct {
-	io           *iostreams.IOStreams
-	factory      cmdutils.Factory
-	gitlabClient func() (*gitlab.Client, error)
+	io      *iostreams.IOStreams
+	factory cmdutils.Factory
 
 	// Flags.
 	yes bool
@@ -39,13 +37,12 @@ type deleteOptions struct {
 
 func NewCmdDelete(f cmdutils.Factory) *cobra.Command {
 	opts := &deleteOptions{
-		io:           f.IO(),
-		factory:      f,
-		gitlabClient: f.GitLabClient,
+		io:      f.IO(),
+		factory: f,
 	}
 
 	cmd := &cobra.Command{
-		Use:   "delete [<id> | <branch>] <note-id>",
+		Use:   "delete {[<id> | <branch>] <note-id> | <note-url>}",
 		Short: "Delete a note from a merge request. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
 			Permanently delete a note from a merge request.
@@ -55,6 +52,8 @@ func NewCmdDelete(f cmdutils.Factory) *cobra.Command {
 
 			- %[1]sglab mr note list -F json%[1]s (the %[1]s.id%[1]s field)
 			- Note URLs: %[1]s.../merge_requests/1#note_12345%[1]s
+
+			You can also pass the note's URL in place of both arguments.
 
 			Deletion is permanent and cannot be undone. Unless you pass %[1]s--yes%[1]s,
 			the command prompts you to confirm.
@@ -68,6 +67,9 @@ func NewCmdDelete(f cmdutils.Factory) *cobra.Command {
 
 			# Delete a note on the current branch's merge request
 			glab mr note delete 12345
+
+			# Delete a note by its URL
+			glab mr note delete https://gitlab.com/group/project/-/merge_requests/1#note_12345
 		`),
 		Args: cobra.RangeArgs(1, 2),
 		Annotations: map[string]string{
@@ -87,23 +89,12 @@ func NewCmdDelete(f cmdutils.Factory) *cobra.Command {
 }
 
 func (o *deleteOptions) complete(ctx context.Context, args []string) error {
-	// Last arg is always the note ID.
-	noteIDStr := args[len(args)-1]
-	noteID, err := strconv.ParseInt(noteIDStr, 10, 64)
-	if err != nil {
-		return fmt.Errorf("invalid note ID %q: must be a numeric note ID, not a discussion ID prefix", noteIDStr)
-	}
-	o.noteID = noteID
-
-	if len(args) == 2 {
-		o.mrArgs = args[:1]
-	}
-
-	client, err := o.gitlabClient()
+	mrArgs, noteID, err := noteFromArgs(args, o.factory.DefaultHostname(), o.factory.Config())
 	if err != nil {
 		return err
 	}
-	o.client = client
+	o.mrArgs = mrArgs
+	o.noteID = noteID
 
 	mr, repo, err := mrutils.MRFromArgs(ctx, o.factory, o.mrArgs, "any")
 	if err != nil {
@@ -112,8 +103,13 @@ func (o *deleteOptions) complete(ctx context.Context, args []string) error {
 	o.mr = mr
 	o.repo = repo
 
+	o.client, err = mrutils.ClientForRepo(o.factory, repo)
+	if err != nil {
+		return err
+	}
+
 	// Find the parent discussion and note.
-	o.discussionID, o.note, err = mrutils.FindNoteInDiscussionPaginated(ctx, client, repo.FullName(), mr.IID, noteID)
+	o.discussionID, o.note, err = mrutils.FindNoteInDiscussionPaginated(ctx, o.client, repo.FullName(), mr.IID, noteID)
 	if err != nil {
 		if errors.Is(err, mrutils.ErrNoteNotFound) {
 			return fmt.Errorf("note %d not found in merge request !%d", noteID, mr.IID)

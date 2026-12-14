@@ -49,10 +49,10 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		Use:   "update <issue-id> <note-id>",
+		Use:   "update {<issue-id> <note-id> | <note-url>}",
 		Short: "Update the body of a comment on an issue. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
-			%[1]s<note-id>%[1]s is the numeric ID at the end of the comment's URL, such as %[1]s12345%[1]s in %[1]s.../-/work_items/1#note_12345%[1]s.
+			%[1]s<note-id>%[1]s is the numeric ID at the end of the comment's URL, such as %[1]s12345%[1]s in %[1]s.../-/work_items/1#note_12345%[1]s. You can also pass the comment's URL in place of both arguments.
 
 			Without %[1]s--message%[1]s, opens an editor with the current body at a terminal, and otherwise reads the new body from standard input, such as when input is piped or redirected.
 		`, "`") + text.ExperimentalString,
@@ -65,8 +65,11 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			# Read the new body from a file
 			glab issue note update 1 12345 < comment.md
+
+			# Update a comment by its URL
+			glab issue note update https://gitlab.com/group/project/-/work_items/1#note_12345 --message "Corrected comment"
 		`),
-		Args: cobra.ExactArgs(2),
+		Args: cobra.RangeArgs(1, 2),
 		Annotations: map[string]string{
 			mcpannotations.Destructive: "true",
 		},
@@ -87,7 +90,17 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 }
 
 func (o *options) complete(cmd *cobra.Command, args []string) error {
-	noteID, err := cmdutils.ParseID(args[1], "note ID")
+	var noteID int64
+	var err error
+	switch {
+	case len(args) == 2:
+		noteID, err = cmdutils.ParseID(args[1], "note ID")
+	// Without a slash the single argument is an issue ID, not a URL.
+	case !strings.Contains(args[0], "/"):
+		return errors.New("missing note ID: pass <issue-id> <note-id>, or the comment's URL")
+	default:
+		noteID, err = cmdutils.ParseNoteFromURL(args[0])
+	}
 	if err != nil {
 		return err
 	}

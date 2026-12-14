@@ -14,6 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -165,6 +166,99 @@ func Test_delete_subcommand(t *testing.T) {
 		output, err := exec(`delete 1 200 --yes`)
 		require.NoError(t, err)
 		assert.Contains(t, output.String(), "✓ Deleted note 200 from !1")
+	})
+
+	t.Run("delete by note URL", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		mockMR1(t, testClient)
+
+		testClient.MockDiscussions.EXPECT().
+			ListMergeRequestDiscussions("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return(makeDiscussionsWithAuthor(), nil, nil)
+
+		testClient.MockDiscussions.EXPECT().
+			DeleteMergeRequestDiscussionNote(
+				"OWNER/REPO",
+				int64(1),
+				"def67890cafebabe1234567890abcdef12345678",
+				int64(200),
+				gomock.Any(),
+			).
+			Return(nil, nil)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, false,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		output, err := exec(`delete https://gitlab.com/OWNER/REPO/-/merge_requests/1#note_200 --yes`)
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "✓ Deleted note 200 from !1")
+	})
+
+	t.Run("delete by note URL on another host", func(t *testing.T) {
+		t.Parallel()
+
+		baseClient := gitlabtesting.NewTestClient(t)
+		urlClient := gitlabtesting.NewTestClient(t)
+		mockMR1InRepo(t, urlClient, "group/project")
+
+		urlClient.MockDiscussions.EXPECT().
+			ListMergeRequestDiscussions("group/project", int64(1), gomock.Any(), gomock.Any()).
+			Return(makeDiscussionsWithAuthor(), nil, nil)
+
+		urlClient.MockDiscussions.EXPECT().
+			DeleteMergeRequestDiscussionNote(
+				"group/project",
+				int64(1),
+				"abc12345deadbeef1234567890abcdef12345678",
+				int64(100),
+				gomock.Any(),
+			).
+			Return(nil, nil)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, false,
+			cmdtest.WithGitLabClient(baseClient.Client),
+			cmdtest.WithApiClientFunc(func(repoHost string) (*api.Client, error) {
+				assert.Equal(t, "gitlab.example.com", repoHost)
+				return cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(urlClient.Client)), nil
+			}),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		output, err := exec(`delete https://gitlab.example.com/group/project/-/merge_requests/1#note_100 --yes`)
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "✓ Deleted note 100 from !1")
+	})
+
+	t.Run("issue note URL is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, false,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err := exec(`delete https://gitlab.com/OWNER/REPO/-/work_items/1#note_200 --yes`)
+		require.ErrorContains(t, err, "is not a merge request note URL")
+	})
+
+	t.Run("merge request URL without a note fragment is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, false,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err := exec(`delete https://gitlab.com/OWNER/REPO/-/merge_requests/1 --yes`)
+		require.ErrorContains(t, err, "has no #note_<id> fragment")
 	})
 
 	t.Run("non-TTY without --yes requires flag", func(t *testing.T) {

@@ -809,6 +809,28 @@ func Test_MRFromArgsWithOpts(t *testing.T) {
 			assert.Equal(t, "custom.gitlab.com", gotRepo.RepoHost())
 			assert.Equal(t, int64(42), gotMR.IID)
 		})
+		t.Run("via-URL-outside-git-checkout", func(t *testing.T) {
+			api.GetMR = func(client *gitlab.Client, projectID any, mrID int64, opts *gitlab.GetMergeRequestsOptions) (*gitlab.MergeRequest, error) {
+				return &gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{IID: 42}}, nil
+			}
+
+			var capturedHostname string
+			f := cmdtest.NewTestFactory(ios,
+				cmdtest.WithBaseRepoError(errors.New("not a git repository")),
+			)
+			originalApiClient := f.ApiClientStub
+			f.ApiClientStub = func(repoHost string) (*api.Client, error) {
+				capturedHostname = repoHost
+				return originalApiClient(repoHost)
+			}
+
+			gotMR, gotRepo, err := MRFromArgs(t.Context(), f, []string{"https://gitlab.com/group/project/-/merge_requests/42"}, "")
+			require.NoError(t, err)
+
+			assert.Equal(t, "gitlab.com", capturedHostname)
+			assert.Equal(t, "group/project", gotRepo.FullName())
+			assert.Equal(t, int64(42), gotMR.IID)
+		})
 	})
 
 	t.Run("fail", func(t *testing.T) {
@@ -834,6 +856,16 @@ func Test_MRFromArgsWithOpts(t *testing.T) {
 			assert.Nil(t, gotMR)
 			assert.Nil(t, gotRepo)
 			assert.EqualError(t, err, "failed to create glrepo.Interface")
+		})
+		t.Run("URL-on-another-host-outside-git-checkout", func(t *testing.T) {
+			f := cmdtest.NewTestFactory(ios,
+				cmdtest.WithBaseRepoError(errors.New("not a git repository")),
+			)
+
+			gotMR, gotRepo, err := MRFromArgs(t.Context(), f, []string{"https://gitlab.example.com/group/project/-/merge_requests/42"}, "")
+			assert.Nil(t, gotMR)
+			assert.Nil(t, gotRepo)
+			assert.EqualError(t, err, "not a git repository")
 		})
 		t.Run("Branch", func(t *testing.T) {
 			f := cmdtest.NewTestFactory(ios,

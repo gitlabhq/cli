@@ -428,6 +428,34 @@ func TestParseGroupWorkItemFromURL(t *testing.T) {
 	}
 }
 
+func TestParseNoteFromURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		wantID  int64
+		wantErr string
+	}{
+		{name: "work item note URL", url: "https://gitlab.com/group/project/-/work_items/1#note_12345", wantID: 12345},
+		{name: "merge request note URL", url: "https://gitlab.com/group/project/-/merge_requests/1#note_12345", wantID: 12345},
+		{name: "URL without fragment", url: "https://gitlab.com/group/project/-/merge_requests/1", wantErr: "has no #note_<id> fragment"},
+		{name: "URL with another fragment", url: "https://gitlab.com/group/project/-/merge_requests/1#discussion_abc", wantErr: "has no #note_<id> fragment"},
+		{name: "non-numeric note ID", url: "https://gitlab.com/group/project/-/merge_requests/1#note_abc", wantErr: `invalid note ID: "abc"`},
+		{name: "wrong protocol", url: "ftp://gitlab.com/group/project/-/merge_requests/1#note_12345", wantErr: "has no #note_<id> fragment"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, err := ParseNoteFromURL(tt.url)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantID, id)
+		})
+	}
+}
+
 func TestParseCIFromURL(t *testing.T) {
 	t.Parallel()
 

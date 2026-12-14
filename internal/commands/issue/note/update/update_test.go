@@ -76,6 +76,29 @@ func TestUpdate(t *testing.T) {
 			wantErr:        `invalid note ID: "0"`,
 		},
 		{
+			name:     "note URL",
+			args:     `https://gitlab.com/OWNER/REPO/-/work_items/1#note_12345 --message "Corrected comment"`,
+			wantBody: "Corrected comment",
+		},
+		{
+			name:           "issue ID without a note ID",
+			args:           `1 --message "x"`,
+			skipIssueFetch: true,
+			wantErr:        "missing note ID: pass <issue-id> <note-id>, or the comment's URL",
+		},
+		{
+			name:           "URL without a note fragment",
+			args:           `https://gitlab.com/OWNER/REPO/-/work_items/1 --message "x"`,
+			skipIssueFetch: true,
+			wantErr:        "has no #note_<id> fragment",
+		},
+		{
+			name:           "merge request note URL",
+			args:           `https://gitlab.com/OWNER/REPO/-/merge_requests/1#note_12345 --message "x"`,
+			skipIssueFetch: true,
+			wantErr:        "invalid issue format",
+		},
+		{
 			name:      "update fails",
 			args:      `1 12345 --message "x"`,
 			wantBody:  "x",

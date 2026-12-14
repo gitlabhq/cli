@@ -14,6 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -50,6 +51,101 @@ func Test_update_subcommand(t *testing.T) {
 		output, err := exec(`update 1 100 -m "Updated body"`)
 		require.NoError(t, err)
 		assert.Contains(t, output.String(), "https://gitlab.com/OWNER/REPO/merge_requests/1#note_100")
+	})
+
+	t.Run("update by note URL", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		mockMR1(t, testClient)
+
+		testClient.MockDiscussions.EXPECT().
+			ListMergeRequestDiscussions("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return(makeDiscussions(), nil, nil)
+
+		testClient.MockDiscussions.EXPECT().
+			UpdateMergeRequestDiscussionNote(
+				"OWNER/REPO",
+				int64(1),
+				"abc12345deadbeef1234567890abcdef12345678",
+				int64(100),
+				gomock.Any(),
+				gomock.Any(),
+			).
+			Return(&gitlab.Note{ID: 100}, nil, nil)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, true,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		output, err := exec(`update https://gitlab.com/OWNER/REPO/-/merge_requests/1#note_100 -m "Updated body"`)
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "https://gitlab.com/OWNER/REPO/merge_requests/1#note_100")
+	})
+
+	t.Run("update by note URL on another host", func(t *testing.T) {
+		t.Parallel()
+
+		baseClient := gitlabtesting.NewTestClient(t)
+		urlClient := gitlabtesting.NewTestClient(t)
+		mockMR1InRepo(t, urlClient, "group/project")
+
+		urlClient.MockDiscussions.EXPECT().
+			ListMergeRequestDiscussions("group/project", int64(1), gomock.Any(), gomock.Any()).
+			Return(makeDiscussions(), nil, nil)
+
+		urlClient.MockDiscussions.EXPECT().
+			UpdateMergeRequestDiscussionNote(
+				"group/project",
+				int64(1),
+				"abc12345deadbeef1234567890abcdef12345678",
+				int64(100),
+				gomock.Any(),
+				gomock.Any(),
+			).
+			Return(&gitlab.Note{ID: 100}, nil, nil)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, true,
+			cmdtest.WithGitLabClient(baseClient.Client),
+			cmdtest.WithApiClientFunc(func(repoHost string) (*api.Client, error) {
+				assert.Equal(t, "gitlab.example.com", repoHost)
+				return cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(urlClient.Client)), nil
+			}),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		output, err := exec(`update https://gitlab.example.com/group/project/-/merge_requests/1#note_100 -m "Updated body"`)
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "#note_100")
+	})
+
+	t.Run("issue note URL is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, true,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err := exec(`update https://gitlab.com/OWNER/REPO/-/work_items/1#note_100 -m "Updated body"`)
+		require.ErrorContains(t, err, "is not a merge request note URL")
+	})
+
+	t.Run("merge request URL without a note fragment is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+
+		exec := cmdtest.SetupCmdForTest(t, NewCmdNote, true,
+			cmdtest.WithGitLabClient(testClient.Client),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		)
+
+		_, err := exec(`update https://gitlab.com/OWNER/REPO/-/merge_requests/1 -m "Updated body"`)
+		require.ErrorContains(t, err, "has no #note_<id> fragment")
 	})
 
 	t.Run("update note in second discussion", func(t *testing.T) {
