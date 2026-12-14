@@ -17,6 +17,8 @@ Summarize Dependency Firewall activity from the CI log. (BETA)
 Read `.gitlab/df/ci-log.json` and print blocked and flagged packages
 recorded during a `glab dependency-firewall` run.
 
+If GitLab rate limited the checks, the command also reports how often and for how long they were paused, which explains a job whose package manager waited without printing anything.
+
 The log is read from the current working directory and, when set, from the
 directory in `GLAB_DF_CI_LOG_DIR`. Run this command from the same directory
 as the `glab dependency-firewall` run that wrote the log, otherwise no

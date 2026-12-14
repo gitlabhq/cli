@@ -63,7 +63,12 @@ const flushInterval = time.Second
 // single package-manager command owns the proxy. It is the body of the detached
 // `job-proxy serve` daemon.
 func Serve(ctx context.Context, cfg ServeConfig) error {
-	base, err := policy.New(cfg.Client, cfg.IO.LogErrorf)
+	// The daemon's own log reaches the job log only when start fails, so
+	// pauses go to the CI log for ci-summary to report.
+	base, err := policy.New(cfg.Client, cfg.IO.LogErrorf, policy.WithRateLimitPauses(func(p policy.RateLimitPause) {
+		pause := cilog.NewPause(p.Start, p.Wait, p.Limit)
+		updateLog(cfg.BaseDir, "a rate-limit pause", cfg.IO.LogErrorf, func(l *cilog.Log) { l.AppendPause(pause) })
+	}))
 	if err != nil {
 		return err
 	}
@@ -159,6 +164,16 @@ func writeVerdicts(baseDir string, verdicts []verdict.Entry, logf func(string, .
 	if len(verdicts) == 0 {
 		return
 	}
+	updateLog(baseDir, fmt.Sprintf("%d verdict(s)", len(verdicts)), logf, func(l *cilog.Log) {
+		for _, e := range verdicts {
+			l.Append(e)
+		}
+	})
+}
+
+// updateLog applies update to the CI log under the sidecar lock. what names
+// the records in the warning a failed write logs.
+func updateLog(baseDir, what string, logf func(string, ...any), update func(*cilog.Log)) {
 	err := fsx.WithLock(cilog.LockPath(baseDir), func() error {
 		log, err := cilog.Load(baseDir)
 		if err != nil {
@@ -169,12 +184,10 @@ func writeVerdicts(baseDir string, verdicts []verdict.Entry, logf func(string, .
 		if log.Session.Command == "" {
 			log.Session = cilog.New("dependency-firewall job-proxy").Session
 		}
-		for _, e := range verdicts {
-			log.Append(e)
-		}
+		update(log)
 		return cilog.Save(baseDir, log)
 	})
 	if err != nil {
-		logf("dependency firewall: could not write %d verdict(s) to the CI log in %s: %v\n", len(verdicts), baseDir, err)
+		logf("dependency firewall: could not write %s to the CI log in %s: %v\n", what, baseDir, err)
 	}
 }

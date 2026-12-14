@@ -161,7 +161,7 @@ const fakeEnvPrefix = "GLAB_DF_FAKE_"
 // would let a single pipeline variable silently disable the firewall on a
 // real job. In CI the only valid checker is the REST one, so New returns an
 // error instead of quietly serving verdicts from the environment.
-func New(client *gitlab.Client, log Logf) (Checker, error) {
+func New(client *gitlab.Client, log Logf, opts ...Option) (Checker, error) {
 	environ := os.Environ()
 	if fakeConfigured(environ) {
 		if isCI(environ) {
@@ -169,7 +169,20 @@ func New(client *gitlab.Client, log Logf) (Checker, error) {
 		}
 		return newFakeChecker(environ), nil
 	}
-	return newRESTChecker(client, log), nil
+	c := newRESTChecker(client, log)
+	for _, opt := range opts {
+		opt(&c)
+	}
+	return c, nil
+}
+
+// Option configures the checker New returns.
+type Option func(*restChecker)
+
+// WithRateLimitPauses calls record for each pause of the checks while GitLab
+// rate limits them, so a run can report the pauses in its CI log.
+func WithRateLimitPauses(record func(RateLimitPause)) Option {
+	return func(c *restChecker) { c.gate.onPause = record }
 }
 
 // isCI reports whether the process is running inside GitLab CI, which sets

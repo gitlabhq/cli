@@ -1,7 +1,11 @@
 package cisummary
 
 import (
+	"fmt"
 	"os"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -29,6 +33,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Long: heredoc.Docf(`
 			Read %[1]s.gitlab/df/ci-log.json%[1]s and print blocked and flagged packages
 			recorded during a %[1]sglab dependency-firewall%[1]s run.
+
+			If GitLab rate limited the checks, the command also reports how often and for how long they were paused, which explains a job whose package manager waited without printing anything.
 
 			The log is read from the current working directory and, when set, from the
 			directory in %[1]sGLAB_DF_CI_LOG_DIR%[1]s. Run this command from the same directory
@@ -109,8 +115,18 @@ func (o *options) run() error {
 		for _, e := range l.Entries {
 			log.Append(e)
 		}
+		for _, p := range l.Pauses {
+			log.AppendPause(p)
+		}
 	}
-	summary.Render(o.io, log.Entries)
+	// The job-level proxy records nothing for an allowed package, so a job that
+	// only paused has pauses and no entries, and isn't without activity.
+	if len(log.Entries) > 0 || len(log.Pauses) == 0 {
+		summary.Render(o.io, log.Entries)
+	}
+	if len(log.Pauses) > 0 {
+		o.io.LogErrorf("%s\n", pausesNotice(log.Pauses))
+	}
 
 	for _, e := range log.Entries {
 		if e.Verdict == verdict.Blocked {
@@ -119,4 +135,30 @@ func (o *options) run() error {
 		}
 	}
 	return nil
+}
+
+// pausesNotice explains a job that stalled while GitLab rate limited its
+// checks: the job-level proxy's own log isn't in the job log.
+func pausesNotice(pauses []cilog.Pause) string {
+	var total time.Duration
+	var limits []string
+	for _, p := range pauses {
+		total += time.Duration(p.Seconds) * time.Second
+		if p.Limit != "" && !slices.Contains(limits, p.Limit) {
+			limits = append(limits, p.Limit)
+		}
+	}
+	times := "once"
+	if len(pauses) > 1 {
+		times = fmt.Sprintf("%d times", len(pauses))
+	}
+	var named string
+	switch len(limits) {
+	case 0:
+	case 1:
+		named = " (limit " + limits[0] + ")"
+	default:
+		named = " (limits " + strings.Join(limits, ", ") + ")"
+	}
+	return fmt.Sprintf("warning: GitLab rate limited Dependency Firewall checks during this job%s, pausing them %s for %s in total. Package downloads waited during each pause. A check that couldn't wait for the limit to reset used the project's unreachable fallback, or was blocked without one; an allow fallback let its package download without a policy check.", named, times, total)
 }

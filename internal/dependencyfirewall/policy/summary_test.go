@@ -190,6 +190,19 @@ func TestFallbackAppliesWhenGitLabIsUnreachable(t *testing.T) {
 	}
 }
 
+func TestLoadSummaryBoundsTheCallByAttemptTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rest := newRESTChecker(wireClient(t, stall), nil)
+		start := time.Now()
+
+		summary := LoadSummary(withCheckTimeout(t), rest, "group/proj", t.TempDir(), nil)
+
+		assert.Nil(t, summary)
+		assert.Equal(t, AttemptTimeout, time.Since(start))
+	})
+}
+
 func TestStoredSummaryAppliesOnlyWhenValidForTheProject(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

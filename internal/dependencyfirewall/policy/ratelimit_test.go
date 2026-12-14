@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -72,6 +73,41 @@ func allowed() *gitlab.PackageEvaluation {
 	return &gitlab.PackageEvaluation{Outcome: gitlab.DependencyFirewallOutcomeAllowed}
 }
 
+// wireClient returns a client-go client whose requests go to rt instead of
+// the network, so synctest can time them. It doesn't retry on its own.
+func wireClient(t *testing.T, rt roundTripFunc) *gitlab.Client {
+	t.Helper()
+	client, err := gitlab.NewClient("", gitlab.WithBaseURL("https://gitlab.example.com/api/v4"),
+		gitlab.WithHTTPClient(&http.Client{Transport: rt}), gitlab.WithCustomRetryMax(0))
+	require.NoError(t, err)
+	return client
+}
+
+// fallbackChecker returns a caching checker over rt with an allow fallback,
+// whose gate adds no jitter.
+func fallbackChecker(t *testing.T, rt roundTripFunc) *CachingChecker {
+	t.Helper()
+	c := newRESTChecker(wireClient(t, rt), nil)
+	c.gate.jitter = func(time.Duration) time.Duration { return 0 }
+	summary := &Summary{ProjectID: "group/proj", UnreachableFallback: "allow", ExpiresAt: time.Now().Add(time.Hour)}
+	return NewCachingChecker(c, nil, WithUnreachableFallback(summary))
+}
+
+// stall never answers: it waits for the request's context to end.
+func stall(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func limitedResponse(r *http.Request, retryAfter string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Retry-After": {retryAfter}, "Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"message":"429 Too Many Requests"}`)),
+		Request:    r,
+	}
+}
+
 func withCheckTimeout(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), CheckTimeout)
@@ -102,6 +138,27 @@ func TestRateLimitPausesUntilRetryAfterThenContinues(t *testing.T) {
 			"warning: GitLab rate limited Dependency Firewall checks (limit dependency_firewall_evaluation), pausing them for 1m0s\n",
 			"Dependency Firewall checks resumed after GitLab's rate limit.\n",
 		}, log.all())
+	})
+}
+
+func TestRateLimitPausesAreReportedToWithRateLimitPauses(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, tc := limitedChecker(t, nil)
+		var pauses []RateLimitPause
+		WithRateLimitPauses(func(p RateLimitPause) { pauses = append(pauses, p) })(&c)
+		gomock.InOrder(
+			tc.MockSecurityDependencyFirewall.EXPECT().EvaluatePackage("group/proj", gomock.Any(), gomock.Any()).
+				Return(nil, nil, tooManyRequests(map[string]string{"Retry-After": "60", "RateLimit-Name": "dependency_firewall_evaluation"})),
+			tc.MockSecurityDependencyFirewall.EXPECT().EvaluatePackage("group/proj", gomock.Any(), gomock.Any()).
+				Return(allowed(), nil, nil),
+		)
+		start := time.Now()
+
+		_, err := c.Check(withCheckTimeout(t), restReq("npm", "left-pad", "1.3.0"))
+
+		require.NoError(t, err)
+		assert.Equal(t, []RateLimitPause{{Start: start, Wait: time.Minute, Limit: "dependency_firewall_evaluation"}}, pauses)
 	})
 }
 
@@ -362,7 +419,7 @@ func TestRateLimitPastTheDeadlineFailsAtOnce(t *testing.T) {
 		_, err := c.Check(ctx, restReq("npm", "left-pad", "1.3.0"))
 
 		require.ErrorIs(t, err, errRateLimited)
-		require.EqualError(t, err, "dependency firewall evaluation failed: GitLab rate limited Dependency Firewall checks (limit dependency_firewall_evaluation), and the limit resets after this check's deadline")
+		require.EqualError(t, err, "dependency firewall evaluation failed: GitLab rate limited Dependency Firewall checks (limit dependency_firewall_evaluation), and the limit didn't reset in time for this check")
 		assert.Zero(t, time.Since(start), "the check does not sleep into its deadline")
 		assert.True(t, isUnreachable(ctx, err))
 	})
@@ -399,6 +456,170 @@ func TestRateLimitPastTheDeadlineBlocksWithoutAFallback(t *testing.T) {
 		assert.Equal(t, verdict.Blocked, res.Verdict)
 		assert.True(t, res.CheckFailed)
 		assert.Contains(t, res.Reason, "GitLab rate limited Dependency Firewall checks")
+	})
+}
+
+// TestRateLimitKeepsTimeForTheCallAfterThePause covers a pause that ends
+// before the deadline but leaves less than AttemptTimeout for the call.
+func TestRateLimitKeepsTimeForTheCallAfterThePause(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var hits atomic.Int32
+		cache := fallbackChecker(t, func(r *http.Request) (*http.Response, error) {
+			if hits.Add(1) == 1 {
+				return limitedResponse(r, "60"), nil
+			}
+			return stall(r)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		start := time.Now()
+
+		res, err := cache.Check(ctx, restReq("npm", "left-pad", "1.3.0"))
+
+		require.NoError(t, err)
+		assert.Equal(t, verdict.Allowed, res.Verdict)
+		assert.False(t, res.CheckFailed)
+		assert.Zero(t, time.Since(start), "the check doesn't sleep into a call it can't finish")
+		assert.Equal(t, int32(1), hits.Load())
+	})
+}
+
+// TestRateLimitStopsWaitingForTheProbeInTimeForItsOwnCall covers a check that
+// starts while another call is testing the limit, with less than
+// AttemptTimeout left once that call could answer.
+func TestRateLimitStopsWaitingForTheProbeInTimeForItsOwnCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var hits atomic.Int32
+		cache := fallbackChecker(t, func(r *http.Request) (*http.Response, error) {
+			if hits.Add(1) == 1 {
+				return limitedResponse(r, "60"), nil
+			}
+			return stall(r)
+		})
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _ = cache.Check(withCheckTimeout(t), restReq("npm", "first", "1.0.0")) })
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), hits.Load(), "the first check is probing")
+		ctx, cancel := context.WithTimeout(t.Context(), AttemptTimeout+20*time.Second)
+		defer cancel()
+		start := time.Now()
+
+		res, err := cache.Check(ctx, restReq("npm", "second", "1.0.0"))
+
+		require.NoError(t, err)
+		assert.Equal(t, verdict.Allowed, res.Verdict)
+		assert.False(t, res.CheckFailed)
+		assert.Equal(t, 20*time.Second, time.Since(start), "the check keeps AttemptTimeout for its own call")
+		assert.Equal(t, int32(2), hits.Load())
+		wg.Wait()
+	})
+}
+
+// TestRateLimitDoesNotProbeWithoutTimeForTheCall covers a check that reaches
+// the gate after the pause has ended, with no call testing the limit and less
+// than AttemptTimeout left, as an alternate candidate in proxy.checkPolicy can.
+func TestRateLimitDoesNotProbeWithoutTimeForTheCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var hits atomic.Int32
+		cache := fallbackChecker(t, func(r *http.Request) (*http.Response, error) {
+			if hits.Add(1) == 1 {
+				return limitedResponse(r, "1"), nil
+			}
+			return stall(r)
+		})
+		short := func() context.Context {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			t.Cleanup(cancel)
+			return ctx
+		}
+		_, err := cache.Check(short(), restReq("npm", "first", "1.0.0"))
+		require.NoError(t, err)
+		time.Sleep(2 * time.Second)
+		start := time.Now()
+
+		res, err := cache.Check(short(), restReq("npm", "second", "1.0.0"))
+
+		require.NoError(t, err)
+		assert.Equal(t, verdict.Allowed, res.Verdict)
+		assert.False(t, res.CheckFailed)
+		assert.Zero(t, time.Since(start))
+		assert.Equal(t, int32(1), hits.Load(), "the second check sends no call it can't finish")
+	})
+}
+
+func TestRateLimitCheckCancelledDuringThePauseReturnsCanceled(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, tc := limitedChecker(t, nil)
+		tc.MockSecurityDependencyFirewall.EXPECT().EvaluatePackage("group/proj", gomock.Any(), gomock.Any()).
+			Return(nil, nil, tooManyRequests(map[string]string{"Retry-After": "60"}))
+		ctx, cancel := context.WithCancel(withCheckTimeout(t))
+		time.AfterFunc(10*time.Second, cancel)
+
+		_, err := c.Check(ctx, restReq("npm", "left-pad", "1.3.0"))
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, errRateLimited)
+	})
+}
+
+// TestRateLimitCheckPastItsOwnDeadlineReturnsItsDeadline covers a caller whose
+// own deadline has passed, not only the time kept for its call.
+func TestRateLimitCheckPastItsOwnDeadlineReturnsItsDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, tc := limitedChecker(t, nil)
+		tc.MockSecurityDependencyFirewall.EXPECT().EvaluatePackage("group/proj", gomock.Any(), gomock.Any()).
+			Return(nil, nil, tooManyRequests(map[string]string{"Retry-After": "1"}))
+		short, cancelShort := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancelShort()
+		_, err := c.Check(short, restReq("npm", "first", "1.0.0"))
+		require.ErrorIs(t, err, errRateLimited)
+		time.Sleep(2 * time.Second)
+		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		_, err = c.Check(expired, restReq("npm", "second", "1.0.0"))
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errRateLimited)
+	})
+}
+
+func TestRateLimitCheckPastItsOwnDeadlineDuringAPauseReturnsItsDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, tc := limitedChecker(t, nil)
+		tc.MockSecurityDependencyFirewall.EXPECT().EvaluatePackage("group/proj", gomock.Any(), gomock.Any()).
+			Return(nil, nil, tooManyRequests(map[string]string{"Retry-After": "60"}))
+		short, cancelShort := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancelShort()
+		_, err := c.Check(short, restReq("npm", "first", "1.0.0"))
+		require.ErrorIs(t, err, errRateLimited)
+		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		_, err = c.Check(expired, restReq("npm", "second", "1.0.0"))
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, errRateLimited)
+	})
+}
+
+func TestRESTCheckBoundsEachCallByAttemptTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := newRESTChecker(wireClient(t, stall), nil)
+		start := time.Now()
+
+		_, err := c.Check(withCheckTimeout(t), restReq("npm", "left-pad", "1.3.0"))
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, AttemptTimeout, time.Since(start))
 	})
 }
 
