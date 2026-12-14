@@ -19,6 +19,8 @@ Specifying the `--host` flag also saves to the global configuration file.
 
 Keys that glab manages for itself, and keys that name a program glab runs (`editor`, `browser`, `glab_pager`), are always written to the global configuration, even without `--global`.
 
+A repository's local configuration cannot configure a host. Set per-host keys with `--host`, and `host` with `--global`.
+
 ```plaintext
 glab config set <key> <value> [flags]
 ```

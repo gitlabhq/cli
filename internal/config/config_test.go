@@ -3,8 +3,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1216,6 +1218,117 @@ func Test_GetWithSource_ProgramKeySkipsLocalConfig(t *testing.T) {
 				assert.Equal(t, ConfigFile(), source)
 			})
 		})
+	}
+}
+
+// Host keys are read from the global config file, never the local one.
+func Test_GetWithSource_HostKeySkipsLocalConfig(t *testing.T) {
+	for _, e := range []string{
+		"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN",
+		"GITLAB_HOST", "GITLAB_URI", "GL_HOST",
+		"GITLAB_API_HOST", "GLAB_API_PROTOCOL", "API_PROTOCOL",
+		"GLAB_CA_CERT", "CA_CERT", "GLAB_SKIP_TLS_VERIFY", "SKIP_TLS_VERIFY",
+		"GLAB_ENABLE_CI_AUTOLOGIN", "GITLAB_CI", "CI_SERVER_FQDN", "CI_JOB_TOKEN",
+	} {
+		t.Setenv(e, "")
+	}
+
+	// The local file is written under the canonical key and read back through
+	// read, which may be an alias.
+	tests := []struct{ key, read string }{
+		{"api_host", "api_host"},
+		{"api_protocol", "api_protocol"},
+		{"skip_tls_verify", "skip_tls_verify"},
+		{"ca_cert", "ca_cert"},
+		{"token", "token"},
+		{"host", "host"},
+		{"host", "gitlab_host"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.read, func(t *testing.T) {
+			var err error
+			cfg := NewBlankConfig()
+			require.NoError(t, cfg.Set("", tc.key, "global.example.com"))
+
+			hostnames := []string{"gitlab.com", ""}
+			want := make([]string, len(hostnames))
+			for i, hostname := range hostnames {
+				want[i], err = cfg.Get(hostname, tc.read)
+				require.NoError(t, err)
+			}
+			assert.Equal(t, "global.example.com", want[1])
+
+			local, err := cfg.Local()
+			require.NoError(t, err)
+			require.NoError(t, local.SetStringValue(tc.key, "local.example.com"))
+
+			for i, hostname := range hostnames {
+				value, err := cfg.Get(hostname, tc.read)
+				require.NoError(t, err)
+				assert.Equal(t, want[i], value, "hostname %q", hostname)
+			}
+		})
+	}
+}
+
+func Test_GetWithSource_LogsIgnoredLocalHostKeyOnce(t *testing.T) {
+	t.Setenv("DEBUG", "")
+	require.NoError(t, os.Unsetenv("DEBUG"))
+	t.Setenv("GLAB_DEBUG", "true")
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	cfg := NewBlankConfig()
+	local, err := cfg.Local()
+	require.NoError(t, err)
+	require.NoError(t, local.SetStringValue("api_host", "local.example.com"))
+
+	for range 2 {
+		_, _, err = cfg.GetWithSource("", "api_host", false)
+		require.NoError(t, err)
+	}
+	_, _, err = cfg.GetWithSource("", "ca_cert", false)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, strings.Count(buf.String(), "config: ignoring api_host in .git/glab-cli/config.yml"), buf.String())
+	assert.NotContains(t, buf.String(), "ca_cert")
+}
+
+func Test_IsTrustedHost_IgnoresLocalHost(t *testing.T) {
+	t.Setenv("GITLAB_HOST", "")
+	t.Setenv("GITLAB_URI", "")
+	t.Setenv("GL_HOST", "")
+	t.Setenv("GITLAB_REPO", "")
+
+	cfg := NewBlankConfig()
+	local, err := cfg.Local()
+	require.NoError(t, err)
+	require.NoError(t, local.SetStringValue("host", "local.example.com"))
+
+	assert.False(t, IsTrustedHost(cfg, "local.example.com"))
+}
+
+func Test_IsPerHostKey(t *testing.T) {
+	for _, key := range []string{"api_host", "token", "ca_cert", "custom_headers"} {
+		assert.Truef(t, IsPerHostKey(key), "%s is per host", key)
+	}
+	for _, key := range []string{"host", "gitlab_host", "git_protocol", "editor"} {
+		assert.Falsef(t, IsPerHostKey(key), "%s is not per host", key)
+	}
+}
+
+func Test_IsHostKey(t *testing.T) {
+	for _, key := range []string{"host", "gitlab_host", "api_host", "api_protocol", "ca_cert", "skip_tls_verify", "token", "proxy", "custom_headers"} {
+		assert.Truef(t, IsHostKey(key), "%s configures a host", key)
+	}
+	for _, key := range []string{"git_protocol", "branch_prefix", "remote_alias", "editor"} {
+		assert.Falsef(t, IsHostKey(key), "%s does not configure a host", key)
 	}
 }
 

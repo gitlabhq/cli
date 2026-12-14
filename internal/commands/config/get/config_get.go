@@ -30,7 +30,7 @@ func NewCmdGet(f cmdutils.Factory) *cobra.Command {
 		Short: "Prints the value of a given configuration key.",
 		Long: heredoc.Docf(`By default, the lookup order is: environment variables, then the local repository configuration, then the global configuration. Use %[1]s--global%[1]s to read only from the global configuration file, or %[1]s--host%[1]s to read a per-host setting.
 
-		Keys that glab manages for itself, and keys that name a program glab runs (%[1]seditor%[1]s, %[1]sbrowser%[1]s, %[1]sglab_pager%[1]s), skip the local repository configuration.
+		Keys that glab manages for itself, keys that name a program glab runs (%[1]seditor%[1]s, %[1]sbrowser%[1]s, %[1]sglab_pager%[1]s), %[1]shost%[1]s, and per-host keys such as %[1]stoken%[1]s or %[1]sapi_host%[1]s skip the local repository configuration.
 
 		If the key is not set, nothing is printed.
 		`, "`"),

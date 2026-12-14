@@ -28,6 +28,9 @@ Configure `glab` at different levels: system-wide, globally (per-user), locally 
   - To override this location, set the `GLAB_CONFIG_DIR` environment variable.
 - **The current repository**: run `glab config set git_protocol ssh` in any folder in a Git repository.
   - The local configuration file is available at `.git/glab-cli/config.yml` in the current working Git directory.
+  - The local configuration can't set `host` or per-host keys, such as `token`, `api_host`, `ca_cert`, or `skip_tls_verify`.
+    `glab` ignores these keys in the local file. Set them with `--host` or `--global` instead.
+  - To use a different token in some repositories, set `GITLAB_TOKEN` or `GLAB_CONFIG_DIR` for those directories.
 - **Per host**: run `glab config set git_protocol ssh --host gitlab.example.org`, changing
   the `--host` parameter to meet your needs.
   - Per-host configuration information is always stored in the global configuration file, with or without the `global` flag.
@@ -89,7 +92,7 @@ For more information, see
 | `GITLAB_CLIENT_ID` | `client_id` | - | OAuth application client ID for a self-managed or Dedicated instance. Defaults to glab's built-in application, if the instance has it. |
 | `GITLAB_GROUP` | - | - | Default group for supported commands, including `glab mr list`, `glab issue list`, `glab variable list`, `glab deploy-token get`, and `glab deploy-token list`. An explicit `--group` or `--repo` takes precedence. |
 | `GITLAB_HEAD_REPO` | - | - | Source repository for `glab mr create`. Used only when `--head` is not given. |
-| `GITLAB_HOST` | `host` | `gitlab.com` | Default GitLab hostname to use. Inside a repository, a Git remote on another host takes precedence over the config key. A host from an environment variable, such as `GITLAB_HOST`, always wins, and glab errors if no remote matches it. |
+| `GITLAB_HOST` | `host` | `gitlab.com` | Default GitLab hostname to use. Inside a repository, a Git remote on another host takes precedence over the config key. A host from an environment variable, such as `GITLAB_HOST`, always wins, and glab errors if no remote matches it. A repository's local configuration cannot set it. |
 | `GITLAB_URI` | `host` | `gitlab.com` | Alternative name for `GITLAB_HOST`, checked after it. |
 | `GL_HOST` | `host` | `gitlab.com` | Alternative name for `GITLAB_HOST`, checked after it. |
 | `GITLAB_ORGANIZATION_ID` | - | - | Numeric ID of the GitLab organization that glab's requests belong to. Sent as an HTTP header so a GitLab Cells deployment can route the request. |

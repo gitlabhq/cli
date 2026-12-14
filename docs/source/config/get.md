@@ -16,7 +16,7 @@ Prints the value of a given configuration key.
 
 By default, the lookup order is: environment variables, then the local repository configuration, then the global configuration. Use `--global` to read only from the global configuration file, or `--host` to read a per-host setting.
 
-Keys that glab manages for itself, and keys that name a program glab runs (`editor`, `browser`, `glab_pager`), skip the local repository configuration.
+Keys that glab manages for itself, keys that name a program glab runs (`editor`, `browser`, `glab_pager`), `host`, and per-host keys such as `token` or `api_host` skip the local repository configuration.
 
 If the key is not set, nothing is printed.
 
