@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,23 @@ func TestAppendDedupsByKeyAndSaveRoundTrips(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Entries, 2)
 	assert.Equal(t, "npm install foo", got.Session.Command)
+}
+
+func TestAppendPauseDedupsAndSaveRoundTrips(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	start := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	pause := NewPause(start, 63400*time.Millisecond, "dependency_firewall_evaluation")
+	l := New("dependency-firewall job-proxy")
+	l.AppendPause(pause)
+	l.AppendPause(pause)
+	require.NoError(t, Save(dir, l))
+
+	got, err := Load(dir)
+	require.NoError(t, err)
+	got.AppendPause(pause)
+
+	assert.Equal(t, []Pause{{Start: "2026-12-10T14:00:00Z", Seconds: 63, Limit: "dependency_firewall_evaluation"}}, got.Pauses)
 }
 
 func TestLoadMalformedJSONReturnsError(t *testing.T) {

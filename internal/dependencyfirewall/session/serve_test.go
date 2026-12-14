@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
+	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/cilog"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -40,13 +42,52 @@ import (
 func TestServeAppliesUnreachableFallbackWhenGitLabReturns502(t *testing.T) {
 	t.Setenv("GITLAB_CI", "")
 	expiresAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+	status, _ := serveAndDownload(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/dependency_firewall/enablement") {
 			_, _ = fmt.Fprintf(w, `{"unreachable_fallback":"warn","expires_at":%q}`, expiresAt)
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)
-	}))
+	})
+
+	assert.Equal(t, http.StatusOK, status, "a warn fallback lets the package through")
+}
+
+// Not parallel: it clears GITLAB_CI.
+func TestServeWritesRateLimitPausesToTheCILog(t *testing.T) {
+	t.Setenv("GITLAB_CI", "")
+	var evaluations atomic.Int32
+
+	status, baseDir := serveAndDownload(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dependency_firewall/enablement") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if evaluations.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("RateLimit-Name", "dependency_firewall_evaluation")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"outcome":"allowed"}`)
+	})
+
+	assert.Equal(t, http.StatusOK, status)
+	log, err := cilog.Load(baseDir)
+	require.NoError(t, err)
+	require.Len(t, log.Pauses, 1)
+	assert.Equal(t, 1, log.Pauses[0].Seconds)
+	assert.Equal(t, "dependency_firewall_evaluation", log.Pauses[0].Limit)
+}
+
+// serveAndDownload runs Serve with gitLab answering its API calls, downloads
+// an npm tarball through the proxy, stops Serve, and returns the download's
+// status and Serve's base directory.
+func serveAndDownload(t *testing.T, gitLab http.HandlerFunc) (int, string) {
+	t.Helper()
+	gl := httptest.NewServer(gitLab)
 	t.Cleanup(gl.Close)
 	client, err := gitlab.NewClient("token", gitlab.WithBaseURL(gl.URL+"/api/v4"), gitlab.WithCustomRetryMax(0))
 	require.NoError(t, err)
@@ -100,8 +141,7 @@ func TestServeAppliesUnreachableFallbackWhenGitLabReturns502(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("Serve did not stop after its context was cancelled")
 	}
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode, "a warn fallback lets the package through")
+	return resp.StatusCode, baseDir
 }
 
 func TestServeTrustsTheJVMTrustStoreMavenAndGradleWouldLoad(t *testing.T) {

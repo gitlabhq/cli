@@ -402,7 +402,8 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	baseChecker, err := policy.New(opts.Client, opts.IO.LogErrorf)
+	var pauses rateLimitPauses
+	baseChecker, err := policy.New(opts.Client, opts.IO.LogErrorf, policy.WithRateLimitPauses(pauses.record))
 	if err != nil {
 		return err
 	}
@@ -541,7 +542,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	if setup.verdicts != nil {
 		verdicts = append(verdicts, setup.verdicts()...)
 	}
-	writeLog(opts.IO, opts.BaseDir, manager.Name(), args, verdicts)
+	writeLog(opts.IO, opts.BaseDir, manager.Name(), args, verdicts, pauses.all())
 	if len(verdicts) > 0 {
 		summary.Render(opts.IO, verdicts)
 	}
@@ -556,10 +557,11 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	return exitError(manager.Binary(), execErr)
 }
 
-// writeLog merges this run's verdicts into the CI log at
+// writeLog merges this run's verdicts and rate-limit pauses into the CI log at
 // baseDir/.gitlab/df/ci-log.json. It loads any existing log first and appends
-// (cilog dedupes by Entry.Key) so a job that runs the firewall more than once
-// — npm then pip, or install then publish — accumulates every run's verdicts.
+// (cilog dedupes verdicts by Entry.Key and pauses by value) so a job that runs
+// the firewall more than once — npm then pip, or install then publish —
+// accumulates every run's verdicts and pauses.
 // Overwriting instead would drop earlier runs, and df ci-summary would then
 // exit 0 even though a package was blocked, silently defeating the job gate.
 //
@@ -573,7 +575,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 // The log is written into the working tree on every run, including local
 // ones, so it will appear as an untracked .gitlab/df/ci-log.json for
 // developers; that is intentional (ci-summary reads it back to gate the job).
-func writeLog(ios *iostreams.IOStreams, baseDir, name string, args []string, entries []verdict.Entry) {
+func writeLog(ios *iostreams.IOStreams, baseDir, name string, args []string, entries []verdict.Entry, pauses []cilog.Pause) {
 	command := strings.Join(append([]string{name}, args...), " ")
 	// Hold the sidecar lock across Load -> Append -> Save so two concurrent
 	// "glab df run" invocations in one job serialize instead of racing
@@ -600,6 +602,9 @@ func writeLog(ios *iostreams.IOStreams, baseDir, name string, args []string, ent
 		for _, e := range entries {
 			log.Append(e)
 		}
+		for _, p := range pauses {
+			log.AppendPause(p)
+		}
 		if err := cilog.Save(baseDir, log); err != nil {
 			return fmt.Errorf("failed to write Dependency Firewall CI log: %w", err)
 		}
@@ -608,6 +613,25 @@ func writeLog(ios *iostreams.IOStreams, baseDir, name string, args []string, ent
 	if err != nil {
 		ios.LogErrorf("warning: %v\n", err)
 	}
+}
+
+// rateLimitPauses collects a run's rate-limit pauses for its CI log. The
+// checks report them from the proxy's goroutines.
+type rateLimitPauses struct {
+	mu     sync.Mutex
+	pauses []cilog.Pause
+}
+
+func (r *rateLimitPauses) record(p policy.RateLimitPause) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pauses = append(r.pauses, cilog.NewPause(p.Start, p.Wait, p.Limit))
+}
+
+func (r *rateLimitPauses) all() []cilog.Pause {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pauses)
 }
 
 // exitError wraps a package-manager execution error as an *ExitError carrying

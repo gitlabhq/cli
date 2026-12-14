@@ -19,8 +19,28 @@ type Log struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	Session       Session         `json:"session"`
 	Entries       []verdict.Entry `json:"entries"`
+	Pauses        []Pause         `json:"rateLimitPauses,omitempty"`
 
-	seen map[string]struct{}
+	seen       map[string]struct{}
+	seenPauses map[Pause]struct{}
+}
+
+// Pause is one pause of the Dependency Firewall checks while GitLab rate
+// limited them. A run writes its pauses so ci-summary can explain a job that
+// stalled while its package manager waited.
+type Pause struct {
+	Start   string `json:"start"`
+	Seconds int    `json:"seconds"`
+	Limit   string `json:"limit,omitempty"`
+}
+
+// NewPause returns the record of a pause that started at start and lasted wait.
+func NewPause(start time.Time, wait time.Duration, limit string) Pause {
+	return Pause{
+		Start:   start.UTC().Format(time.RFC3339Nano),
+		Seconds: int(wait.Round(time.Second) / time.Second),
+		Limit:   limit,
+	}
 }
 
 // DirEnv names a directory whose CI log ci-summary reads in addition to the
@@ -64,6 +84,10 @@ func Load(baseDir string) (*Log, error) {
 	for _, e := range l.Entries {
 		l.seen[e.Key()] = struct{}{}
 	}
+	l.seenPauses = map[Pause]struct{}{}
+	for _, p := range l.Pauses {
+		l.seenPauses[p] = struct{}{}
+	}
 	return l, nil
 }
 
@@ -79,6 +103,19 @@ func (l *Log) Append(e verdict.Entry) {
 	}
 	l.seen[e.Key()] = struct{}{}
 	l.Entries = append(l.Entries, e)
+}
+
+// AppendPause records p unless the log already holds it, so a writer that
+// re-writes its whole record keeps one copy.
+func (l *Log) AppendPause(p Pause) {
+	if l.seenPauses == nil {
+		l.seenPauses = map[Pause]struct{}{}
+	}
+	if _, ok := l.seenPauses[p]; ok {
+		return
+	}
+	l.seenPauses[p] = struct{}{}
+	l.Pauses = append(l.Pauses, p)
 }
 
 // Save writes the CI log atomically with owner-only (0o600) permissions.

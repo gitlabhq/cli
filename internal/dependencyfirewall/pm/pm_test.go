@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -670,9 +671,9 @@ func TestWriteLogMergesSequentialRuns(t *testing.T) {
 	ios, _, _, _ := cmdtest.TestIOStreams()
 
 	writeLog(ios, dir, "npm", []string{"install"},
-		[]verdict.Entry{{Package: "left-pad", Version: "1.3.0", Verdict: verdict.Blocked}})
+		[]verdict.Entry{{Package: "left-pad", Version: "1.3.0", Verdict: verdict.Blocked}}, nil)
 	writeLog(ios, dir, "pip", []string{"install"},
-		[]verdict.Entry{{Package: "requests", Version: "2.31.0", Verdict: verdict.Warning}})
+		[]verdict.Entry{{Package: "requests", Version: "2.31.0", Verdict: verdict.Warning}}, nil)
 
 	got, err := cilog.Load(dir)
 	require.NoError(t, err)
@@ -680,6 +681,22 @@ func TestWriteLogMergesSequentialRuns(t *testing.T) {
 	names := []string{got.Entries[0].Package, got.Entries[1].Package}
 	assert.Contains(t, names, "left-pad")
 	assert.Contains(t, names, "requests")
+}
+
+func TestWriteLogAccumulatesRateLimitPausesAcrossRuns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	start := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	first := cilog.NewPause(start, 63*time.Second, "dependency_firewall_evaluation")
+	second := cilog.NewPause(start.Add(5*time.Minute), 61*time.Second, "dependency_firewall_evaluation")
+
+	writeLog(ios, dir, "npm", []string{"install"}, nil, []cilog.Pause{first})
+	writeLog(ios, dir, "pip", []string{"install"}, nil, []cilog.Pause{second})
+
+	got, err := cilog.Load(dir)
+	require.NoError(t, err)
+	assert.Equal(t, []cilog.Pause{first, second}, got.Pauses)
 }
 
 func TestWriteLogPopulatesSessionOnFirstRun(t *testing.T) {
@@ -690,7 +707,7 @@ func TestWriteLogPopulatesSessionOnFirstRun(t *testing.T) {
 	dir := t.TempDir()
 	ios, _, _, _ := cmdtest.TestIOStreams()
 
-	writeLog(ios, dir, "npm", []string{"install", "left-pad"}, nil)
+	writeLog(ios, dir, "npm", []string{"install", "left-pad"}, nil, nil)
 
 	got, err := cilog.Load(dir)
 	require.NoError(t, err)
@@ -705,8 +722,8 @@ func TestWriteLogPreservesFirstSessionAcrossRuns(t *testing.T) {
 	dir := t.TempDir()
 	ios, _, _, _ := cmdtest.TestIOStreams()
 
-	writeLog(ios, dir, "npm", []string{"install"}, nil)
-	writeLog(ios, dir, "pip", []string{"install"}, nil)
+	writeLog(ios, dir, "npm", []string{"install"}, nil, nil)
+	writeLog(ios, dir, "pip", []string{"install"}, nil, nil)
 
 	got, err := cilog.Load(dir)
 	require.NoError(t, err)
@@ -726,7 +743,7 @@ func TestWriteLogLeavesCorruptLogInPlace(t *testing.T) {
 
 	ios, _, _, errOut := cmdtest.TestIOStreams()
 	writeLog(ios, dir, "npm", []string{"install"},
-		[]verdict.Entry{{Package: "left-pad", Version: "1.3.0", Verdict: verdict.Blocked}})
+		[]verdict.Entry{{Package: "left-pad", Version: "1.3.0", Verdict: verdict.Blocked}}, nil)
 
 	raw, err := os.ReadFile(cilog.Path(dir))
 	require.NoError(t, err)
