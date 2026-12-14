@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+
+# Lint translated docs in docs-locale/<locale>/source/.
+#
+# Vale runs once per locale with that locale's own .vale.ini, so the English
+# gitlab_base rules never reach translations. Markdownlint uses the config in
+# docs-locale/.markdownlint/. rumdl uses the English config in docs/.rumdl/,
+# without MD057 (existing-relative-links): translations arrive a few pages at a
+# time, so links to pages not translated yet would fail. The manual
+# report_docs_i18n_links job reports those links instead.
+#
+# Set VALE_MIN_ALERT_LEVEL to change the Vale alert level, for example "error".
+# Set LOCALES to lint only some locales, for example LOCALES="fr-fr ja-jp".
+
+set -o pipefail
+
+# Find the repo root from this script's location, so the script works without
+# git and from any working directory.
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
+LOCALE_ROOT="${REPO_ROOT}/docs-locale"
+VALE_MIN_ALERT_LEVEL=${VALE_MIN_ALERT_LEVEL:-}
+ERROR_RESULTS=0
+
+if [ -z "${LOCALES:-}" ]; then
+  LOCALES=""
+  for dir in "${LOCALE_ROOT}"/*/; do
+    [ -f "${dir}.vale.ini" ] && LOCALES="${LOCALES} $(basename "${dir}")"
+  done
+fi
+
+echo "Lint prose"
+if command -v vale >/dev/null 2>&1; then
+  args=()
+  if [ -n "${VALE_MIN_ALERT_LEVEL}" ]; then
+    args+=("--minAlertLevel" "${VALE_MIN_ALERT_LEVEL}")
+  fi
+  for locale in ${LOCALES}; do
+    if [ ! -d "${LOCALE_ROOT}/${locale}/source" ]; then
+      echo "No translated docs for ${locale} yet, skipping"
+      continue
+    fi
+    echo "Vale: ${locale}"
+    vale --config "${LOCALE_ROOT}/${locale}/.vale.ini" "${args[@]}" "${LOCALE_ROOT}/${locale}/source" || ((ERROR_RESULTS++))
+  done
+else
+  echo "Vale is missing, please install it from https://vale.sh/docs/vale-cli/installation/"
+fi
+
+echo "Lint Markdown"
+if command -v markdownlint-cli2 >/dev/null 2>&1; then
+  globs=()
+  for locale in ${LOCALES}; do
+    [ -d "${LOCALE_ROOT}/${locale}/source" ] && globs+=("${locale}/source/**/*.md")
+  done
+  if [ ${#globs[@]} -gt 0 ]; then
+    (cd "${LOCALE_ROOT}" && markdownlint-cli2 --config .markdownlint/.markdownlint-cli2.yaml "${globs[@]}") || ((ERROR_RESULTS++))
+  else
+    echo "No translated docs yet, skipping"
+  fi
+else
+  echo "markdownlint-cli2 is missing, please install it from https://github.com/DavidAnson/markdownlint-cli2#install"
+fi
+
+echo "Lint Markdown with rumdl"
+if command -v rumdl >/dev/null 2>&1; then
+  dirs=()
+  for locale in ${LOCALES}; do
+    [ -d "${LOCALE_ROOT}/${locale}/source" ] && dirs+=("${LOCALE_ROOT}/${locale}/source")
+  done
+  if [ ${#dirs[@]} -gt 0 ]; then
+    rumdl check --config "${REPO_ROOT}/docs/.rumdl/rumdl.toml" --extend-disable MD057 "${dirs[@]}" || ((ERROR_RESULTS++))
+  else
+    echo "No translated docs yet, skipping"
+  fi
+else
+  echo "rumdl is missing, please install it from https://rumdl.dev"
+fi
+
+if [ "${ERROR_RESULTS}" -ne 0 ]; then
+  echo "✖ ${ERROR_RESULTS} lint test(s) failed. Review the log carefully to see full listing."
+  exit 1
+else
+  echo "✔ Linting passed"
+  exit 0
+fi

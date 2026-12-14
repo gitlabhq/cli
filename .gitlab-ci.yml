@@ -198,6 +198,54 @@ check_docs_markdown:
     # Check links
     - lychee --offline --include-fragments docs/**/*.md *.md
 
+# Translated docs in docs-locale/ are added by the localization pipeline (Argo).
+# These jobs run when an MR changes docs-locale/ or the scripts the jobs use.
+.docs_i18n:
+  extends: .documentation
+  image: registry.gitlab.com/gitlab-org/technical-writing/docs-gitlab-com/lint-markdown:alpine-3.24-vale-3.21.0-markdownlint2-0.23.2-lychee-0.24.2-rumdl-0.2.69
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: &docs-i18n-patterns
+        - "docs-locale/**/*"
+        - "scripts/lint-i18n-docs"
+        - "scripts/docs-i18n-verify-paths"
+        - "docs/.rumdl/rumdl.toml"
+
+# Lint prose (per-locale Vale config) and Markdown in translated docs.
+# Allowed to fail while translations are new, as in gitlab-org/gitlab-runner.
+check_docs_i18n_markdown:
+  extends: .docs_i18n
+  allow_failure: true
+  script:
+    - apk add --quiet bash
+    - VALE_MIN_ALERT_LEVEL=error scripts/lint-i18n-docs
+
+# Check that every translated page still has an English source page.
+check_docs_i18n_paths:
+  extends: .docs_i18n
+  allow_failure: true
+  script:
+    - apk add --quiet bash
+    - scripts/docs-i18n-verify-paths
+
+# Reports broken links in translated docs. Translations are added a few pages at
+# a time, so many links point to pages that are not translated yet. This is a
+# manual report, not a lint check: review the artifact when needed.
+report_docs_i18n_links:
+  extends: .docs_i18n
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *docs-i18n-patterns
+      when: manual
+      allow_failure: true
+  script:
+    - lychee --offline --include-fragments --exclude '\.(png|jpg|gif|svg)$' docs-locale | tee docs-i18n-links-report.txt
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - docs-i18n-links-report.txt
+
 docs hugo_build:
   image: registry.gitlab.com/gitlab-org/technical-writing/docs-gitlab-com/docs-gitlab-com-builder:alpine-3.24-hugo-0.166.0
   extends: .documentation
@@ -246,7 +294,13 @@ docs hugo_build:
     # Test for invalid index pages
     # See https://gitlab.com/gitlab-org/technical-writing/docs-gitlab-com/-/blob/main/scripts/check-index-filenames.sh
     - make check-index-pages SEARCH_DIR="../docs/source"
-    #- make check-index-pages SEARCH_DIR="../doc-locale/source" # Enable when translation is added
+    # Test the translated docs too, once a locale has them
+    - |-
+      for dir in ../docs-locale/*/source; do
+        if [ -d "$dir" ]; then
+          make check-index-pages SEARCH_DIR="$dir"
+        fi
+      done
 
 check_go_generated_code:
   extends:
