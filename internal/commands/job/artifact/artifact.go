@@ -28,6 +28,9 @@ func NewCmdArtifact(f cmdutils.Factory) *cobra.Command {
 
 		- %[1]srefs/merge-requests/<iid>/head%[1]s: Pipeline on the latest commit of the source branch.
 		- %[1]srefs/merge-requests/<iid>/merge%[1]s: Pipeline on the merged result (pipelines for merged results).
+		- %[1]srefs/merge-requests/<iid>/train%[1]s: Pipeline on the merge train (merge train pipelines).
+
+		If you get a %[1]s404 Not Found%[1]s error, see https://docs.gitlab.com/api/job_artifacts/#error-404-not-found-when-you-download-artifacts-by-reference.
 		`, "`"),
 		Args: cobra.ExactArgs(2),
 		Annotations: map[string]string{

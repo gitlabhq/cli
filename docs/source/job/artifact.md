@@ -22,6 +22,9 @@ with the merge request IID and use the format that matches the pipeline type:
 
 - `refs/merge-requests/<iid>/head`: Pipeline on the latest commit of the source branch.
 - `refs/merge-requests/<iid>/merge`: Pipeline on the merged result (pipelines for merged results).
+- `refs/merge-requests/<iid>/train`: Pipeline on the merge train (merge train pipelines).
+
+If you get a `404 Not Found` error, see <https://docs.gitlab.com/api/job_artifacts/#error-404-not-found-when-you-download-artifacts-by-reference>.
 
 ```plaintext
 glab job artifact <refName> <jobName> [flags]
