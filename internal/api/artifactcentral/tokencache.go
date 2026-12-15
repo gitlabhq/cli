@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
@@ -26,6 +27,22 @@ const (
 const CacheReuseMargin = tokenExpiryMargin
 
 var cacheEntryNameRe = regexp.MustCompile(`^[0-9a-f]{64}\.json$`)
+
+// IsCIServerHost reports whether host is the CI_SERVER_URL instance, by the
+// check TokenFromEnv applies. A TokenCache entry only ever holds a token for
+// that instance.
+func IsCIServerHost(host string, cfg config.Config, userAgent string) bool {
+	bare, err := NewBareClient(host, cfg, userAgent)
+	if err != nil {
+		dbg.Debugf("%s is not the %s instance: %v", host, ciServerURLEnv, err)
+		return false
+	}
+	if err := checkCIServer(bare, sameServerIgnoringScheme); err != nil {
+		dbg.Debugf("%s is not the %s instance: %v", host, ciServerURLEnv, err)
+		return false
+	}
+	return true
+}
 
 // JobID returns the ID of the CI/CD job glab runs in, and an empty string
 // outside a job.
@@ -108,10 +125,9 @@ func (c *TokenCache) Put(registry, jobID string, r *ExchangeResult) (err error) 
 }
 
 // GetAttributed returns the token stored for registry and jobID when it stays
-// valid for more than a minute after now, and reports, as its second result,
-// whether the token carries build attribution. It also removes expired and
-// unreadable entries.
-func (c *TokenCache) GetAttributed(registry, jobID string, now time.Time) (string, bool, bool) {
+// valid for more than CacheReuseMargin after now, and false otherwise. It also
+// removes expired and unreadable entries.
+func (c *TokenCache) GetAttributed(registry, jobID string, now time.Time) (*ExchangeResult, bool) {
 	c.sweep(now)
 
 	path := c.path(registry, jobID)
@@ -120,12 +136,12 @@ func (c *TokenCache) GetAttributed(registry, jobID string, now time.Time) (strin
 		if !errors.Is(err, os.ErrNotExist) {
 			dbg.Debugf("cached token at %s is ignored: %v", path, err)
 		}
-		return "", false, false
+		return nil, false
 	}
 	if entry.Registry != registry || entry.JobID != jobID || !entry.ExpiresAt.After(now.Add(CacheReuseMargin)) {
-		return "", false, false
+		return nil, false
 	}
-	return entry.Token, entry.BuildAttribution, true
+	return &ExchangeResult{Token: entry.Token, BuildAttribution: entry.BuildAttribution, ExpiresAt: entry.ExpiresAt}, true
 }
 
 // Delete removes the entry for registry and jobID, if there is one.

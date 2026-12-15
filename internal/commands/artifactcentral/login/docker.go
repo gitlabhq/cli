@@ -40,7 +40,8 @@ func (o *options) validateDockerDuration() error {
 // ID token produced it, and installs the credential helper.
 func (o *options) runDocker(ctx context.Context, hostname string) error {
 	// Outside the ID token path the token is exchanged only to confirm the
-	// exchange itself works, then discarded: the Docker credential helper
+	// exchange itself works, then discarded: in a job the Docker credential
+	// helper reuses ARTIFACT_CENTRAL_TOKEN when it is valid, and otherwise
 	// mints a fresh one on every request. Without this, a login with no
 	// working credential would still install the shim and write config, and
 	// the first sign of trouble would be an unrelated-looking `docker pull`
@@ -57,7 +58,7 @@ func (o *options) runDocker(ctx context.Context, hostname string) error {
 	// flag did nothing on a run that then fails. Only known after Obtain,
 	// which decides whether the ID token path runs.
 	if o.durationChanged && !out.IDTokenPresented {
-		o.io.LogErrorf("%s --duration is ignored for --docker logins: the Docker credential helper exchanges a fresh token for every request.\n", o.io.Color().WarnIcon())
+		o.io.LogErrorf("%s --duration is ignored for --docker logins: the Docker credential helper uses a valid ARTIFACT_CENTRAL_TOKEN for the CI_SERVER_URL host, and otherwise exchanges a fresh token for every request.\n", o.io.Color().WarnIcon())
 	}
 	if err != nil {
 		// Only a failed exchange of the token the helper would mint itself gets
@@ -69,7 +70,12 @@ func (o *options) runDocker(ctx context.Context, hostname string) error {
 		return fmt.Errorf("failed to get Artifact Central token: %w", err)
 	}
 
-	cached := o.cacheJobToken(out)
+	// Obtain already rejected an invalid value.
+	strict, _ := artifactcentral.RequireAttribution(o.requireAttribution)
+	cached, err := o.cacheJobToken(out, strict)
+	if err != nil {
+		return err
+	}
 	if err := loginDocker(o.io, o.cfg, hostname, o.registry); err != nil {
 		if !cached {
 			return err
@@ -81,19 +87,28 @@ func (o *options) runDocker(ctx context.Context, hostname string) error {
 
 // cacheJobToken stores the token of a login that presented the ID token, so
 // the Docker credential helper can reuse it for the rest of the job, and
-// reports whether it did. A token that can't be cached costs a warning:
-// without the cache the helper exchanges its own token, which carries no build
-// attribution.
-func (o *options) cacheJobToken(out *artifactcentral.Outcome) bool {
+// reports whether it did. A token that can't be cached is an error only when
+// build attribution is required, since without the cache the helper exchanges
+// its own token, which carries none.
+func (o *options) cacheJobToken(out *artifactcentral.Outcome, strict bool) (bool, error) {
 	if !out.IDTokenPresented {
 		o.dropEarlierJobToken()
-		return false
+		return false, nil
 	}
-	if err := o.putJobToken(out.Result); err != nil {
-		o.io.LogErrorf("%s Not caching the token for the Docker credential helper (%v). It will exchange its own token, which has no build attribution.\n", o.io.Color().WarnIcon(), err)
-		return false
+
+	err := o.putJobToken(out.Result)
+	if err == nil {
+		if o.durationChanged && o.duration < artifactcentral.JobDuration() {
+			o.io.LogErrorf("%s The token for the Docker credential helper expires after %s, before this job's timeout. A pull or push still running when it expires fails partway. Pass a longer --duration, or omit it so the token lasts as long as the job.\n",
+				o.io.Color().WarnIcon(), o.duration)
+		}
+		return true, nil
 	}
-	return true
+	if strict {
+		return false, fmt.Errorf("failed to cache the Artifact Central token for the Docker credential helper: %w", err)
+	}
+	o.io.LogErrorf("%s Not caching the token for the Docker credential helper (%v). It will exchange its own token, which has no build attribution.\n", o.io.Color().WarnIcon(), err)
+	return false, nil
 }
 
 // dropEarlierJobToken removes the token an earlier login in this job cached

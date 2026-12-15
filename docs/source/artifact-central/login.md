@@ -128,9 +128,17 @@ Token lifetime:
 
 - `--docker` exchanges a fresh token on every pull or push,
   so `--duration` does not apply. In a CI/CD job with an ID
-  token, the command also caches one token for the job, and
-  `--duration` sets its lifetime. The default is the job's
-  timeout, and the maximum is 12 hours.
+  token, the command exchanges one token for the whole job instead,
+  and `--duration` sets its lifetime. The default is the job's
+  timeout, and the maximum is 12 hours. In a CI/CD job with a valid
+  `ARTIFACT_CENTRAL_TOKEN` for the `CI_SERVER_URL` host,
+  the credential helper uses that token directly and exchanges
+  nothing, when it carries build attribution or build attribution
+  isn't required. It uses that token or the one the login cached
+  until 1 minute before it expires, then exchanges a fresh token, or
+  fails when build attribution is required. A pull or push still
+  running when its token expires fails partway, so the login warns
+  when a `--duration` you set ends before the job's timeout.
 - `--dnf` always requests a 12-hour token, so
   `--duration` does not apply. On a host running systemd, it
   installs `glab-dnf-{repository}.timer`, which
@@ -154,11 +162,11 @@ Token lifetime:
 
 In a CI/CD job, every login except `--dnf` picks the first of these that applies:
 
-1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper.
-2. A token exchanged for the job's CI/CD ID token in `ARTIFACT_CENTRAL_ID_TOKEN`. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like `CI_JOB_TOKEN` and never print or log it. It is presented only to the instance in `CI_SERVER_URL`, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With `--docker`, the command caches this token under `CI_JOB_ID` in `~/.cache/glab-cli/artifact-registry-tokens`.
+1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper, which uses this token directly for the `CI_SERVER_URL` host, when it carries build attribution or build attribution isn't required, until 1 minute before it expires.
+2. A token exchanged for the job's CI/CD ID token in `ARTIFACT_CENTRAL_ID_TOKEN`. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like `CI_JOB_TOKEN` and never print or log it. It is presented only to the instance in `CI_SERVER_URL`, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With `--docker`, the command caches this token under `CI_JOB_ID` in `~/.cache/glab-cli/artifact-registry-tokens`, and the credential helper reuses it as described under Token lifetime, so every pull and push until then carries the attribution. If the command can't cache the token, it prints a warning on stderr, and the helper exchanges a token with no build attribution.
 3. A token exchanged for `CI_JOB_TOKEN`, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With `--docker`, the command caches it the same way.
 
-To fail instead of falling back or using a token without build attribution, pass `--require-build-attribution` or set `ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION` to `true`. The command then writes nothing and exits with an error. The variable accepts only `true` or `false`, and any other value is an error. `--docker` and `--dnf` do not support build attribution, and fail when it is required.
+To fail instead of falling back or using a token without build attribution, pass `--require-build-attribution` or set `ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION` to `true`. The command then writes nothing and exits with an error, and with `--docker` it also fails when it can't cache the token. The variable accepts only `true` or `false`, and any other value is an error. With `--docker`, the flag applies to the login only. The credential helper is a separate process that reads only the variable, so to make it require build attribution for every pull and push, including after a token cached with a shorter `--duration` expires, set the variable for the whole job. `--dnf` does not support build attribution, and fails when it is required.
 
 When build attribution is required, the command skips an `ARTIFACT_CENTRAL_TOKEN` that carries none and exchanges the ID token instead. Without an ID token, it fails.
 
@@ -236,6 +244,9 @@ glab artifact-central login --maven --registry https://ar.example.com --config-f
 # Configure npm in a CI/CD job that declares an ID token, and fail if the token can't carry build attribution
 glab artifact-central login --npm --registry https://ar.example.com --require-build-attribution
 
+# Configure Docker in a CI/CD job that declares an ID token, and fail if the token can't carry build attribution
+glab artifact-central login --docker --registry registry.example.com --require-build-attribution
+
 # Declare the ID token in a job's .gitlab-ci.yml
 #   id_tokens:
 #     ARTIFACT_CENTRAL_ID_TOKEN:
@@ -257,7 +268,7 @@ NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing
 GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
 ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
 ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
-ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution. Any value other than "true" or "false" is an error.
+ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution, and also makes the Docker credential helper require it. Any value other than "true" or "false" is an error.
 CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
 CI_SERVER_TLS_CA_FILE: a CA bundle trusted for the ID token exchange, in addition to the system certificates, when the host has no ca_cert configured.
 CI_JOB_TOKEN: exchanged for a token, by every login except --dnf, when the ID token exchange fails and build attribution isn't required.
