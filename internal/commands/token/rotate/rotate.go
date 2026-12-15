@@ -19,6 +19,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/token/expirationdate"
 	"gitlab.com/gitlab-org/cli/internal/commands/token/filter"
 	"gitlab.com/gitlab-org/cli/internal/commands/token/tokenutils"
+	"gitlab.com/gitlab-org/cli/internal/commands/variable/variableutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -39,6 +40,9 @@ type options struct {
 	duration     tokenduration.TokenDuration
 	expireAt     expirationdate.ExpirationDate
 	outputFormat string
+
+	updateVariable    string
+	updateVariableSet bool
 }
 
 func NewCmdRotate(f cmdutils.Factory) *cobra.Command {
@@ -79,6 +83,8 @@ func NewCmdRotate(f cmdutils.Factory) *cobra.Command {
 
 			Use %[1]s--self%[1]s to rotate the token currently used for authentication. This command requires GitLab 17.9 or later.
 			glab replaces the stored copy of that token for the host, in the keyring or the config file, so your next command keeps working. A token from an environment variable can't be updated, so glab warns on stderr and you must export the new value.
+
+			Use %[1]s--update-variable%[1]s to write the new value of a project or group access token into an existing CI/CD variable of the same project or group. Only the variable in the %[1]s*%[1]s environment scope is updated, and glab checks that it exists before rotating the token. For another scope, use %[1]sglab variable update --scope%[1]s.
 		`, "`"),
 		Example: heredoc.Doc(`
 		# Rotate project access token of current project (default 30 days)
@@ -89,6 +95,9 @@ func NewCmdRotate(f cmdutils.Factory) *cobra.Command {
 
 		# Rotate group access token with 7 day lifetime
 		glab token rotate --group group/sub-group my-group-token --duration 7d
+
+		# Rotate project access token and store the new value in the CI/CD variable MY_TOKEN
+		glab token rotate my-project-token --update-variable MY_TOKEN
 
 		# Rotate personal access token with 2 week lifetime
 		glab token rotate --user @me my-personal-token --duration 2w
@@ -125,10 +134,14 @@ func NewCmdRotate(f cmdutils.Factory) *cobra.Command {
 	cobra.CheckErr(cmd.RegisterFlagCompletionFunc("duration", cobra.NoFileCompletions))
 	fl.VarP(&opts.expireAt, "expires-at", "E", "Sets the token's expiration date and time, in YYYY-MM-DD format. If not specified, --duration is used.")
 	cobra.CheckErr(cmd.RegisterFlagCompletionFunc("expires-at", cobra.NoFileCompletions))
+	fl.StringVar(&opts.updateVariable, "update-variable", "", "Write the new token value into this existing CI/CD variable of the project or group.")
+	cobra.CheckErr(cmd.RegisterFlagCompletionFunc("update-variable", cobra.NoFileCompletions))
 	cmdutils.EnableJSONOutput(cmd, opts.io, &opts.outputFormat, "Format output as: text, json. 'text' provides the new token value; 'json' outputs the token with metadata.")
 	cmd.MarkFlagsMutuallyExclusive("duration", "expires-at")
 	cmd.MarkFlagsMutuallyExclusive("self", "user")
 	cmd.MarkFlagsMutuallyExclusive("self", "group")
+	cmd.MarkFlagsMutuallyExclusive("update-variable", "user")
+	cmd.MarkFlagsMutuallyExclusive("update-variable", "self")
 	return cmd
 }
 
@@ -150,6 +163,8 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 	if time.Time(o.expireAt).IsZero() {
 		o.expireAt = expirationdate.ExpirationDate(o.duration.CalculateExpirationDate())
 	}
+
+	o.updateVariableSet = cmd.Flags().Changed("update-variable")
 
 	return nil
 }
@@ -174,6 +189,10 @@ func (o *options) validate() error {
 		return cmdutils.FlagError{Err: errors.New("requires either '--self' or a token name/ID argument")}
 	}
 
+	if o.updateVariableSet && !variableutils.IsValidKey(o.updateVariable) {
+		return cmdutils.FlagError{Err: fmt.Errorf("invalid '--update-variable' key %q: %s", o.updateVariable, variableutils.ValidKeyMsg)}
+	}
+
 	return nil
 }
 
@@ -194,6 +213,12 @@ func (o *options) run(ctx context.Context) error {
 		return err
 	}
 	client := apiClient.Lab()
+
+	if o.updateVariableSet {
+		if err := o.checkVariable(ctx, client); err != nil {
+			return err
+		}
+	}
 
 	expirationDate := gitlab.ISOTime(o.expireAt)
 
@@ -326,6 +351,76 @@ func (o *options) run(ctx context.Context) error {
 		return o.storeRotatedToken(configHost, outputTokenValue)
 	}
 
+	if o.updateVariableSet {
+		return o.updateCIVariable(ctx, client, outputTokenValue)
+	}
+
+	return nil
+}
+
+// checkVariable runs before rotating, so a missing or misspelled key fails
+// while the old token still works.
+func (o *options) checkVariable(ctx context.Context, client *gitlab.Client) error {
+	scopeFilter := &gitlab.VariableFilter{EnvironmentScope: "*"}
+	var owner, scope string
+	var err error
+	if o.group != "" {
+		owner = "group " + o.group
+		var variable *gitlab.GroupVariable
+		variable, _, err = client.GroupVariables.GetVariable(o.group, o.updateVariable, &gitlab.GetGroupVariableOptions{Filter: scopeFilter}, gitlab.WithContext(ctx))
+		if variable != nil {
+			scope = variable.EnvironmentScope
+		}
+	} else {
+		repo, repoErr := o.baseRepo()
+		if repoErr != nil {
+			return repoErr
+		}
+		owner = "project " + repo.FullName()
+		var variable *gitlab.ProjectVariable
+		variable, _, err = client.ProjectVariables.GetVariable(repo.FullName(), o.updateVariable, &gitlab.GetProjectVariableOptions{Filter: scopeFilter}, gitlab.WithContext(ctx))
+		if variable != nil {
+			scope = variable.EnvironmentScope
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("could not read variable %s for %s: %w; the token was not rotated", o.updateVariable, owner, err)
+	}
+	// The group update falls back to another scope when "*" has no such key.
+	if scope != "*" {
+		return fmt.Errorf(`variable %s for %s does not exist in environment scope "*"; the token was not rotated`, o.updateVariable, owner)
+	}
+	return nil
+}
+
+// updateCIVariable runs after the new token is printed, so a failed update
+// does not lose the only copy of a token that is already live.
+func (o *options) updateCIVariable(ctx context.Context, client *gitlab.Client, value string) error {
+	scopeFilter := &gitlab.VariableFilter{EnvironmentScope: "*"}
+	var owner string
+	var err error
+	if o.group != "" {
+		owner = "group " + o.group
+		_, _, err = client.GroupVariables.UpdateVariable(o.group, o.updateVariable, &gitlab.UpdateGroupVariableOptions{
+			Value:  &value,
+			Filter: scopeFilter,
+		}, gitlab.WithContext(ctx))
+	} else {
+		repo, repoErr := o.baseRepo()
+		if repoErr != nil {
+			return repoErr
+		}
+		owner = "project " + repo.FullName()
+		_, _, err = client.ProjectVariables.UpdateVariable(repo.FullName(), o.updateVariable, &gitlab.UpdateProjectVariableOptions{
+			Value:  &value,
+			Filter: scopeFilter,
+		}, gitlab.WithContext(ctx))
+	}
+	if err != nil {
+		return fmt.Errorf("could not update variable %s for %s: %w; the new token was printed above", o.updateVariable, owner, err)
+	}
+
+	o.io.LogErrorf("%s Updated variable %s for %s.\n", o.io.Color().GreenCheck(), o.updateVariable, owner)
 	return nil
 }
 

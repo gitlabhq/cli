@@ -31,6 +31,8 @@ Administrators can rotate personal access tokens that belong to other users.
 Use `--self` to rotate the token currently used for authentication. This command requires GitLab 17.9 or later.
 glab replaces the stored copy of that token for the host, in the keyring or the config file, so your next command keeps working. A token from an environment variable can't be updated, so glab warns on stderr and you must export the new value.
 
+Use `--update-variable` to write the new value of a project or group access token into an existing CI/CD variable of the same project or group. Only the variable in the `*` environment scope is updated, and glab checks that it exists before rotating the token. For another scope, use `glab variable update --scope`.
+
 ```plaintext
 glab token rotate [<token-name|token-id>] [flags]
 ```
@@ -53,6 +55,9 @@ glab token rotate --repo user/repo my-project-token --expires-at 2025-08-08
 # Rotate group access token with 7 day lifetime
 glab token rotate --group group/sub-group my-group-token --duration 7d
 
+# Rotate project access token and store the new value in the CI/CD variable MY_TOKEN
+glab token rotate my-project-token --update-variable MY_TOKEN
+
 # Rotate personal access token with 2 week lifetime
 glab token rotate --user @me my-personal-token --duration 2w
 
@@ -66,14 +71,15 @@ glab token rotate --self --duration 90d
 ## Options
 
 ```plaintext
-  -D, --duration duration   Sets the token lifetime in days. Accepts: days (30d), weeks (4w), or hours in multiples of 24 (24h, 168h, 720h). Maximum: 365d. The token expires at 00:00 UTC on the calculated date. (default 30d)
-  -E, --expires-at DATE     Sets the token's expiration date and time, in YYYY-MM-DD format. If not specified, --duration is used. (default 0001-01-01)
-  -g, --group string        Rotate group access token. Ignored if a user or repository argument is set.
-      --jq string           Filter JSON output with a jq expression.
-  -F, --output string       Format output as: text, json. 'text' provides the new token value; 'json' outputs the token with metadata. (default "text")
-  -R, --repo string         Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
-      --self                Rotate the access token currently used for authentication.
-  -U, --user string         Rotate personal access token. Use @me for the current user.
+  -D, --duration duration        Sets the token lifetime in days. Accepts: days (30d), weeks (4w), or hours in multiples of 24 (24h, 168h, 720h). Maximum: 365d. The token expires at 00:00 UTC on the calculated date. (default 30d)
+  -E, --expires-at DATE          Sets the token's expiration date and time, in YYYY-MM-DD format. If not specified, --duration is used. (default 0001-01-01)
+  -g, --group string             Rotate group access token. Ignored if a user or repository argument is set.
+      --jq string                Filter JSON output with a jq expression.
+  -F, --output string            Format output as: text, json. 'text' provides the new token value; 'json' outputs the token with metadata. (default "text")
+  -R, --repo string              Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
+      --self                     Rotate the access token currently used for authentication.
+      --update-variable string   Write the new token value into this existing CI/CD variable of the project or group.
+  -U, --user string              Rotate personal access token. Use @me for the current user.
 ```
 
 ## Options inherited from parent commands

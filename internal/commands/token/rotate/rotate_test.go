@@ -648,6 +648,196 @@ func TestRotateSelf_StoredToken(t *testing.T) {
 	}
 }
 
+func TestRotate_UpdateVariable(t *testing.T) {
+	// NOTE: Subtests cannot run in parallel because they use cmdutils.GroupOverride()
+	// which modifies global viper state (SetEnvPrefix, BindEnv).
+
+	projectToken := &gitlab.ProjectAccessToken{PersonalAccessToken: gitlab.PersonalAccessToken{ID: 1, Name: "my-token", Active: true, Token: "glpat-project"}}
+	groupToken := &gitlab.GroupAccessToken{PersonalAccessToken: gitlab.PersonalAccessToken{ID: 2, Name: "my-token", Active: true, Token: "glpat-group"}}
+
+	expectProjectRotate := func(tc *gitlabtesting.TestClient) {
+		tc.MockProjectAccessTokens.EXPECT().
+			ListProjectAccessTokens("OWNER/REPO", gomock.Any(), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.ProjectAccessToken{projectToken}, noMorePages(), nil)
+		tc.MockProjectAccessTokens.EXPECT().
+			RotateProjectAccessToken("OWNER/REPO", int64(1), gomock.Any(), gomock.Any()).
+			Return(projectToken, nil, nil)
+	}
+	expectGroupRotate := func(tc *gitlabtesting.TestClient) {
+		tc.MockGroupAccessTokens.EXPECT().
+			ListGroupAccessTokens("GROUP", gomock.Any(), gomock.Any(), gomock.Any()).
+			Return([]*gitlab.GroupAccessToken{groupToken}, noMorePages(), nil)
+		tc.MockGroupAccessTokens.EXPECT().
+			RotateGroupAccessToken("GROUP", int64(2), gomock.Any(), gomock.Any()).
+			Return(groupToken, nil, nil)
+	}
+	expectProjectLookup := func(tc *gitlabtesting.TestClient, variable *gitlab.ProjectVariable, err error) {
+		tc.MockProjectVariables.EXPECT().
+			GetVariable("OWNER/REPO", "MY_TOKEN", &gitlab.GetProjectVariableOptions{
+				Filter: &gitlab.VariableFilter{EnvironmentScope: "*"},
+			}, gomock.Any()).
+			Return(variable, nil, err)
+	}
+	expectGroupLookup := func(tc *gitlabtesting.TestClient, variable *gitlab.GroupVariable, err error) {
+		tc.MockGroupVariables.EXPECT().
+			GetVariable("GROUP", "MY_TOKEN", &gitlab.GetGroupVariableOptions{
+				Filter: &gitlab.VariableFilter{EnvironmentScope: "*"},
+			}, gomock.Any()).
+			Return(variable, nil, err)
+	}
+
+	testCases := []struct {
+		name       string
+		cli        string
+		setupMock  func(tc *gitlabtesting.TestClient)
+		wantOut    string
+		wantJSON   bool
+		wantStderr string
+		wantErr    string
+	}{
+		{
+			name: "project token value is written to the project variable",
+			cli:  "my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectProjectLookup(tc, &gitlab.ProjectVariable{Key: "MY_TOKEN", EnvironmentScope: "*"}, nil)
+				expectProjectRotate(tc)
+				tc.MockProjectVariables.EXPECT().
+					UpdateVariable("OWNER/REPO", "MY_TOKEN", &gitlab.UpdateProjectVariableOptions{
+						Value:  new("glpat-project"),
+						Filter: &gitlab.VariableFilter{EnvironmentScope: "*"},
+					}, gomock.Any()).
+					Return(&gitlab.ProjectVariable{}, nil, nil)
+			},
+			wantOut:    "glpat-project\n",
+			wantStderr: "Updated variable MY_TOKEN for project OWNER/REPO.",
+		},
+		{
+			name: "group token value is written to the group variable",
+			cli:  "--group GROUP my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectGroupLookup(tc, &gitlab.GroupVariable{Key: "MY_TOKEN", EnvironmentScope: "*"}, nil)
+				expectGroupRotate(tc)
+				tc.MockGroupVariables.EXPECT().
+					UpdateVariable("GROUP", "MY_TOKEN", &gitlab.UpdateGroupVariableOptions{
+						Value:  new("glpat-group"),
+						Filter: &gitlab.VariableFilter{EnvironmentScope: "*"},
+					}, gomock.Any()).
+					Return(&gitlab.GroupVariable{}, nil, nil)
+			},
+			wantOut:    "glpat-group\n",
+			wantStderr: "Updated variable MY_TOKEN for group GROUP.",
+		},
+		{
+			name: "stdout stays clean JSON while stderr reports the update",
+			cli:  "my-token --update-variable MY_TOKEN --output json",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectProjectLookup(tc, &gitlab.ProjectVariable{Key: "MY_TOKEN", EnvironmentScope: "*"}, nil)
+				expectProjectRotate(tc)
+				tc.MockProjectVariables.EXPECT().
+					UpdateVariable("OWNER/REPO", "MY_TOKEN", gomock.Any(), gomock.Any()).
+					Return(&gitlab.ProjectVariable{}, nil, nil)
+			},
+			wantJSON:   true,
+			wantStderr: "Updated variable MY_TOKEN for project OWNER/REPO.",
+		},
+		{
+			name: "a group variable outside the * scope is rejected before rotating",
+			cli:  "--group GROUP my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectGroupLookup(tc, &gitlab.GroupVariable{Key: "MY_TOKEN", EnvironmentScope: "production"}, nil)
+			},
+			wantErr: `variable MY_TOKEN for group GROUP does not exist in environment scope "*"; the token was not rotated`,
+		},
+		{
+			name: "a missing project variable is rejected before rotating",
+			cli:  "my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectProjectLookup(tc, nil, errors.New("404 Variable Not Found"))
+			},
+			wantErr: "could not read variable MY_TOKEN for project OWNER/REPO: 404 Variable Not Found; the token was not rotated",
+		},
+		{
+			name: "a missing group variable is rejected before rotating",
+			cli:  "--group GROUP my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectGroupLookup(tc, nil, errors.New("404 Variable Not Found"))
+			},
+			wantErr: "could not read variable MY_TOKEN for group GROUP: 404 Variable Not Found; the token was not rotated",
+		},
+		{
+			name: "a failed variable update still prints the new token",
+			cli:  "my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				expectProjectLookup(tc, &gitlab.ProjectVariable{Key: "MY_TOKEN", EnvironmentScope: "*"}, nil)
+				expectProjectRotate(tc)
+				tc.MockProjectVariables.EXPECT().
+					UpdateVariable("OWNER/REPO", "MY_TOKEN", gomock.Any(), gomock.Any()).
+					Return(nil, nil, errors.New("404 Variable Not Found"))
+			},
+			wantOut: "glpat-project\n",
+			wantErr: "could not update variable MY_TOKEN for project OWNER/REPO: 404 Variable Not Found; the new token was printed above",
+		},
+		{
+			name:      "an invalid key is rejected before rotating",
+			cli:       "my-token --update-variable MY-TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {},
+			wantErr:   "invalid '--update-variable' key \"MY-TOKEN\"",
+		},
+		{
+			name:      "an empty key is rejected before rotating",
+			cli:       "my-token --update-variable=",
+			setupMock: func(tc *gitlabtesting.TestClient) {},
+			wantErr:   "invalid '--update-variable' key \"\"",
+		},
+		{
+			name:      "a personal access token has no variable to update",
+			cli:       "--user @me my-token --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {},
+			wantErr:   "[update-variable user] were all set",
+		},
+		{
+			name:      "the token used for authentication has no variable to update",
+			cli:       "--self --update-variable MY_TOKEN",
+			setupMock: func(tc *gitlabtesting.TestClient) {},
+			wantErr:   "[self update-variable] were all set",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testClient := gitlabtesting.NewTestClient(t)
+			tc.setupMock(testClient)
+			exec := cmdtest.SetupCmdForTest(
+				t,
+				NewCmdRotate,
+				true,
+				cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+			)
+
+			out, err := exec(tc.cli)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.wantJSON {
+				var parsed map[string]any
+				require.NoError(t, json.Unmarshal(out.OutBuf.Bytes(), &parsed), "stdout must stay valid JSON")
+				assert.Equal(t, "glpat-project", parsed["token"])
+			} else {
+				assert.Equal(t, tc.wantOut, out.OutBuf.String())
+			}
+			if tc.wantStderr != "" {
+				assert.Contains(t, out.ErrBuf.String(), tc.wantStderr)
+			} else {
+				assert.NotContains(t, out.ErrBuf.String(), "Updated variable")
+			}
+		})
+	}
+}
+
 func TestRotate_Completions(t *testing.T) {
 	testClient := gitlabtesting.NewTestClient(t)
 	// No mock expectations: with an argument already present the completion
