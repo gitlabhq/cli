@@ -35,7 +35,7 @@ func NewCmdGet(f cmdutils.Factory) *cobra.Command {
 
 			Use %[1]s--merge-request%[1]s to target the head pipeline of a specific merge
 			request by IID. This differs from %[1]s--branch%[1]s when the MR's head pipeline
-			diverges from the latest pipeline on its source branch — for example, forks or
+			diverges from the latest pipeline on its source branch, for example, forks or
 			detached pipelines.
 
 			Use %[1]s--status%[1]s to filter jobs by state (passed through to the API's

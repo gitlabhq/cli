@@ -19,7 +19,7 @@ instead of fetching the latest for a branch.
 
 Use `--merge-request` to target the head pipeline of a specific merge
 request by IID. This differs from `--branch` when the MR's head pipeline
-diverges from the latest pipeline on its source branch — for example, forks or
+diverges from the latest pipeline on its source branch, for example, forks or
 detached pipelines.
 
 Use `--status` to filter jobs by state (passed through to the API's

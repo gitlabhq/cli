@@ -47,8 +47,8 @@ func newCmd(f cmdutils.Factory, discover func() ([]installed.Skill, error)) *cob
 			skill in those locations.
 
 			Skills whose on-disk content already matches the source are left alone.
-			Skills installed via 'glab skills install --path' are not considered —
-			update only knows about the two well-known locations.
+			Skills installed with 'glab skills install --path' are not considered.
+			This command checks only the two well-known locations.
 		`) + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Update the bundled glab skill in every location it is installed

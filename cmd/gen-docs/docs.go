@@ -428,7 +428,7 @@ func genEnvVarReference(configPath string) error {
 
 func envVarTable() string {
 	var b strings.Builder
-	b.WriteString("\n<!-- markdownlint-disable MD044 MD034 -->\n")
+	b.WriteString("\n<!-- markdownlint-disable MD034 -->\n")
 	for _, section := range confighelp.EnvVarsByGroup() {
 		fmt.Fprintf(&b, "\n### %s\n\n", section.Group)
 		b.WriteString("| Variable | Configuration key | Default | Description |\n")
@@ -446,7 +446,7 @@ func envVarTable() string {
 			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", ev.Name, configKey, defaultValue, description)
 		}
 	}
-	b.WriteString("\n<!-- markdownlint-enable MD044 MD034 -->\n")
+	b.WriteString("\n<!-- markdownlint-enable MD034 -->\n")
 	return b.String()
 }
 

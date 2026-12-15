@@ -24,8 +24,8 @@ user-scope '~/.agents/skills/'). Use --all to update every installed
 skill in those locations.
 
 Skills whose on-disk content already matches the source are left alone.
-Skills installed via 'glab skills install --path' are not considered —
-update only knows about the two well-known locations.
+Skills installed with 'glab skills install --path' are not considered.
+This command checks only the two well-known locations.
 
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.
