@@ -184,9 +184,7 @@ func TestSaveNewStack(t *testing.T) {
 	}
 }
 
-func TestSaveStack_WarningWhenNotOnLastEntry(t *testing.T) {
-	t.Setenv("NO_COLOR", "true")
-
+func TestSaveStack_RequiresLastDiff(t *testing.T) {
 	firstRef := git.StackRef{
 		SHA:         "first123",
 		Branch:      "user-test-stack-first123",
@@ -201,19 +199,29 @@ func TestSaveStack_WarningWhenNotOnLastEntry(t *testing.T) {
 	}
 
 	tests := []struct {
-		desc          string
-		checkoutRef   git.StackRef
-		expectWarning bool
+		desc        string
+		checkoutRef git.StackRef
+		wantErr     string
+		wantAmend   bool
 	}{
 		{
-			desc:          "warning when on first entry of stack",
-			checkoutRef:   firstRef,
-			expectWarning: true,
+			desc:        "reject save from an earlier diff without staging files",
+			checkoutRef: firstRef,
+			wantErr:     "from \"user-test-stack-first123\". Run `glab stack last` to switch to \"user-test-stack-second456\"",
+			wantAmend:   true,
 		},
 		{
-			desc:          "no warning when on last entry of stack",
-			checkoutRef:   secondRef,
-			expectWarning: false,
+			desc:        "save from the last diff",
+			checkoutRef: secondRef,
+		},
+		{
+			desc:        "reject save from a branch outside the current stack",
+			checkoutRef: git.StackRef{Branch: "another-branch"},
+			wantErr:     "from \"another-branch\". Run `glab stack last` to switch to \"user-test-stack-second456\"",
+		},
+		{
+			desc:    "reject save from a detached HEAD with recovery guidance",
+			wantErr: "a 'detached HEAD' state). Run `glab stack last` before saving",
 		},
 	}
 
@@ -229,7 +237,16 @@ func TestSaveStack_WarningWhenNotOnLastEntry(t *testing.T) {
 			err = git.AddStackRefFile(stackTitle, secondRef)
 			require.NoError(t, err)
 
-			err = git.CheckoutNewBranch(tc.checkoutRef.Branch)
+			gr := git.NewGitCommand(nil)
+			if tc.checkoutRef.Branch == "" {
+				_, err = gr.Git("checkout", "--detach", "HEAD")
+			} else {
+				err = git.CheckoutNewBranch(tc.checkoutRef.Branch)
+			}
+			require.NoError(t, err)
+			head, err := gr.Git("rev-parse", "HEAD")
+			require.NoError(t, err)
+			branches, err := gr.Git("for-each-ref", "refs/heads/")
 			require.NoError(t, err)
 
 			createTemporaryFiles(t, dir, []string{"newfile"})
@@ -243,15 +260,39 @@ func TestSaveStack_WarningWhenNotOnLastEntry(t *testing.T) {
 				cmdtest.WithGitLabClient(cmdtest.NewTestApiClient(t, nil, "", "gitlab.com").Lab()),
 			)
 
-			output, err := exec(". -m \"new changes\"")
-			require.NoError(t, err)
-
-			if tc.expectWarning {
-				require.Contains(t, output.Stderr(), "warning: you are not on the last diff of the stack")
-				require.Contains(t, output.Stderr(), "glab stack amend")
-			} else {
-				require.NotContains(t, output.Stderr(), "warning: you are not on the last diff of the stack")
+			_, err = exec(". -m \"new changes\"")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantAmend {
+					require.ErrorContains(t, err, "glab stack amend")
+				} else {
+					require.NotContains(t, err.Error(), "glab stack amend")
+				}
+				staged, err := gr.Git("diff", "--cached", "--name-only")
+				require.NoError(t, err)
+				require.Empty(t, staged)
+				current, err := git.CurrentBranch()
+				if tc.checkoutRef.Branch == "" {
+					require.ErrorIs(t, err, git.ErrNotOnAnyBranch)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tc.checkoutRef.Branch, current)
+				gotBranches, err := gr.Git("for-each-ref", "refs/heads/")
+				require.NoError(t, err)
+				require.Equal(t, branches, gotBranches)
+				stack, err := git.GatherStackRefs(stackTitle)
+				require.NoError(t, err)
+				require.Equal(t, map[string]git.StackRef{firstRef.SHA: firstRef, secondRef.SHA: secondRef}, stack.Refs)
+				return
 			}
+			require.NoError(t, err)
+			parent, err := gr.Git("rev-parse", "HEAD^")
+			require.NoError(t, err)
+			require.Equal(t, head, parent)
+			stack, err := git.GatherStackRefs(stackTitle)
+			require.NoError(t, err)
+			require.Equal(t, secondRef.SHA, stack.Last().Prev)
 		})
 	}
 }

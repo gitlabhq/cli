@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -26,25 +27,26 @@ import (
 )
 
 type options struct {
-	io             *iostreams.IOStreams
-	stack          git.Stack
-	target         glrepo.Interface
-	source         glrepo.Interface
-	labClient      *gitlab.Client
-	baseRepo       func() (glrepo.Interface, error)
-	remotes        func() (glrepo.Remotes, error)
-	user           gitlab.User
-	noVerify       bool
-	skipPush       bool
-	updateBase     bool
-	skipMRCreation bool
-	assignees      []string
-	assigneeIDs    *[]int64
-	labels         []string
-	reviewers      []string
-	reviewerIDs    *[]int64
-	template       string
-	templateBody   string
+	io                *iostreams.IOStreams
+	stack             git.Stack
+	target            glrepo.Interface
+	source            glrepo.Interface
+	labClient         *gitlab.Client
+	baseRepo          func() (glrepo.Interface, error)
+	remotes           func() (glrepo.Remotes, error)
+	user              gitlab.User
+	noVerify          bool
+	skipPush          bool
+	updateBase        bool
+	skipMRCreation    bool
+	skipMRRetargeting bool
+	assignees         []string
+	assigneeIDs       *[]int64
+	labels            []string
+	reviewers         []string
+	reviewerIDs       *[]int64
+	template          string
+	templateBody      string
 }
 
 // max string size for MR title is ~255, but we'll add a "..."
@@ -72,6 +74,7 @@ func NewCmdSyncStack(f cmdutils.Factory, gr git.GitRunner) *cobra.Command {
 			Updates GitLab to match your local stack:
 
 			- Creates a merge request for each diff without one, unless %[1]s--skip-mr-creation%[1]s or %[1]s--skip-push%[1]s is set. Each merge request targets the branch of the previous diff, or the base branch for the first diff.
+			- Updates open merge request targets to match the stack order, unless %[1]s--skip-push%[1]s or %[1]s--skip-mr-retargeting%[1]s is set.
 			- With %[1]s--template%[1]s, uses the template for each new merge request and appends that diff's commit message body. Ignores the template when %[1]s--skip-push%[1]s or %[1]s--skip-mr-creation%[1]s is set.
 			- Pulls changes made on GitLab, such as applied suggestions, into any diff whose branch is behind its remote.
 			- If you amended a diff since the last sync, rebases the diffs after it. Then, unless %[1]s--skip-push%[1]s is set, force-pushes the stack's branches.
@@ -85,6 +88,7 @@ func NewCmdSyncStack(f cmdutils.Factory, gr git.GitRunner) *cobra.Command {
 			glab stack sync --update-base
 			glab stack sync --skip-push
 			glab stack sync --skip-mr-creation
+			glab stack sync --skip-mr-retargeting
 			glab stack sync --assignee user1,user2
 			glab stack sync --label bug,priority::high
 			glab stack sync --template Review
@@ -109,6 +113,7 @@ func NewCmdSyncStack(f cmdutils.Factory, gr git.GitRunner) *cobra.Command {
 	fl.BoolVar(&opts.updateBase, "update-base", false, "Rebase the stack onto the latest version of the base branch.")
 	fl.BoolVar(&opts.skipPush, "skip-push", false, "Rebase the stack locally without pushing branches or creating merge requests. Still fetches from the remote and calls the GitLab API.")
 	fl.BoolVar(&opts.skipMRCreation, "skip-mr-creation", false, "Skip creating merge requests for branches that don't have one yet.")
+	fl.BoolVar(&opts.skipMRRetargeting, "skip-mr-retargeting", false, "Skip updating merge request target branches to match the stack order.")
 	fl.StringSliceVarP(&opts.assignees, "assignee", "a", []string{}, "Assign merge request to people by their `usernames`. Multiple usernames can be comma-separated or specified by repeating the flag.")
 	fl.StringSliceVarP(&opts.labels, "label", "l", []string{}, "Add label by `name`. Multiple labels can be comma-separated or specified by repeating the flag.")
 	fl.StringSliceVar(&opts.reviewers, "reviewer", []string{}, "Request review from users by their `usernames`. Multiple usernames can be comma-separated or specified by repeating the flag.")
@@ -188,6 +193,7 @@ func (o *options) run(ctx context.Context, f cmdutils.Factory, gr git.GitRunner)
 
 	pushAfterSync := false
 	var branchesToPush []string
+	mergeRequests := make(map[string]*gitlab.MergeRequest)
 
 	if o.updateBase {
 		baseBranch, err := stack.BaseBranch(gr)
@@ -258,6 +264,7 @@ func (o *options) run(ctx context.Context, f cmdutils.Factory, gr git.GitRunner)
 			if err != nil {
 				return fmt.Errorf("error getting merge request from branch: %w. Does it still exist?", err)
 			}
+			mergeRequests[ref.SHA] = mr
 
 			// remove the MR from the stack if it's merged
 			// do not remove the MR from the stack if it is closed,
@@ -286,8 +293,65 @@ func (o *options) run(ctx context.Context, f cmdutils.Factory, gr git.GitRunner)
 		}
 	}
 
+	if err := o.syncMergeRequestTargets(ctx, &stack, mergeRequests, gr); err != nil {
+		return err
+	}
+
 	fmt.Print(progressString(o.io, "Sync finished!"))
 	return nil
+}
+
+func (o *options) syncMergeRequestTargets(ctx context.Context, stack *git.Stack, mergeRequests map[string]*gitlab.MergeRequest, gr git.GitRunner) error {
+	if o.skipPush || o.skipMRRetargeting {
+		return nil
+	}
+	for ref := range stack.Iter() {
+		mr := mergeRequests[ref.SHA]
+		if mr == nil || mr.State != "opened" || mr.WebURL != ref.MR || mr.SourceBranch != ref.Branch {
+			continue
+		}
+		target, err := stackTargetBranch(stack, ref, gr)
+		if err != nil {
+			return fmt.Errorf("error determining target for merge request !%d: %w", mr.IID, err)
+		}
+		if target == mr.TargetBranch {
+			continue
+		}
+		if ref.IsFirst() {
+			_, _, err := o.labClient.Branches.GetBranch(mr.TargetProjectID, target, gitlab.WithContext(ctx))
+			if errors.Is(err, gitlab.ErrNotFound) {
+				o.io.LogInfo(progressString(o.io, fmt.Sprintf("Skipped retargeting merge request !%d because base branch %q no longer exists.", mr.IID, target)))
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("error checking base branch %q for merge request !%d: %w", target, mr.IID, err)
+			}
+		} else {
+			if _, err := gr.Git("merge-base", "--is-ancestor", "--end-of-options", "refs/heads/"+target, "refs/heads/"+ref.Branch); err != nil {
+				if exitCode, ok := gitExitCode(err); ok && exitCode == 1 {
+					o.io.LogInfo(progressString(o.io, fmt.Sprintf("Skipped retargeting merge request !%d because %s is not based on %s.", mr.IID, ref.Branch, target)))
+					continue
+				}
+				return fmt.Errorf("error checking whether %s is based on %s for merge request !%d: %w", ref.Branch, target, mr.IID, err)
+			}
+		}
+		_, _, err = o.labClient.MergeRequests.UpdateMergeRequest(mr.ProjectID, mr.IID, &gitlab.UpdateMergeRequestOptions{
+			TargetBranch: new(target),
+		}, gitlab.WithContext(ctx))
+		if err != nil {
+			return fmt.Errorf("error targeting merge request !%d at %q: %w", mr.IID, target, err)
+		}
+		o.io.LogInfo(progressString(o.io, fmt.Sprintf("Updated merge request !%d target to %s.", mr.IID, target)))
+	}
+	return nil
+}
+
+func gitExitCode(err error) (int, bool) {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return 0, false
+	}
+	return exitErr.ExitCode(), true
 }
 
 func filterEmpty(s []string) []string {
@@ -450,6 +514,13 @@ func forcePushAllWithLease(opts *options, stack *git.Stack, gr git.GitRunner) er
 	return nil
 }
 
+func stackTargetBranch(stack *git.Stack, ref git.StackRef, gr git.GitRunner) (string, error) {
+	if ref.IsFirst() {
+		return stack.BaseBranch(gr)
+	}
+	return stack.Refs[ref.Prev].Branch, nil
+}
+
 func createMR(client *gitlab.Client, opts *options, ref *git.StackRef, gr git.GitRunner) (*gitlab.MergeRequest, error) {
 	targetProject, err := opts.target.Project(client)
 	if err != nil {
@@ -466,23 +537,13 @@ func createMR(client *gitlab.Client, opts *options, ref *git.StackRef, gr git.Gi
 		return &gitlab.MergeRequest{}, fmt.Errorf("error pushing branch: %w", err)
 	}
 
-	var previousBranch string
-	if ref.IsFirst() {
-		// Point to the base branch
-		previousBranch, err = opts.stack.BaseBranch(gr)
-		if err != nil {
-			return &gitlab.MergeRequest{}, fmt.Errorf("error getting base branch: %w", err)
-		}
-
-		if !git.RemoteBranchExists(previousBranch, gr) {
-			return &gitlab.MergeRequest{}, fmt.Errorf("branch %q does not exist on remote %q. Please push the branch to the remote before syncing",
-				previousBranch,
-				git.DefaultRemote)
-		}
-
-	} else {
-		// if we have a previous branch, let's point to that
-		previousBranch = opts.stack.Refs[ref.Prev].Branch
+	previousBranch, err := stackTargetBranch(&opts.stack, *ref, gr)
+	if err != nil {
+		return &gitlab.MergeRequest{}, fmt.Errorf("error getting base branch: %w", err)
+	}
+	if ref.IsFirst() && !git.RemoteBranchExists(previousBranch, gr) {
+		return &gitlab.MergeRequest{}, fmt.Errorf("branch %q does not exist on remote %q. Please push the branch to the remote before syncing",
+			previousBranch, git.DefaultRemote)
 	}
 
 	title, _, _ := strings.Cut(ref.Description, "\n")
