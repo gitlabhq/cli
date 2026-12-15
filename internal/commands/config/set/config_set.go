@@ -105,7 +105,7 @@ func (o *options) run() error {
 	localCfg, _ := cfg.Local()
 
 	if !o.isGlobal && o.hostname == "" {
-		if err := localHostKeyError(o.key, o.value, localCfg); err != nil {
+		if err := localHostKeyError(o.key, o.value); err != nil {
 			return err
 		}
 	}
@@ -188,7 +188,7 @@ func (o *options) clearStaleOAuth2Config(cfg config.Config) error {
 // localHostKeyError refuses host keys without --host or --global rather than
 // routing them, which would widen a value meant for one repository to every
 // host or directory.
-func localHostKeyError(key, value string, local *config.LocalConfig) error {
+func localHostKeyError(key, value string) error {
 	var msg string
 	switch {
 	case config.IsPerHostKey(key):
@@ -206,20 +206,5 @@ func localHostKeyError(key, value string, local *config.LocalConfig) error {
 	default:
 		return nil
 	}
-	if hasLocalValue(local, key) {
-		msg += "\n  The value in this repository's .git/glab-cli/config.yml is ignored. To remove it, run: glab config edit --local"
-	}
 	return errors.New(msg + "\n  Run 'glab config set --help' for details")
-}
-
-func hasLocalValue(local *config.LocalConfig, key string) bool {
-	if local == nil {
-		return false
-	}
-	for _, k := range []string{key, config.ConfigKeyEquivalence(key)} {
-		if v, _ := local.GetStringValue(k); v != "" {
-			return true
-		}
-	}
-	return false
 }

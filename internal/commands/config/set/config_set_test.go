@@ -281,17 +281,15 @@ func TestConfigSet_HostKeyRefusedWithoutHostOrGlobal(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		args  string
-		local string
-		want  []string
+		name string
+		args string
+		want []string
 	}{
 		{name: "api_host", args: "api_host example.com", want: []string{"per-host setting", "--host <host>"}},
 		{name: "token", args: "token glpat-x", want: []string{"per-host setting", "glab config set token <value> --host <host>"}},
 		{name: "host", args: "host example.com", want: []string{"only in the global configuration", "glab auth login --hostname example.com"}},
 		{name: "host alias", args: "gitlab_host example.com", want: []string{"glab config set gitlab_host example.com --global"}},
 		{name: "empty host", args: `host ""`, want: []string{"glab auth login --hostname <host>", "export GITLAB_HOST=<host>"}},
-		{name: "stale local value", args: "api_host example.com", local: "api_host", want: []string{"is ignored", "glab config edit --local"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,9 +298,6 @@ func TestConfigSet_HostKeyRefusedWithoutHostOrGlobal(t *testing.T) {
 			cfg := config.NewBlankConfig()
 			local, err := cfg.Local()
 			require.NoError(t, err)
-			if tc.local != "" {
-				require.NoError(t, local.SetStringValue(tc.local, "stale.example.com"))
-			}
 			key := strings.Fields(tc.args)[0]
 			globalBefore, err := cfg.Get("", key)
 			require.NoError(t, err)
@@ -316,9 +311,7 @@ func TestConfigSet_HostKeyRefusedWithoutHostOrGlobal(t *testing.T) {
 			assert.NotContains(t, err.Error(), "glpat-x")
 
 			localAfter, _ := local.GetStringValue(config.ConfigKeyEquivalence(key))
-			if tc.local == "" {
-				assert.Empty(t, localAfter, "nothing is written to the local file")
-			}
+			assert.Empty(t, localAfter, "nothing is written to the local file")
 			globalAfter, err := cfg.Get("", key)
 			require.NoError(t, err)
 			assert.Equal(t, globalBefore, globalAfter, "nothing is written to the global file")

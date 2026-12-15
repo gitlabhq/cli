@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/adrg/xdg"
@@ -156,6 +157,29 @@ func checkForDuplicateConfigs(out io.Writer) {
 	}
 }
 
+// warnIgnoredLocalHostKeys warns about host keys in the repository's local
+// config: GetWithSource ignores them, so a token there no longer authenticates.
+func warnIgnoredLocalHostKeys(cfg Config, out io.Writer) {
+	local, err := cfg.Local()
+	if err != nil || local.Empty() {
+		return
+	}
+	var ignored []string
+	for i := 0; i+1 < len(local.Root.Content); i += 2 {
+		key, value := local.Root.Content[i].Value, local.Root.Content[i+1]
+		// A copied global file nests per-host keys under hosts:, ignored too.
+		if (IsHostKey(key) || key == "hosts") && (value.Value != "" || len(value.Content) > 0) {
+			ignored = append(ignored, key)
+		}
+	}
+	if len(ignored) == 0 {
+		return
+	}
+	slices.Sort(ignored)
+	fmt.Fprintf(out, "Warning: glab ignores %s in %s. A repository's local configuration can't set host or per-host keys.\n", strings.Join(ignored, ", "), LocalConfigFile())
+	fmt.Fprintf(out, "  To remove them, run `glab config edit --local`. If you didn't add them, don't copy them to your global configuration. To use a different token in this repository, set GITLAB_TOKEN or GLAB_CONFIG_DIR.\n")
+}
+
 // Init initialises and returns the cached configuration
 func Init() (Config, error) {
 	if cachedConfig != nil || configError != nil {
@@ -174,6 +198,9 @@ func Init() (Config, error) {
 	checkForDuplicateConfigs(os.Stderr)
 
 	cachedConfig, configError = ParseDefaultConfig()
+	if cachedConfig != nil {
+		warnIgnoredLocalHostKeys(cachedConfig, os.Stderr)
+	}
 
 	if os.IsNotExist(configError) {
 		// A fresh config is seeded from the current schema defaults
