@@ -40,6 +40,44 @@ import (
 func telemetryServer(t *testing.T, opts ...cmdtest.FactoryOption) (cmdutils.Factory, func() []trackEventOptions) {
 	t.Helper()
 
+	f, sent, _ := instanceTelemetryServer(t, http.StatusOK, `{"version":"19.6.0-ee"}`, opts...)
+	return f, sent
+}
+
+// instanceTelemetryServer is telemetryServer for a self-managed instance whose
+// GET /metadata answers with versionStatus and versionBody, or closes the
+// connection without an answer when versionStatus is 0. The returned
+// function counts the version requests.
+func instanceTelemetryServer(t *testing.T, versionStatus int, versionBody string, opts ...cmdtest.FactoryOption) (cmdutils.Factory, func() []trackEventOptions, func() int) {
+	t.Helper()
+
+	return newTelemetryTestServer(t, false, versionStatus, versionBody, opts...)
+}
+
+// gitlabComTelemetryServer is instanceTelemetryServer for gitlab.com: the
+// client's host is gitlab.com, and its requests go to the test server.
+func gitlabComTelemetryServer(t *testing.T, opts ...cmdtest.FactoryOption) (cmdutils.Factory, func() []trackEventOptions, func() int) {
+	t.Helper()
+
+	return newTelemetryTestServer(t, true, http.StatusOK, `{"version":"19.6.0-ee"}`, opts...)
+}
+
+type redirectTransport struct {
+	host string
+	next http.RoundTripper
+}
+
+func (rt redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Scheme = "http"
+	r.URL.Host = rt.host
+	r.Host = rt.host
+	return rt.next.RoundTrip(r)
+}
+
+func newTelemetryTestServer(t *testing.T, gitlabCom bool, versionStatus int, versionBody string, opts ...cmdtest.FactoryOption) (cmdutils.Factory, func() []trackEventOptions, func() int) {
+	t.Helper()
+
 	// Recorded rather than asserted in the handler: it runs on the server's
 	// goroutine, where require must not be called.
 	type recorded struct {
@@ -51,8 +89,29 @@ func telemetryServer(t *testing.T, opts ...cmdtest.FactoryOption) (cmdutils.Fact
 
 	var mu sync.Mutex
 	var seen []recorded
+	var versionRequests int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v4/metadata" {
+			mu.Lock()
+			versionRequests++
+			mu.Unlock()
+
+			if versionStatus == 0 {
+				// No answer at all, as when the instance can't be reached.
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(versionStatus)
+			_, _ = w.Write([]byte(versionBody))
+			return
+		}
+
 		var body trackEventOptions
 		err := json.NewDecoder(r.Body).Decode(&body)
 
@@ -67,26 +126,36 @@ func telemetryServer(t *testing.T, opts ...cmdtest.FactoryOption) (cmdutils.Fact
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	ios, _, _, _ := cmdtest.TestIOStreams(cmdtest.WithTestIOStreamsAsTTY(true))
-	// The default base URL is https; the test server speaks http.
-	client := cmdtest.NewTestApiClient(t, srv.Client(), "token", host, api.WithBaseURL(srv.URL+"/api/v4"))
+	var client *api.Client
+	if gitlabCom {
+		httpClient := &http.Client{Transport: redirectTransport{host: host, next: srv.Client().Transport}}
+		client = cmdtest.NewTestApiClient(t, httpClient, "token", "gitlab.com")
+	} else {
+		// The default base URL is https; the test server speaks http.
+		client = cmdtest.NewTestApiClient(t, srv.Client(), "token", host, api.WithBaseURL(srv.URL+"/api/v4"))
+	}
 
 	factoryOpts := append([]cmdtest.FactoryOption{cmdtest.WithGitLabClient(client.Lab())}, opts...)
 
 	return cmdtest.NewTestFactory(ios, factoryOpts...), func() []trackEventOptions {
-		t.Helper()
+			t.Helper()
 
-		mu.Lock()
-		defer mu.Unlock()
+			mu.Lock()
+			defer mu.Unlock()
 
-		events := make([]trackEventOptions, 0, len(seen))
-		for _, rec := range seen {
-			require.NoError(t, rec.err, "telemetry body must be valid JSON")
-			require.Equal(t, http.MethodPost, rec.method)
-			require.Equal(t, "/api/v4/usage_data/track_event", rec.path)
-			events = append(events, rec.body)
+			events := make([]trackEventOptions, 0, len(seen))
+			for _, rec := range seen {
+				require.NoError(t, rec.err, "telemetry body must be valid JSON")
+				require.Equal(t, http.MethodPost, rec.method)
+				require.Equal(t, "/api/v4/usage_data/track_event", rec.path)
+				events = append(events, rec.body)
+			}
+			return events
+		}, func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return versionRequests
 		}
-		return events
-	}
 }
 
 func Test_sendTelemetryData(t *testing.T) {
