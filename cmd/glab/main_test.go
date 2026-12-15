@@ -132,8 +132,19 @@ func TestGlabExitCodes(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	// Telemetry caches instance versions in ~/.cache/glab-cli. The
+	// TestGlabExitCodes child exits before cleanup, so it uses its parent's
+	// isolated directories and only its own GLAB_CONFIG_DIR.
+	cleanup := func() {}
+	if os.Getenv("GLAB_TEST_EXIT_CODES_CHILD") != "1" {
+		cleanup = cmdtest.IsolateConfig()
+	}
 	goleak.VerifyTestMain(m,
 		goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"), // HTTP keep-alive connections
+		goleak.Cleanup(func(code int) {
+			cleanup()
+			os.Exit(code)
+		}),
 	)
 }
 

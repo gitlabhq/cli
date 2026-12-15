@@ -16,6 +16,7 @@ import (
 	apiCmd "gitlab.com/gitlab-org/cli/internal/commands/api"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
+	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/utils"
 )
 
@@ -149,8 +150,14 @@ func sendTelemetryData(f cmdutils.Factory, cmd *cobra.Command) {
 	// Not cmd.Context(): that is already cancelled if the command was interrupted.
 	ctx, cancel := context.WithTimeout(context.Background(), telemetrySendTimeout)
 	defer cancel()
+	options := telemetryRequestOptions(ctx)
 
-	if err := trackEvent(client, event, telemetryRequestOptions(ctx)...); err != nil {
+	// gitlab.com always runs the latest event definition.
+	if glinstance.IsSelfHosted(client.BaseURL().Host) && !filterForInstance(event, instanceVersion(client, options...)) {
+		return
+	}
+
+	if err := trackEvent(client, event, options...); err != nil {
 		dbg.Debug("Could not send telemetry data: ", err.Error())
 	}
 }
