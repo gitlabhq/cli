@@ -4,6 +4,7 @@ package artifactcentral
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -39,9 +40,9 @@ func TestTokenCache_RoundTrip(t *testing.T) {
 
 	require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: now.Add(time.Hour)}))
 
-	got, _, ok := cache.GetAttributed("registry.example.com", "42", now)
+	got, ok := cache.GetAttributed("registry.example.com", "42", now)
 	require.True(t, ok)
-	assert.Equal(t, "secret-token", got)
+	assert.Equal(t, "secret-token", got.Token)
 }
 
 func TestTokenCache_PutReplacesAnEntry(t *testing.T) {
@@ -51,9 +52,9 @@ func TestTokenCache_PutReplacesAnEntry(t *testing.T) {
 	require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "first", ExpiresAt: now.Add(time.Hour)}))
 	require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "second", ExpiresAt: now.Add(time.Hour)}))
 
-	got, _, ok := cache.GetAttributed("registry.example.com", "42", now)
+	got, ok := cache.GetAttributed("registry.example.com", "42", now)
 	require.True(t, ok)
-	assert.Equal(t, "second", got)
+	assert.Equal(t, "second", got.Token)
 	assert.Len(t, cacheFiles(t, dir), 1)
 }
 
@@ -87,7 +88,7 @@ func TestTokenCache_GetAttributedHitsWhilePutReplacesTheEntry(t *testing.T) {
 			finished = true
 		default:
 		}
-		if _, _, ok := cache.GetAttributed("registry.example.com", "42", now); !ok {
+		if _, ok := cache.GetAttributed("registry.example.com", "42", now); !ok {
 			misses++
 		}
 	}
@@ -133,9 +134,9 @@ func TestTokenCache_PutRejectsATokenThatExpiresWithinTheMargin(t *testing.T) {
 
 		require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: time.Now().Add(2 * CacheReuseMargin)}))
 
-		token, _, ok := cache.GetAttributed("registry.example.com", "42", time.Now())
+		got, ok := cache.GetAttributed("registry.example.com", "42", time.Now())
 		require.True(t, ok)
-		assert.Equal(t, "secret-token", token)
+		assert.Equal(t, "secret-token", got.Token)
 	})
 }
 
@@ -175,21 +176,21 @@ func TestTokenCache_GetAttributed(t *testing.T) {
 			cache, _ := newTestCache(t)
 			require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: now.Add(time.Hour), BuildAttribution: tc.attributed}))
 
-			token, attributed, ok := cache.GetAttributed("registry.example.com", "42", now)
+			got, ok := cache.GetAttributed("registry.example.com", "42", now)
 			require.True(t, ok)
-			assert.Equal(t, "secret-token", token)
-			assert.Equal(t, tc.wantAttributed, attributed)
+			assert.Equal(t, "secret-token", got.Token)
+			assert.Equal(t, tc.wantAttributed, got.BuildAttribution)
+			assert.WithinDuration(t, now.Add(time.Hour), got.ExpiresAt, time.Second)
 		})
 	}
 
 	t.Run("a miss reports no attribution", func(t *testing.T) {
 		cache, _ := newTestCache(t)
 
-		token, attributed, ok := cache.GetAttributed("registry.example.com", "42", now)
+		got, ok := cache.GetAttributed("registry.example.com", "42", now)
 
 		assert.False(t, ok)
-		assert.False(t, attributed)
-		assert.Empty(t, token)
+		assert.Nil(t, got)
 	})
 }
 
@@ -222,7 +223,7 @@ func TestTokenCache_SweepsStaleTempFiles(t *testing.T) {
 		}},
 		{name: "on Get", act: func(t *testing.T, cache *TokenCache) {
 			t.Helper()
-			_, _, ok := cache.GetAttributed("nothing.example.com", "1", now)
+			_, ok := cache.GetAttributed("nothing.example.com", "1", now)
 			assert.False(t, ok)
 		}},
 	}
@@ -263,8 +264,8 @@ func TestTokenCache_Expiry(t *testing.T) {
 		wantHit   bool
 	}{
 		{name: "an hour away", expiresAt: now.Add(time.Hour), wantHit: true},
-		{name: "just beyond the margin", expiresAt: now.Add(time.Minute + time.Second), wantHit: true},
-		{name: "exactly at the margin", expiresAt: now.Add(time.Minute)},
+		{name: "just beyond the margin", expiresAt: now.Add(CacheReuseMargin + time.Second), wantHit: true},
+		{name: "exactly at the margin", expiresAt: now.Add(CacheReuseMargin)},
 		{name: "inside the margin", expiresAt: now.Add(30 * time.Second)},
 		{name: "expired", expiresAt: now.Add(-time.Second)},
 	}
@@ -275,14 +276,14 @@ func TestTokenCache_Expiry(t *testing.T) {
 			require.NoError(t, os.MkdirAll(dir, 0o700))
 			writeCacheFile(t, cache, "registry.example.com", "42", cacheEntry{Registry: "registry.example.com", JobID: "42", Token: "secret-token", ExpiresAt: tc.expiresAt})
 
-			got, _, ok := cache.GetAttributed("registry.example.com", "42", now)
+			got, ok := cache.GetAttributed("registry.example.com", "42", now)
 
 			assert.Equal(t, tc.wantHit, ok)
 			if tc.wantHit {
-				assert.Equal(t, "secret-token", got)
+				assert.Equal(t, "secret-token", got.Token)
 				return
 			}
-			assert.Empty(t, got)
+			assert.Nil(t, got)
 		})
 	}
 }
@@ -292,8 +293,8 @@ func TestTokenCache_DifferentKeysMiss(t *testing.T) {
 	now := time.Now()
 	require.NoError(t, cache.Put("registry.example.com", "42", &ExchangeResult{Token: "secret-token", ExpiresAt: now.Add(time.Hour)}))
 
-	_, _, otherJob := cache.GetAttributed("registry.example.com", "43", now)
-	_, _, otherRegistry := cache.GetAttributed("other.example.com", "42", now)
+	_, otherJob := cache.GetAttributed("registry.example.com", "43", now)
+	_, otherRegistry := cache.GetAttributed("other.example.com", "42", now)
 
 	assert.False(t, otherJob)
 	assert.False(t, otherRegistry)
@@ -302,7 +303,7 @@ func TestTokenCache_DifferentKeysMiss(t *testing.T) {
 func TestTokenCache_NothingStoredMisses(t *testing.T) {
 	cache, _ := newTestCache(t)
 
-	_, _, ok := cache.GetAttributed("registry.example.com", "42", time.Now())
+	_, ok := cache.GetAttributed("registry.example.com", "42", time.Now())
 
 	assert.False(t, ok)
 }
@@ -324,7 +325,7 @@ func TestTokenCache_MismatchedContentMisses(t *testing.T) {
 			require.NoError(t, os.MkdirAll(dir, 0o700))
 			writeCacheFile(t, cache, "registry.example.com", "42", tc.entry)
 
-			_, _, ok := cache.GetAttributed("registry.example.com", "42", now)
+			_, ok := cache.GetAttributed("registry.example.com", "42", now)
 
 			assert.False(t, ok)
 		})
@@ -352,7 +353,7 @@ func TestTokenCache_SweepsExpiredAndCorruptEntries(t *testing.T) {
 		}},
 		{name: "on Get", act: func(t *testing.T, cache *TokenCache) {
 			t.Helper()
-			_, _, ok := cache.GetAttributed("nothing.example.com", "1", now)
+			_, ok := cache.GetAttributed("nothing.example.com", "1", now)
 			assert.False(t, ok)
 		}},
 	}
@@ -385,7 +386,7 @@ func TestTokenCache_Delete(t *testing.T) {
 	require.NoError(t, cache.Delete("registry.example.com", "42"))
 	require.NoError(t, cache.Delete("registry.example.com", "42"), "deleting an absent entry is not an error")
 
-	_, _, ok := cache.GetAttributed("registry.example.com", "42", now)
+	_, ok := cache.GetAttributed("registry.example.com", "42", now)
 	assert.False(t, ok)
 }
 
@@ -409,4 +410,24 @@ func TestJobID(t *testing.T) {
 
 	t.Setenv(ciJobIDEnv, "1234")
 	assert.Equal(t, "1234", JobID())
+}
+
+func TestIsCIServerHost(t *testing.T) {
+	f := newFakeExchange(t, http.StatusCreated, http.StatusCreated)
+
+	t.Run("the CI_SERVER_URL host", func(t *testing.T) {
+		assert.True(t, IsCIServerHost(f.Host, f.cfg, "glab-test"))
+	})
+
+	t.Run("another host", func(t *testing.T) {
+		t.Setenv("CI_SERVER_URL", "http://gitlab.other.example.com")
+
+		assert.False(t, IsCIServerHost(f.Host, f.cfg, "glab-test"))
+	})
+
+	t.Run("CI_SERVER_URL unset", func(t *testing.T) {
+		t.Setenv("CI_SERVER_URL", "")
+
+		assert.False(t, IsCIServerHost(f.Host, f.cfg, "glab-test"))
+	})
 }

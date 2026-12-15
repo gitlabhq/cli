@@ -177,10 +177,10 @@ func DefaultHostname(fallback string) string {
 	return u.Host
 }
 
-// jobDuration returns the lifetime a job's token should have: CI_JOB_TIMEOUT
+// JobDuration returns the lifetime a job's token should have: CI_JOB_TIMEOUT
 // when it is a whole number of seconds below MaxDuration, and MaxDuration
 // otherwise.
-func jobDuration() time.Duration {
+func JobDuration() time.Duration {
 	seconds, err := strconv.ParseUint(os.Getenv(ciJobTimeoutEnv), 10, 64)
 	if err != nil || seconds == 0 || seconds >= uint64(MaxDuration/time.Second) {
 		return MaxDuration
@@ -208,13 +208,8 @@ func TokenFromEnv(host string, cfg config.Config, userAgent string, now time.Tim
 	if os.Getenv(TokenEnv) == "" {
 		return nil, false
 	}
-	bare, err := NewBareClient(host, cfg, userAgent)
-	if err != nil {
-		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
-		return nil, false
-	}
-	if err := checkCIServer(bare, sameServerIgnoringScheme); err != nil {
-		dbg.Debugf("%s is ignored: %v", TokenEnv, err)
+	if !IsCIServerHost(host, cfg, userAgent) {
+		dbg.Debugf("%s is ignored: %s is not the %s instance", TokenEnv, host, ciServerURLEnv)
 		return nil, false
 	}
 	result, state := envToken(now)
@@ -330,7 +325,7 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 		return obtainLegacy(ctx, o)
 	}
 
-	d := jobDuration()
+	d := JobDuration()
 	if o.DurationSet {
 		d = o.Duration
 	}

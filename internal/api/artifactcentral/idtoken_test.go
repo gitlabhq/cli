@@ -985,7 +985,7 @@ func TestJobDuration(t *testing.T) {
 		t.Run(tc.jobTimeout, func(t *testing.T) {
 			t.Setenv("CI_JOB_TIMEOUT", tc.jobTimeout)
 
-			assert.Equal(t, tc.want, jobDuration())
+			assert.Equal(t, tc.want, JobDuration())
 		})
 	}
 }

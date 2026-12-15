@@ -50,15 +50,21 @@ type Helper struct {
 	// one through. A zero-value Helper (as constructed by tests that only
 	// exercise config-driven paths) falls back to context.Background().
 	ctx context.Context
+	// cacheDir holds the tokens a CI/CD job's login cached. Empty means
+	// artifactcentral.DefaultTokenCacheDir.
+	cacheDir string
 }
 
 // Get fetches the glab auth token for registryURL. It tries Artifact Central
-// first; on any failure, it falls back to the container-registry path, using
-// that credential and logging the fall-through if the fallback succeeds. If
-// neither produces a credential, it prefers the Artifact Central error
-// whenever the domain was configured for it, since that names the actual
-// failure, where the container-registry path can only say the domain is
-// unassociated.
+// first. A failure marked as a noFallbackError (a strict-attribution miss, an
+// invalid ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION, or a config that cannot
+// be read in strict mode) is returned as is, without trying stored
+// credentials; any other failure falls back to the
+// container-registry path, using that credential and logging the fall-through
+// if the fallback succeeds. If neither produces a credential, it prefers the
+// Artifact Central error whenever the domain was configured for it, since that
+// names the actual failure, where the container-registry path can only say the
+// domain is unassociated.
 func (h *Helper) Get(registryURL string) (string, string, error) {
 	base := h.ctx
 	if base == nil {
@@ -73,6 +79,11 @@ func (h *Helper) Get(registryURL string) (string, string, error) {
 	}
 	if errors.Is(arErr, errNotArtifactRegistry) {
 		h.warnIfLegacyArtifactRegistryDomain(registryURL)
+	}
+
+	var noFallback *noFallbackError
+	if errors.As(arErr, &noFallback) {
+		return "", "", arErr
 	}
 
 	crUser, crToken, crErr := h.getContainerRegistryToken(registryURL)
