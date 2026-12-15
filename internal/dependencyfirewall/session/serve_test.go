@@ -328,6 +328,59 @@ func (rp *recordingProxy) Targets() []string {
 	return append([]string(nil), rp.targets...)
 }
 
+// Not parallel: Serve reads the process environment.
+func TestServeTrustsTheCAFilesTheJobsToolsAreGiven(t *testing.T) {
+	registryCert, registryCA := selfSignedServer(t)
+	registry := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	registry.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{registryCert}}
+	registry.StartTLS()
+	t.Cleanup(registry.Close)
+	caFile := filepath.Join(t.TempDir(), "company-ca.pem")
+	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: registryCA.Raw}), 0o600))
+
+	for _, c := range []struct {
+		name, variable string
+		wantOK         bool
+	}{
+		{name: "CURL_CA_BUNDLE", variable: "CURL_CA_BUNDLE", wantOK: true},
+		{name: "GIT_SSL_CAINFO", variable: "GIT_SSL_CAINFO", wantOK: true},
+		{name: "no CA variable"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, v := range []string{
+				"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+				"JAVA_HOME", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_ARGS", "MAVEN_BASEDIR",
+				"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "GRADLE_OPTS", "JAVA_OPTS",
+				"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PIP_CERT", "TWINE_CERT", "NODE_EXTRA_CA_CERTS", "npm_config_cafile", "NPM_CONFIG_CAFILE",
+				"YARN_CAFILE", "YARN_HTTPS_CA_FILE_PATH", "YARN_CA_FILE_PATH", "BUNDLE_SSL_CA_CERT", "CARGO_HTTP_CAINFO", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
+			} {
+				t.Setenv(v, "")
+			}
+			t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+			if c.variable != "" {
+				t.Setenv(c.variable, caFile)
+			}
+
+			p := startServe(t, t.TempDir())
+			resp, err := p.client.Get(registry.URL + "/ping")
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			log := p.stop()
+
+			if c.wantOK {
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				return
+			}
+			require.Error(t, err, "an untrusted registry must not be fetched")
+			assert.Contains(t, log, "x509: certificate signed by unknown authority")
+		})
+	}
+}
+
 type servedProxy struct {
 	client *http.Client
 	// listeners and notices are the daemon's state files, read as soon as

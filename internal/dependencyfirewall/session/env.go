@@ -230,7 +230,8 @@ func writeCAPEM(path string, ca *x509.Certificate) error {
 }
 
 // callerBundleEnvVars names the environment variables whose values point at a
-// caller's existing CA bundle, so WriteMergedBundle can fold those anchors in.
+// caller's existing CA bundle, so WriteMergedBundle can fold those anchors in
+// and the daemon trusts them on registry connections.
 var callerBundleEnvVars = []string{
 	"REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "PIP_CERT",
 	"NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "CARGO_HTTP_CAINFO",
@@ -238,7 +239,8 @@ var callerBundleEnvVars = []string{
 }
 
 // CallerBundlePaths returns the non-empty values of callerBundleEnvVars from
-// env ("KEY=value" strings), for seeding WriteMergedBundle.
+// env ("KEY=value" strings), for seeding WriteMergedBundle and the daemon's
+// registry roots.
 func CallerBundlePaths(env []string) []string {
 	want := map[string]struct{}{}
 	for _, k := range callerBundleEnvVars {
