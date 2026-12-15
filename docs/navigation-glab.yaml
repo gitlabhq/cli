@@ -10,6 +10,11 @@
       url: 'cli/alias/list/'
     - title: glab alias set
       url: 'cli/alias/set/'
+- title: glab analytics
+  url: 'cli/analytics/'
+  submenu:
+    - title: glab analytics query
+      url: 'cli/analytics/query/'
 - title: glab api
   url: 'cli/api/'
 - title: glab artifact-central
