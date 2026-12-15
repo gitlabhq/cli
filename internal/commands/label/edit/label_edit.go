@@ -90,7 +90,7 @@ func NewCmdEdit(f cmdutils.Factory) *cobra.Command {
 	_ = LabelUpdateCmd.MarkFlagRequired("label-id")
 
 	LabelUpdateCmd.Flags().StringP("new-name", "n", "", "The new name of the label.")
-	LabelUpdateCmd.Flags().StringP("color", "c", "", "The color of the label given in 6-digit hex notation with leading ‘#’ sign.")
+	LabelUpdateCmd.Flags().StringP("color", "c", "", "The color of the label given in 6-digit hex notation with leading '#' sign.")
 	LabelUpdateCmd.MarkFlagsOneRequired("new-name", "color")
 	LabelUpdateCmd.Flags().StringP("description", "d", "", "Label description.")
 	LabelUpdateCmd.Flags().IntP("priority", "p", 0, "Label priority.")

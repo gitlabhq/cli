@@ -39,7 +39,7 @@ glab label edit --label-id 1234 --color "#FF0000" --description "Top priority" -
 ## Options
 
 ```plaintext
-  -c, --color string         The color of the label given in 6-digit hex notation with leading ‘#’ sign.
+  -c, --color string         The color of the label given in 6-digit hex notation with leading '#' sign.
   -d, --description string   Label description.
   -l, --label-id int         The label ID we are updating.
   -n, --new-name string      The new name of the label.

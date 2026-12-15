@@ -30,7 +30,7 @@ Use --merged to skip the per-branch merge request lookup and instead
 rely on `git branch --merged` to decide which branches to delete.
 The default branch and protected branches are still fetched from
 GitLab in this mode. Falling back to Git is faster, but only detects
-fast-forward merges — squash and rebase merges look like distinct
+fast-forward merges. Squash and rebase merges look like distinct
 commits to Git and will not be reported as merged.
 
 ```plaintext
