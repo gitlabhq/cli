@@ -237,8 +237,6 @@ type fileConfig struct {
 	// any. Retained so Reload() re-merges the same local overrides.
 	localPath                 string
 	customHeaderCommandValues sync.Map
-	// loggedIgnoredLocalKeys limits the ignored-local-key debug line to once per key.
-	loggedIgnoredLocalKeys sync.Map
 }
 
 func (c *fileConfig) Root() *yaml.Node {
@@ -356,8 +354,6 @@ func (c *fileConfig) GetWithSource(hostname, key string, searchENVVars bool) (st
 	if !skipLocal {
 		l, _ := c.Local()
 		value, err = l.GetStringValue(key)
-	} else if IsHostKey(key) {
-		c.logIgnoredLocalHostKey(key)
 	}
 
 	if skipLocal || (err != nil && isNotFoundError(err)) || value == "" {
@@ -379,20 +375,6 @@ func (c *fileConfig) GetWithSource(hostname, key string, searchENVVars bool) (st
 	}
 
 	return value, source, cfgError
-}
-
-func (c *fileConfig) logIgnoredLocalHostKey(key string) {
-	if _, logged := c.loggedIgnoredLocalKeys.Load(key); logged {
-		return
-	}
-	l, _ := c.Local()
-	if l == nil {
-		return
-	}
-	if ignored, _ := l.GetStringValue(key); ignored != "" {
-		c.loggedIgnoredLocalKeys.Store(key, struct{}{})
-		dbg.Debugf("config: ignoring %s in .git/glab-cli/config.yml: a repository's local configuration cannot configure a host", key)
-	}
 }
 
 // isKeyringEligibleKey returns true if the key can be stored in keyring

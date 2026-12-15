@@ -3,10 +3,8 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1269,35 +1267,6 @@ func Test_GetWithSource_HostKeySkipsLocalConfig(t *testing.T) {
 			}
 		})
 	}
-}
-
-func Test_GetWithSource_LogsIgnoredLocalHostKeyOnce(t *testing.T) {
-	t.Setenv("DEBUG", "")
-	require.NoError(t, os.Unsetenv("DEBUG"))
-	t.Setenv("GLAB_DEBUG", "true")
-	var buf bytes.Buffer
-	prevOut, prevFlags := log.Writer(), log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	t.Cleanup(func() {
-		log.SetOutput(prevOut)
-		log.SetFlags(prevFlags)
-	})
-
-	cfg := NewBlankConfig()
-	local, err := cfg.Local()
-	require.NoError(t, err)
-	require.NoError(t, local.SetStringValue("api_host", "local.example.com"))
-
-	for range 2 {
-		_, _, err = cfg.GetWithSource("", "api_host", false)
-		require.NoError(t, err)
-	}
-	_, _, err = cfg.GetWithSource("", "ca_cert", false)
-	require.NoError(t, err)
-
-	assert.Equal(t, 1, strings.Count(buf.String(), "config: ignoring api_host in .git/glab-cli/config.yml"), buf.String())
-	assert.NotContains(t, buf.String(), "ca_cert")
 }
 
 func Test_IsTrustedHost_IgnoresLocalHost(t *testing.T) {

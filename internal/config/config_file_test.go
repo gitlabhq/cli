@@ -822,3 +822,41 @@ func TestParseConfigFile_Permissions(t *testing.T) {
 		assert.Contains(t, err.Error(), "glab requires 600")
 	})
 }
+
+func Test_warnIgnoredLocalHostKeys(t *testing.T) {
+	tests := []struct {
+		name  string
+		local string
+		want  string
+	}{
+		{name: "no host keys", local: "git_protocol: ssh\n"},
+		{name: "empty values", local: "token: \"\"\napi_host:\n"},
+		{name: "empty hosts", local: "hosts: {}\n"},
+		{name: "empty list", local: "custom_headers: []\n"},
+		{name: "host keys", local: "git_protocol: ssh\ntoken: x\napi_host: local.example.com\n", want: "glab ignores api_host, token in"},
+		{name: "alias", local: "gitlab_host: local.example.com\n", want: "glab ignores gitlab_host in"},
+		{name: "nested hosts", local: "hosts:\n  gitlab.com:\n    token: x\n", want: "glab ignores hosts in"},
+		{name: "list value", local: "custom_headers:\n  - name: X-Foo\n    value: bar\n", want: "glab ignores custom_headers in"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewBlankConfig()
+			local, err := cfg.Local()
+			require.NoError(t, err)
+			var doc yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(tc.local), &doc))
+			*local.Root = *doc.Content[0]
+
+			var buf bytes.Buffer
+			warnIgnoredLocalHostKeys(cfg, &buf)
+			if tc.want == "" {
+				assert.Empty(t, buf.String())
+				return
+			}
+			assert.Contains(t, buf.String(), tc.want)
+			assert.Contains(t, buf.String(), "glab config edit --local")
+			assert.NotContains(t, buf.String(), "--host")
+			assert.NotContains(t, buf.String(), "git_protocol")
+		})
+	}
+}

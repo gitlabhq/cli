@@ -29,7 +29,7 @@ Configure `glab` at different levels: system-wide, globally (per-user), locally 
 - **The current repository**: run `glab config set git_protocol ssh` in any folder in a Git repository.
   - The local configuration file is available at `.git/glab-cli/config.yml` in the current working Git directory.
   - The local configuration can't set `host` or per-host keys, such as `token`, `api_host`, `ca_cert`, or `skip_tls_verify`.
-    `glab` ignores these keys in the local file. Set them with `--host` or `--global` instead.
+    `glab` ignores these keys in the local file. Set per-host keys with `--host`, and `host` with `--global`.
   - To use a different token in some repositories, set `GITLAB_TOKEN` or `GLAB_CONFIG_DIR` for those directories.
 - **Per host**: run `glab config set git_protocol ssh --host gitlab.example.org`, changing
   the `--host` parameter to meet your needs.
