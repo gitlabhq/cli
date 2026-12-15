@@ -9,6 +9,7 @@ import (
 
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	aliasCmd "gitlab.com/gitlab-org/cli/internal/commands/alias"
+	analyticsCmd "gitlab.com/gitlab-org/cli/internal/commands/analytics"
 	apiCmd "gitlab.com/gitlab-org/cli/internal/commands/api"
 	artifactCentralCmd "gitlab.com/gitlab-org/cli/internal/commands/artifactcentral"
 	attestationCmd "gitlab.com/gitlab-org/cli/internal/commands/attestation"
@@ -118,6 +119,7 @@ func NewCmdRoot(f cmdutils.Factory) *cobra.Command {
 	rootCmd.AddCommand(whatsnewCmd.NewCmd(f))
 	rootCmd.AddCommand(authCmd.NewCmdAuth(f))
 
+	rootCmd.AddCommand(analyticsCmd.NewCmd(f))
 	rootCmd.AddCommand(apiCmd.NewCmdApi(f, nil))
 	rootCmd.AddCommand(artifactCentralCmd.NewCmd(f))
 	rootCmd.AddCommand(artifactCentralCmd.NewLegacyCmd(f))
