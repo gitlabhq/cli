@@ -70,7 +70,7 @@ Plan your diff boundaries before writing code. Earlier diffs (closer to main) ar
 - `glab stack save` — creates a **new** diff (new commit, new branch). Use when adding a new logical concern on top of what exists.
 - `glab stack amend` — modifies the diff you have **checked out**. Use when addressing review feedback or fixing a mistake in that diff.
 
-**Important:** If you navigate to an earlier diff and run `save` instead of `amend`, the CLI will warn you but still proceed — appending the new diff to the **end** of the stack, not inserting it at the current position. Always use `amend` when you've navigated to a specific diff to address feedback. Only use `save` from the last diff in the stack.
+**Important:** Once a stack has a saved diff, `save` requires you to be on the last diff's branch. It stops if you're on an earlier diff or a branch outside the stack. Run `glab stack last` before adding a new diff. To address feedback on an earlier diff, check out that diff and use `amend`.
 
 For precise control over which files go into a diff, stage with `git add <files>` first, then `glab stack save -m "..."`. For convenience, `-a` stages all tracked/modified files, and passing `.` stages everything including untracked files.
 
@@ -100,6 +100,8 @@ For precise control over which files go into a diff, stage with `git add <files>
 | Switch to a different stack | `glab stack switch <stack-name>` |
 
 ## Core workflow
+
+Each successful `save` checks out the new last diff. If you move to another branch between saves, run `glab stack last` before saving again.
 
 ```bash
 # 1. Create a stack for a feature

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ func NewCmdSaveStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetT
 		Short: `Save your changes as a new diff. (EXPERIMENTAL)`,
 		Long: heredoc.Docf(`
 			Adds a new diff to the end of the stack. It becomes a new merge request the next time you run %[1]sglab stack sync%[1]s.
+
+			For an existing stack, save from its last diff. Use %[1]sglab stack last%[1]s to switch to it.
 
 			To add your changes to the diff you have checked out instead, use %[1]sglab stack amend%[1]s.
 		`, "`") + text.ExperimentalString,
@@ -61,6 +64,33 @@ func NewCmdSaveStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetT
 				return fmt.Errorf("could not save: %w", err)
 			}
 
+			title, err := git.GetCurrentStackTitle()
+			if err != nil {
+				return fmt.Errorf("error running Git command: %w", err)
+			}
+
+			stack, err := git.GatherStackRefs(title)
+			if err != nil {
+				return fmt.Errorf("error getting refs from file system: %w", err)
+			}
+
+			if !stack.Empty() {
+				branch, err := git.CurrentBranch()
+				if errors.Is(err, git.ErrNotOnAnyBranch) {
+					return fmt.Errorf("cannot save a new diff: %w. Run `glab stack last` before saving", err)
+				}
+				if err != nil {
+					return fmt.Errorf("error checking the current branch: %w", err)
+				}
+				if branch != stack.Last().Branch {
+					message := "cannot save a new diff from %q. Run `glab stack last` to switch to %q before saving"
+					if slices.Contains(stack.Branches(), branch) {
+						message += ", or use `glab stack amend` to edit the current diff"
+					}
+					return fmt.Errorf(message, branch, stack.Last().Branch)
+				}
+			}
+
 			// a description is required, so ask if one is not provided
 			if description == "" {
 				description, err = promptForCommit(cmd.Context(), f, getText, "")
@@ -75,24 +105,6 @@ func NewCmdSaveStack(f cmdutils.Factory, gr git.GitRunner, getText cmdutils.GetT
 			err = addFiles(args[0:], stageAll)
 			if err != nil {
 				return fmt.Errorf("error adding files: %w", err)
-			}
-
-			title, err := git.GetCurrentStackTitle()
-			if err != nil {
-				return fmt.Errorf("error running Git command: %w", err)
-			}
-
-			stack, err := git.GatherStackRefs(title)
-			if err != nil {
-				return fmt.Errorf("error getting refs from file system: %w", err)
-			}
-
-			if !stack.Empty() {
-				currentRef, err := git.CurrentStackRefFromCurrentBranch(title)
-				if err == nil && !currentRef.Empty() && !currentRef.IsLast() {
-					color := f.IO().Color()
-					f.IO().LogErrorf("%s warning: you are not on the last diff of the stack. Consider using 'glab stack amend' to modify the diff you have checked out. New changes will be appended to the end of the stack.\n", color.WarnIcon())
-				}
 			}
 
 			author, err := git.GitUserName()

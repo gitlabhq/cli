@@ -52,6 +52,139 @@ type TestRef struct {
 	state string
 }
 
+func TestSyncMergeRequestTargets(t *testing.T) {
+	const lowerURL = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"
+	const upperURL = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/2"
+	lower := git.StackRef{SHA: "lower", Branch: "layer-a", Next: "upper", MR: lowerURL}
+	upper := git.StackRef{SHA: "upper", Branch: "layer-b", Prev: "lower", MR: upperURL}
+	lowerMR := gitlab.BasicMergeRequest{IID: 1, ProjectID: 20, TargetProjectID: 21, State: "opened", WebURL: lowerURL, SourceBranch: lower.Branch, TargetBranch: "old-base"}
+	upperMR := gitlab.BasicMergeRequest{IID: 2, ProjectID: 20, State: "opened", WebURL: upperURL, SourceBranch: upper.Branch, TargetBranch: "main"}
+	correctTarget := upperMR
+	correctTarget.TargetBranch = lower.Branch
+	closedMR := upperMR
+	closedMR.State = "closed"
+	unrelatedMR := upperMR
+	unrelatedMR.IID, unrelatedMR.WebURL = lowerMR.IID, lowerMR.WebURL
+	differentSource := upperMR
+	differentSource.SourceBranch = "different-branch"
+	updateErr := errors.New("target branch is unavailable")
+	lookupErr := errors.New("cannot contact target project")
+	for _, tc := range []struct {
+		name                  string
+		ref                   git.StackRef
+		mr                    gitlab.BasicMergeRequest
+		skipPush              bool
+		notBasedOnPredecessor bool
+		want                  string
+		updateErr             error
+		lookupErr             error
+	}{
+		{name: "retarget first diff to the base", ref: lower, mr: lowerMR, want: "main"},
+		{name: "skip deleted base", ref: lower, mr: lowerMR, lookupErr: gitlab.ErrNotFound},
+		{name: "surface base lookup error", ref: lower, mr: lowerMR, lookupErr: lookupErr},
+		{name: "retarget later diff to its predecessor", ref: upper, mr: upperMR, want: lower.Branch},
+		{name: "skip already correct target", ref: upper, mr: correctTarget},
+		{name: "skip closed merge request", ref: upper, mr: closedMR},
+		{name: "skip another merge request returned for the branch", ref: upper, mr: unrelatedMR},
+		{name: "skip merge request on another source branch", ref: upper, mr: differentSource},
+		{name: "skip writes in local sync", ref: upper, mr: upperMR, skipPush: true},
+		{name: "skip a branch outside its predecessor history", ref: upper, mr: upperMR, notBasedOnPredecessor: true},
+		{name: "surface update failure", ref: upper, mr: upperMR, want: lower.Branch, updateErr: updateErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git.InitGitRepoWithCommit(t)
+			stack := git.Stack{Title: "test-stack", Refs: map[string]git.StackRef{lower.SHA: lower, upper.SHA: upper}}
+			_, err := git.AddStackRefDir(stack.Title)
+			require.NoError(t, err)
+			require.NoError(t, git.AddStackBaseBranch(stack.Title, "main"))
+			gr := git.NewGitCommand(nil)
+			_, err = gr.Git("branch", lower.Branch)
+			require.NoError(t, err)
+			_, err = gr.Git("branch", upper.Branch)
+			require.NoError(t, err)
+			if tc.notBasedOnPredecessor {
+				_, err = gr.Git("checkout", lower.Branch)
+				require.NoError(t, err)
+				_, err = gr.Git("commit", "--allow-empty", "-m", "advance predecessor")
+				require.NoError(t, err)
+			}
+			client := gitlabtesting.NewTestClient(t)
+			_, opts := setupTestFactory(t, client)
+			opts.labClient = client.Client
+			opts.skipPush = tc.skipPush
+			if tc.ref.IsFirst() {
+				client.MockBranches.EXPECT().GetBranch(tc.mr.TargetProjectID, "main", gomock.Any()).Return(nil, nil, tc.lookupErr)
+			}
+			if tc.want != "" {
+				client.MockMergeRequests.EXPECT().UpdateMergeRequest(tc.mr.ProjectID, tc.mr.IID, &gitlab.UpdateMergeRequestOptions{
+					TargetBranch: new(tc.want),
+				}, gomock.Any()).Return(nil, nil, tc.updateErr)
+			}
+			err = opts.syncMergeRequestTargets(t.Context(), &stack, map[string]*gitlab.MergeRequest{
+				tc.ref.SHA: {BasicMergeRequest: tc.mr},
+			}, gr)
+			if tc.notBasedOnPredecessor {
+				require.NoError(t, err)
+				return
+			}
+			if tc.updateErr != nil {
+				require.ErrorIs(t, err, tc.updateErr)
+				require.ErrorContains(t, err, `merge request !2 at "layer-a"`)
+				return
+			}
+			if errors.Is(tc.lookupErr, lookupErr) {
+				require.ErrorIs(t, err, lookupErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestSyncMergeRequestTargetsHonorsSkipMRRetarget(t *testing.T) {
+	t.Parallel()
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	client := gitlabtesting.NewTestClient(t)
+	opts := &options{io: ios, labClient: client.Client, skipMRRetargeting: true}
+	lower := git.StackRef{SHA: "lower", Branch: "layer-a", Next: "upper", MR: "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"}
+	upper := git.StackRef{SHA: "upper", Branch: "layer-b", Prev: "lower", MR: "https://gitlab.com/stack_guy/stackproject/-/merge_requests/2"}
+	stack := git.Stack{Title: "test-stack", Refs: map[string]git.StackRef{lower.SHA: lower, upper.SHA: upper}}
+	mr := gitlab.BasicMergeRequest{IID: 2, ProjectID: 20, State: "opened", WebURL: upper.MR, SourceBranch: upper.Branch, TargetBranch: "main"}
+
+	ctrl := gomock.NewController(t)
+	gr := git_testing.NewMockGitRunner(ctrl)
+	err := opts.syncMergeRequestTargets(t.Context(), &stack, map[string]*gitlab.MergeRequest{
+		upper.SHA: {BasicMergeRequest: mr},
+	}, gr)
+
+	require.NoError(t, err)
+}
+
+func TestSyncMergeRequestTargetsMergeBaseFailure(t *testing.T) {
+	t.Parallel()
+
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	client := gitlabtesting.NewTestClient(t)
+	opts := &options{io: ios, labClient: client.Client}
+	lower := git.StackRef{SHA: "lower", Branch: "layer-a", Next: "upper", MR: "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"}
+	upper := git.StackRef{SHA: "upper", Branch: "layer-b", Prev: "lower", MR: "https://gitlab.com/stack_guy/stackproject/-/merge_requests/2"}
+	stack := git.Stack{Title: "test-stack", Refs: map[string]git.StackRef{lower.SHA: lower, upper.SHA: upper}}
+	mr := gitlab.BasicMergeRequest{IID: 2, ProjectID: 20, State: "opened", WebURL: upper.MR, SourceBranch: upper.Branch, TargetBranch: "main"}
+	gitErr := errors.New("fatal: bad revision")
+
+	ctrl := gomock.NewController(t)
+	gr := git_testing.NewMockGitRunner(ctrl)
+	gr.EXPECT().Git("merge-base", "--is-ancestor", "--end-of-options", "refs/heads/layer-a", "refs/heads/layer-b").Return("", gitErr)
+
+	err := opts.syncMergeRequestTargets(t.Context(), &stack, map[string]*gitlab.MergeRequest{
+		upper.SHA: {BasicMergeRequest: mr},
+	}, gr)
+
+	require.ErrorIs(t, err, gitErr)
+	require.ErrorContains(t, err, "error checking whether layer-b is based on layer-a")
+}
+
 func setupTestFactory(t *testing.T, testClient *gitlabtesting.TestClient) (cmdutils.Factory, *options) {
 	t.Helper()
 
@@ -128,6 +261,11 @@ func TestNewCmdSyncStack_Flags(t *testing.T) {
 	assert.Equal(t, "false", skipMRCreationFlag.DefValue)
 	assert.Contains(t, skipMRCreationFlag.Usage, "merge requests")
 
+	skipMRRetargetingFlag := cmd.Flag("skip-mr-retargeting")
+	require.NotNil(t, skipMRRetargetingFlag)
+	assert.Equal(t, "false", skipMRRetargetingFlag.DefValue)
+	assert.Contains(t, skipMRRetargetingFlag.Usage, "target branches")
+
 	// Test --assignee flag exists
 	assigneeFlag := cmd.Flag("assignee")
 	require.NotNil(t, assigneeFlag)
@@ -162,6 +300,150 @@ func TestNewCmdSyncStack_MissingTemplate(t *testing.T) {
 	cmd.SetArgs([]string{"--template", "missing"})
 
 	require.ErrorContains(t, cmd.Execute(), `template "missing" not found`)
+}
+
+func TestStackSyncRetargetsAfterSuccessfulPush(t *testing.T) {
+	for _, pushErr := range []error{nil, errors.New("lease rejected")} {
+		name := "successful push permits retargeting"
+		if pushErr != nil {
+			name = "rejected push prevents retargeting"
+		}
+		t.Run(name, func(t *testing.T) {
+			git.InitGitRepoWithCommit(t)
+			const title = "test-stack"
+			const url = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"
+			const source = "layer-a"
+			require.NoError(t, git.SetCurrentStackTitle(title))
+			require.NoError(t, git.AddStackRefFile(title, git.StackRef{SHA: "first", Branch: source, MR: url}))
+			require.NoError(t, git.AddStackBaseBranch(title, "main"))
+
+			client := gitlabtesting.NewTestClient(t)
+			f, opts := setupTestFactory(t, client)
+			opts.updateBase = true
+			mr := gitlab.BasicMergeRequest{ProjectID: 20, TargetProjectID: 21, IID: 1, State: "opened", SourceBranch: source, TargetBranch: "old-base", WebURL: url}
+			client.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "stack_guy"}, nil, nil)
+			client.MockMergeRequests.EXPECT().ListProjectMergeRequests("stack_guy/stackproject", gomock.Any()).Return([]*gitlab.BasicMergeRequest{&mr}, nil, nil)
+			client.MockMergeRequests.EXPECT().GetMergeRequest("stack_guy/stackproject", mr.IID, gomock.Any()).Return(&gitlab.MergeRequest{BasicMergeRequest: mr}, nil, nil)
+
+			gr := git_testing.NewMockGitRunner(gomock.NewController(t))
+			pushed := false
+			gomock.InOrder(
+				gr.EXPECT().Git([]string{"fetch", "origin"}),
+				gr.EXPECT().Git([]string{"checkout", source}),
+				gr.EXPECT().Git([]string{"rebase", "--fork-point", "--update-refs", "origin/main"}),
+				gr.EXPECT().Git([]string{"checkout", source}),
+				gr.EXPECT().Git([]string{"status", "-uno"}).Return(NothingToCommit, nil),
+				gr.EXPECT().GitWithIO(gomock.Any(), gomock.Any(), []string{"push", "origin", "--force-with-lease", source}).
+					DoAndReturn(func(_, _ io.Writer, _ ...string) error {
+						pushed = pushErr == nil
+						return pushErr
+					}),
+			)
+			if pushErr == nil {
+				client.MockBranches.EXPECT().GetBranch(mr.TargetProjectID, "main", gomock.Any()).Return(nil, nil, nil)
+				client.MockMergeRequests.EXPECT().UpdateMergeRequest(mr.ProjectID, mr.IID, &gitlab.UpdateMergeRequestOptions{
+					TargetBranch: new("main"),
+				}, gomock.Any()).DoAndReturn(func(_ any, _ int64, _ *gitlab.UpdateMergeRequestOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.MergeRequest, *gitlab.Response, error) {
+					require.True(t, pushed)
+					return nil, nil, nil
+				})
+			}
+			err := opts.run(t.Context(), f, gr)
+			if pushErr != nil {
+				require.ErrorIs(t, err, pushErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestStackSyncRetargetsOpenMRAfterMergedDiffRemoval(t *testing.T) {
+	git.InitGitRepoWithCommit(t)
+	const title = "merged-stack"
+	const lowerBranch = "layer-a"
+	const upperBranch = "layer-b"
+	const lowerURL = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"
+	const upperURL = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/2"
+
+	require.NoError(t, git.SetCurrentStackTitle(title))
+	_, err := git.AddStackRefDir(title)
+	require.NoError(t, err)
+	require.NoError(t, git.AddStackRefFile(title, git.StackRef{SHA: "lower", Branch: lowerBranch, Next: "upper", MR: lowerURL}))
+	require.NoError(t, git.AddStackRefFile(title, git.StackRef{SHA: "upper", Branch: upperBranch, Prev: "lower", MR: upperURL}))
+	require.NoError(t, git.AddStackBaseBranch(title, "main"))
+
+	client := gitlabtesting.NewTestClient(t)
+	f, opts := setupTestFactory(t, client)
+	lowerMR := gitlab.BasicMergeRequest{IID: 1, ProjectID: 20, TargetProjectID: 21, State: "merged", WebURL: lowerURL, SourceBranch: lowerBranch, TargetBranch: "main"}
+	upperMR := gitlab.BasicMergeRequest{IID: 2, ProjectID: 20, TargetProjectID: 21, State: "opened", WebURL: upperURL, SourceBranch: upperBranch, TargetBranch: lowerBranch}
+
+	client.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "stack_guy"}, nil, nil)
+	client.MockMergeRequests.EXPECT().ListProjectMergeRequests("stack_guy/stackproject", gomock.Any()).
+		DoAndReturn(func(_ any, listOpts *gitlab.ListProjectMergeRequestsOptions, _ ...gitlab.RequestOptionFunc) ([]*gitlab.BasicMergeRequest, *gitlab.Response, error) {
+			if *listOpts.SourceBranch == lowerBranch {
+				return []*gitlab.BasicMergeRequest{&lowerMR}, nil, nil
+			}
+			require.Equal(t, upperBranch, *listOpts.SourceBranch)
+			return []*gitlab.BasicMergeRequest{&upperMR}, nil, nil
+		}).Times(2)
+	client.MockMergeRequests.EXPECT().GetMergeRequest("stack_guy/stackproject", gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ any, iid int64, _ *gitlab.GetMergeRequestsOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.MergeRequest, *gitlab.Response, error) {
+			if iid == lowerMR.IID {
+				return &gitlab.MergeRequest{BasicMergeRequest: lowerMR}, nil, nil
+			}
+			require.Equal(t, upperMR.IID, iid)
+			return &gitlab.MergeRequest{BasicMergeRequest: upperMR}, nil, nil
+		}).Times(2)
+	client.MockBranches.EXPECT().GetBranch(upperMR.TargetProjectID, "main", gomock.Any()).Return(nil, nil, nil)
+	client.MockMergeRequests.EXPECT().UpdateMergeRequest(upperMR.ProjectID, upperMR.IID, &gitlab.UpdateMergeRequestOptions{
+		TargetBranch: new("main"),
+	}, gomock.Any()).Return(nil, nil, nil)
+
+	ctrl := gomock.NewController(t)
+	gr := git_testing.NewMockGitRunner(ctrl)
+	gomock.InOrder(
+		gr.EXPECT().Git("fetch", "origin"),
+		gr.EXPECT().Git("checkout", lowerBranch),
+		gr.EXPECT().Git("status", "-uno").Return(NothingToCommit, nil),
+		gr.EXPECT().Git("checkout", "main"),
+		gr.EXPECT().Git("branch", "-D", lowerBranch),
+		gr.EXPECT().Git("checkout", upperBranch),
+		gr.EXPECT().Git("status", "-uno").Return(NothingToCommit, nil),
+	)
+
+	require.NoError(t, opts.run(t.Context(), f, gr))
+}
+
+func TestStackSyncSkipMRRetargeting(t *testing.T) {
+	git.InitGitRepoWithCommit(t)
+	const title = "skip-retargeting-stack"
+	const branch = "layer-a"
+	const url = "https://gitlab.com/stack_guy/stackproject/-/merge_requests/1"
+
+	require.NoError(t, git.SetCurrentStackTitle(title))
+	_, err := git.AddStackRefDir(title)
+	require.NoError(t, err)
+	require.NoError(t, git.AddStackRefFile(title, git.StackRef{SHA: "lower", Branch: branch, MR: url}))
+
+	client := gitlabtesting.NewTestClient(t)
+	f, opts := setupTestFactory(t, client)
+	opts.skipMRRetargeting = true
+	mr := gitlab.BasicMergeRequest{IID: 1, ProjectID: 20, TargetProjectID: 21, State: "opened", WebURL: url, SourceBranch: branch, TargetBranch: "old-base"}
+
+	client.MockUsers.EXPECT().CurrentUser(gomock.Any()).Return(&gitlab.User{Username: "stack_guy"}, nil, nil)
+	client.MockMergeRequests.EXPECT().ListProjectMergeRequests("stack_guy/stackproject", gomock.Any()).Return([]*gitlab.BasicMergeRequest{&mr}, nil, nil)
+	client.MockMergeRequests.EXPECT().GetMergeRequest("stack_guy/stackproject", mr.IID, gomock.Any()).Return(&gitlab.MergeRequest{BasicMergeRequest: mr}, nil, nil)
+
+	ctrl := gomock.NewController(t)
+	gr := git_testing.NewMockGitRunner(ctrl)
+	gomock.InOrder(
+		gr.EXPECT().Git("fetch", "origin"),
+		gr.EXPECT().Git("checkout", branch),
+		gr.EXPECT().Git("status", "-uno").Return(NothingToCommit, nil),
+	)
+
+	require.NoError(t, opts.run(t.Context(), f, gr))
 }
 
 func Test_stackSync(t *testing.T) {

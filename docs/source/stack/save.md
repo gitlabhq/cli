@@ -16,6 +16,8 @@ Save your changes as a new diff. (EXPERIMENTAL)
 
 Adds a new diff to the end of the stack. It becomes a new merge request the next time you run `glab stack sync`.
 
+For an existing stack, save from its last diff. Use `glab stack last` to switch to it.
+
 To add your changes to the diff you have checked out instead, use `glab stack amend`.
 
 This feature is an experiment and is not ready for production use.
