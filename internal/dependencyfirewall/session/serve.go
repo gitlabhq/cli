@@ -40,7 +40,7 @@ type ServeConfig struct {
 	StateDir  string // where addr/pid/proxy-ca.pem are written
 	// CACertPath is the ca_cert setting for the GitLab host, trusted for
 	// upstream registry connections alongside the system roots and the CA
-	// bundles named in the environment, as a per-command run does.
+	// files pm.UpstreamRootCAs lists, which go beyond a per-command run's.
 	CACertPath string
 	// ClientCertPath, ClientKeyPath and ClientCertPassword are glab's client_cert,
 	// client_key and client_cert_password for the GitLab host, presented to an
@@ -78,7 +78,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		}),
 		proxy.WithUpstreamFailureWarning(cfg.IO.LogErrorf),
 	}
-	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, cfg.IO.LogErrorf)
+	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, CallerBundlePaths(os.Environ()), cfg.IO.LogErrorf)
 	if err != nil {
 		return fmt.Errorf("failed to load registry CA certificates: %w", err)
 	}
