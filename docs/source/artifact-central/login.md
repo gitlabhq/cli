@@ -131,13 +131,16 @@ Token lifetime:
   so `--duration` does not apply. In a CI/CD job with an ID
   token, the command exchanges one token for the whole job instead,
   and `--duration` sets its lifetime. The default is the job's
-  timeout, and the maximum is 12 hours. In a CI/CD job with a valid
-  `ARTIFACT_CENTRAL_TOKEN` for the `CI_SERVER_URL` host,
-  the credential helper uses that token directly and exchanges
-  nothing, when it carries build attribution or build attribution
-  isn't required. It uses that token or the one the login cached
-  until 1 minute before it expires, then exchanges a fresh token, or
-  fails when build attribution is required. A pull or push still
+  timeout, and the maximum is 12 hours. In a CI/CD job, the
+  credential helper reuses a token the job already has for the
+  `CI_SERVER_URL` host and exchanges nothing:
+  `ARTIFACT_CENTRAL_TOKEN`, or the token a login in the job
+  cached. When it has both, it uses the one with build attribution,
+  or `ARTIFACT_CENTRAL_TOKEN` when both or neither carry it.
+  When build attribution is required, it never uses a token without
+  it. It reuses a token until 1 minute before it expires. Without
+  one to reuse, it exchanges a fresh token, or fails when build
+  attribution is required. A pull or push still
   running when its token expires fails partway, so the login warns
   when a `--duration` you set ends before the job's timeout.
 - `--dnf` requests a 12-hour token for the stored credential,
@@ -171,7 +174,7 @@ Token lifetime:
 
 In a CI/CD job, every login picks the first of these that applies:
 
-1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper, which uses this token directly for the `CI_SERVER_URL` host, when it carries build attribution or build attribution isn't required, until 1 minute before it expires.
+1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper, which uses this token for the `CI_SERVER_URL` host as described under Token lifetime.
 2. A token exchanged for the job's CI/CD ID token in `ARTIFACT_CENTRAL_ID_TOKEN`. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like `CI_JOB_TOKEN` and never print or log it. It is presented only to the instance in `CI_SERVER_URL`, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With `--docker`, the command caches this token under `CI_JOB_ID` in `~/.cache/glab-cli/artifact-registry-tokens`, and the credential helper reuses it as described under Token lifetime, so every pull and push until then carries the attribution. If the command can't cache the token, it prints a warning on stderr, and the helper exchanges a token with no build attribution.
 3. A token exchanged for `CI_JOB_TOKEN`, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With `--docker`, the command caches it the same way.
 

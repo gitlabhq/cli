@@ -119,6 +119,8 @@ hosts:
 }
 
 func TestHelper_getArtifactRegistryToken(t *testing.T) {
+	tokenexchangetest.ClearJobEnv(t)
+
 	t.Run("no host configured", func(t *testing.T) {
 		cfg := config.NewFromString(`
 ---
@@ -199,6 +201,7 @@ hosts:
 // helper runs as a subprocess that inherits the user's shell environment, so
 // a stray GITLAB_TOKEN must not decide which identity mints the token.
 func TestHelper_getArtifactRegistryToken_IgnoresEnvironmentToken(t *testing.T) {
+	tokenexchangetest.ClearJobEnv(t)
 	t.Setenv("GITLAB_TOKEN", "env-token")
 
 	srv, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
