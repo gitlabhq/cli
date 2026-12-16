@@ -48,6 +48,7 @@ func TestBuildJobEnvRoutesAndTrustsAdditively(t *testing.T) {
 	for _, k := range []string{"NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "BUNDLE_SSL_CA_CERT"} {
 		assert.Equal(t, "/state/ca-bundle.pem", m[k], k)
 	}
+	assert.NotContains(t, m, "TWINE_CERT", "a twine run that skips the proxy would lose the ca_cert in its .pypirc")
 
 	for _, k := range []string{"NO_PROXY", "no_proxy"} {
 		for _, host := range []string{"corp.internal", "localhost", "127.0.0.1", "::1", "0.0.0.0"} {
@@ -132,10 +133,11 @@ func TestCallerBundlePaths(t *testing.T) {
 	got := CallerBundlePaths([]string{
 		"SSL_CERT_FILE=/etc/corp.pem",
 		"BUNDLE_SSL_CA_CERT=/etc/bundler.pem",
+		"TWINE_CERT=/etc/twine.pem",
 		"REQUESTS_CA_BUNDLE=",
 		"PATH=/usr/bin",
 	})
-	assert.Equal(t, []string{"/etc/corp.pem", "/etc/bundler.pem"}, got)
+	assert.Equal(t, []string{"/etc/corp.pem", "/etc/bundler.pem", "/etc/twine.pem"}, got)
 }
 
 func TestShellExportsQuotesValues(t *testing.T) {

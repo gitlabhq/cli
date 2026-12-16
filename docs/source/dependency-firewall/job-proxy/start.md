@@ -24,6 +24,8 @@ By default, the job's shell doesn't get `HTTP_PROXY`, `HTTPS_PROXY`, `SSL_CERT_F
 
 In both scopes, `NO_PROXY` adds the GitLab instance, a Docker-in-Docker daemon, and loopback. If the runner sets `HTTPS_PROXY` for its own network, the job's requests to those hosts don't use the runner's proxy either.
 
+In both scopes, `twine` verifies certificates against the bundle in `REQUESTS_CA_BUNDLE` that the command gives it. A CA passed with `twine --cert` or set as `ca_cert` in `.pypirc` doesn't apply. Set a registry's CA in `TWINE_CERT` or `REQUESTS_CA_BUNDLE` instead. The command adds both to that bundle and trusts them on its own connections to the registry.
+
 In the default scope, the firewall doesn't check downloads made with `curl` or `wget`, or by a tool that has no wrapper and reads only `HTTPS_PROXY`, such as `pdm`. It also doesn't check `pip --isolated`, which ignores `PIP_PROXY`, or a package manager run by its full path, through a binstub such as `bin/bundle`, or as a Python module such as `python -m twine`, or one found through a version manager's shims or a Python virtual environment, such as `. .venv/bin/activate`, added to `PATH` after the `eval`.
 
 The firewall also doesn't check packages that `uv run`, `dotnet run`, `dotnet test`, or `dotnet watch` install on their own, or gems that `bundle exec` installs when Bundler's `auto_install` setting is on, so run `uv sync`, `dotnet restore`, or `bundle install` first.

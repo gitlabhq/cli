@@ -180,11 +180,7 @@ func TestProxyDoesNotFallBackToDirectWhenOutboundProxyRefuses(t *testing.T) {
 	corporate := startCorporateProxy(t, "corp", "secret")
 
 	p := startProxyThrough(t, upstream, corporate.URL(t, "corp", "wrong"))
-	resp, err := newClient(t, p).Get(upstream.URL + "/left-pad/-/left-pad-1.3.0.tgz")
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("expected the request to fail when the outbound proxy refuses it, got status %d", resp.StatusCode)
-	}
+	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -226,11 +222,7 @@ func TestProxyFailsWhenTLSOutboundProxyIsUntrusted(t *testing.T) {
 	corporate, _ := startTLSCorporateProxy(t, "corp", "secret", nil)
 
 	p := startProxyThrough(t, upstream, corporate.URL(t, "corp", "secret"))
-	resp, err := newClient(t, p).Get(upstream.URL + "/left-pad/-/left-pad-1.3.0.tgz")
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("expected the request to fail when the outbound proxy's certificate is untrusted, got status %d", resp.StatusCode)
-	}
+	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -287,13 +279,31 @@ func startWarningProxy(t *testing.T, outbound *url.URL, warn policy.Logf, upstre
 	return p
 }
 
-func getExpectingFailure(t *testing.T, client *http.Client, rawURL string) {
+func getExpectingBadGateway(t *testing.T, client *http.Client, rawURL string) {
 	t.Helper()
 	resp, err := client.Get(rawURL)
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("expected the request to %s to fail, got status %d", rawURL, resp.StatusCode)
-	}
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode, rawURL)
+	assert.Contains(t, resp.Status, "Dependency Firewall", "the 502 must not read as the registry's own answer")
+}
+
+func TestProxyAnswersBadGatewayWhenRegistryCutsItsResponse(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"name":`)
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+	warnings := &warningRecorder{}
+
+	p := startWarningProxy(t, nil, warnings.Logf, upstream)
+	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad")
+
+	assert.Len(t, warnings.Lines(), 1)
 }
 
 func TestProxyWarnsOncePerRegistryWhenUpstreamFails(t *testing.T) {
@@ -307,8 +317,8 @@ func TestProxyWarnsOncePerRegistryWhenUpstreamFails(t *testing.T) {
 
 	p := startWarningProxy(t, corporate.URL(t, "corp-user", "wrong-password"), warnings.Logf, upstream)
 	client := newClient(t, p)
-	getExpectingFailure(t, client, upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingFailure(t, client, upstream.URL+"/is-odd/-/is-odd-3.0.1.tgz")
+	getExpectingBadGateway(t, client, upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getExpectingBadGateway(t, client, upstream.URL+"/is-odd/-/is-odd-3.0.1.tgz")
 
 	lines := warnings.Lines()
 	require.Len(t, lines, 1, "repeated failures to one registry must warn once")
@@ -332,9 +342,9 @@ func TestProxyWarnsForEachFailingRegistry(t *testing.T) {
 
 	p := startWarningProxy(t, corporate.URL(t, "corp-user", "wrong-password"), warnings.Logf, first, second)
 	client := newClient(t, p)
-	getExpectingFailure(t, client, first.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingFailure(t, client, second.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingFailure(t, client, first.URL+"/is-odd/-/is-odd-3.0.1.tgz")
+	getExpectingBadGateway(t, client, first.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getExpectingBadGateway(t, client, second.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getExpectingBadGateway(t, client, first.URL+"/is-odd/-/is-odd-3.0.1.tgz")
 
 	lines := warnings.Lines()
 	require.Len(t, lines, 2, "each failing registry must warn once")

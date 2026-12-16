@@ -75,7 +75,7 @@ func TestManagerEnvironAndCATrust(t *testing.T) {
 	t.Run("twine", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, Twine().Environment(proxyURL))
-		assert.Equal(t, []string{"TWINE_CERT=" + caPath}, Twine().CATrustEnviron(caPath))
+		assert.Equal(t, []string{"TWINE_CERT=" + caPath, "REQUESTS_CA_BUNDLE=" + caPath}, Twine().CATrustEnviron(caPath))
 	})
 
 	t.Run("gem", func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestManagerExistingBundleVars(t *testing.T) {
 		{Pipenv(), []string{"PIP_CERT", "REQUESTS_CA_BUNDLE"}, nil},
 		{Uv(), []string{"SSL_CERT_FILE"}, nil},
 		{Poetry(), []string{"PIP_CERT", "REQUESTS_CA_BUNDLE"}, nil},
-		{Twine(), []string{"TWINE_CERT", "REQUESTS_CA_BUNDLE"}, []string{"REQUESTS_CA_BUNDLE"}},
+		{Twine(), []string{"TWINE_CERT", "REQUESTS_CA_BUNDLE"}, nil},
 		{Gem(), []string{"SSL_CERT_FILE"}, nil},
 		{Bundle(), []string{"SSL_CERT_FILE", "BUNDLE_SSL_CA_CERT"}, nil},
 		// Maven and Gradle preserve no CA bundle var: they trust the proxy
