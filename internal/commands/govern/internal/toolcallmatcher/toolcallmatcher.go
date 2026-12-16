@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"runtime"
 
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policysnapshot"
 )
@@ -37,6 +38,11 @@ var decisionFor = map[string]string{
 	"block":    DecisionDeny,
 	"ask_user": DecisionAsk,
 }
+
+// foldCase is set where file systems ignore case by default, so that a file
+// pattern also matches a name typed in another case, which opens the same
+// file, or a new file that the agent later loads under the pattern's name.
+const foldCase = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
 // errNoMCPPatterns is for a rule that GitLab refuses to save, which would
 // otherwise match every MCP call.
@@ -114,8 +120,13 @@ type compiledRule struct {
 // compile means the two sides disagree on the syntax. AI tool-call policies are
 // enforce-only and either block or ask, so Compile drops a policy in any
 // other mode or without an action, which then never matches. An action this
-// glab does not know is reported too, since GitLab sends only these two.
+// glab does not know is reported too, since GitLab sends only these two. On
+// macOS and Windows, file patterns ignore case.
 func Compile(snapshot *policysnapshot.Snapshot) (*Matcher, []error) {
+	return compile(snapshot, foldCase)
+}
+
+func compile(snapshot *policysnapshot.Snapshot, foldCase bool) (*Matcher, []error) {
 	matcher := &Matcher{}
 	var skipped []error
 	for _, policy := range snapshot.Policies {
@@ -131,7 +142,7 @@ func Compile(snapshot *policysnapshot.Snapshot) (*Matcher, []error) {
 		}
 		compiled := compiledPolicy{policy: policy, decision: decision}
 		for _, rule := range policy.Rules {
-			compiledRule, err := compileRule(rule)
+			compiledRule, err := compileRule(rule, foldCase)
 			if err != nil {
 				skipped = append(skipped, fmt.Errorf("policy %d (%q) rule %d: %w", policy.ID, policy.Name, rule.RuleIndex+1, err))
 				continue
@@ -143,14 +154,23 @@ func Compile(snapshot *policysnapshot.Snapshot) (*Matcher, []error) {
 	return matcher, skipped
 }
 
-func compileRule(rule policysnapshot.Rule) (compiledRule, error) {
+func compileRule(rule policysnapshot.Rule, foldCase bool) (compiledRule, error) {
 	compiled := compiledRule{index: rule.RuleIndex, target: rule.Target, operations: rule.Operations}
 	var err error
 	switch rule.Target {
 	case TargetCommand:
 		compiled.patterns, err = compilePatterns(rule.BlockedPatterns)
 	case TargetFile:
-		compiled.patterns, err = compilePatterns(rule.PathPatterns)
+		patterns := rule.PathPatterns
+		// Each pattern is kept next to its folded copy, because folding narrows a
+		// negated class: (?i)[^a-z] matches no letter in either case.
+		if foldCase {
+			patterns = make([]string, 0, 2*len(rule.PathPatterns))
+			for _, pattern := range rule.PathPatterns {
+				patterns = append(patterns, pattern, "(?i)"+pattern)
+			}
+		}
+		compiled.patterns, err = compilePatterns(patterns)
 	case TargetMCP:
 		if len(rule.ServerPatterns)+len(rule.ToolPatterns)+len(rule.InputPatterns) == 0 {
 			return compiled, errNoMCPPatterns
