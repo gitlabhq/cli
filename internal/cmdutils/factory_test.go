@@ -195,6 +195,7 @@ func TestFactory_EnvHostOverridesRemote(t *testing.T) {
 	assert.Equal(t, "gitlab.example.com", f.DefaultHostname())
 	_, err := f.BaseRepo()
 	require.ErrorContains(t, err, "GITLAB_HOST is currently set to gitlab.example.com")
+	require.ErrorIs(t, err, ErrNoHostOverrideRemote)
 
 	require.NoError(t, f.RepoOverride("group/proj"))
 	repo, err := f.BaseRepo()
@@ -220,6 +221,7 @@ func TestFactory_CIHostOverridesRemote(t *testing.T) {
 	_, err := f.BaseRepo()
 	require.ErrorContains(t, err, "correspond to the CI_SERVER_FQDN environment variable")
 	require.ErrorContains(t, err, "CI_SERVER_FQDN is currently set to gitlab.example.com")
+	require.ErrorIs(t, err, ErrNoHostOverrideRemote)
 }
 
 func TestFactory_HTTPDebugHandlesNilIOStreams(t *testing.T) {

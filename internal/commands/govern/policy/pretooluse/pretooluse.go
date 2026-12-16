@@ -95,7 +95,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Use:   "pre-tool-use",
 		Short: "Match a Claude Code tool call against the GitLab policy snapshot of its project. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
-			Read a Claude Code %[1]sPreToolUse%[1]s hook event from standard input, match the tool call against the AI tool-call policies in the snapshot that glab stores for the GitLab project, and print the decision in the format Claude Code reads. It makes no network call. The project is that of the folder the Claude Code session started in, so changing into another repository does not change the policies. When that folder has no GitLab project, the project is that of the event's working directory.
+			Read a Claude Code %[1]sPreToolUse%[1]s hook event from standard input, match the tool call against the AI tool-call policies in the snapshot that glab stores for the GitLab project, and print the decision in the format Claude Code reads. It makes no network call. The project is that of the folder the Claude Code session started in, so changing into another repository does not change the policies. When that folder has no GitLab project, or none of its remotes is on the host set by an environment variable such as %[1]sGITLAB_HOST%[1]s, the project is that of the event's working directory.
 
 			- %[1]sPowerShell%[1]s calls are matched on the command as sent.
 			- %[1]sBash%[1]s and %[1]sMonitor%[1]s calls are matched on the command and on each simple command in it, with shell wrappers such as %[1]ssudo%[1]s, %[1]senv%[1]s, and %[1]sbash -c%[1]s removed.
@@ -239,8 +239,9 @@ var errNoProject = errors.New("no GitLab project")
 
 // projectFor returns the host and path of the project of the folder the
 // session started in, so that changing into another repository does not
-// change the policies. A session started in a folder of several clones has no
-// project of its own, so the project of cwd then applies.
+// change the policies. The project of cwd applies when that folder has none,
+// such as a folder of several clones, or when none of its remotes is on the
+// host set by an environment variable.
 func (o *options) projectFor(ctx context.Context, cwd string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
@@ -248,13 +249,27 @@ func (o *options) projectFor(ctx context.Context, cwd string) (string, string, e
 	if o.projectDir != "" && filepath.Clean(o.projectDir) != filepath.Clean(cwd) {
 		dirs = []string{o.projectDir, cwd}
 	}
+	var hostErr error
 	for _, dir := range dirs {
 		host, project, err := gaig.AuthenticatedProjectForDir(ctx, o.executor, o.config(), dir)
 		if errors.Is(err, gaig.ErrNoRemote) || errors.Is(err, gaig.ErrNotGitLab) || errors.Is(err, gaig.ErrNoCredentials) {
 			dbg.Debugf("%s: no GitLab project for %s: %v", logPrefix, dir, err)
 			continue
 		}
+		// gaig reports a GITLAB_HOST that no remote is on as an error, but the
+		// session may have started in a clone from another host before the agent
+		// moved into a repository on GITLAB_HOST.
+		if errors.Is(err, cmdutils.ErrNoHostOverrideRemote) {
+			dbg.Debugf("%s: no GitLab project on the host set by the environment for %s: %v", logPrefix, dir, err)
+			if hostErr == nil {
+				hostErr = err
+			}
+			continue
+		}
 		return host, project, err
+	}
+	if hostErr != nil {
+		return "", "", hostErr
 	}
 	return "", "", fmt.Errorf("%w for %s", errNoProject, strings.Join(dirs, " or "))
 }

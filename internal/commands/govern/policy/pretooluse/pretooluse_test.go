@@ -784,6 +784,54 @@ func TestPreToolUse_ResolvesTheProjectFromTheEventCWDWhenTheSessionFolderHasNone
 	assert.Equal(t, int64(2), env.remoteCalls.Load(), "the session folder is asked first")
 }
 
+// Not parallel: it sets the folder Claude Code gives its hooks, and the host
+// glab uses.
+func TestPreToolUse_ResolvesTheProjectFromTheEventCWDWhenTheSessionFolderIsNotOnTheHostSetInTheEnvironment(t *testing.T) {
+	t.Setenv("GITLAB_HOST", testHost)
+	env := newHookEnv(t)
+	env.projectDir, env.projectRemote = t.TempDir(), "git@github.com:someone/clone.git"
+	t.Setenv(claudehooks.ProjectDirEnv, env.projectDir)
+	env.writePolicies(commandPolicy("No publishing", "enforce", "block", "No", `npm\s+publish`))
+
+	stdout, stderr := env.run(env.bash("npm publish"))
+
+	output := parseOutput(t, stdout)
+	require.NotNil(t, output.HookSpecificOutput)
+	assert.Equal(t, "deny", output.HookSpecificOutput.PermissionDecision)
+	assert.Empty(t, stderr)
+	assert.Equal(t, int64(2), env.remoteCalls.Load(), "the session folder is asked first")
+}
+
+// Not parallel: it sets the folder Claude Code gives its hooks, and the host
+// glab uses.
+func TestPreToolUse_ReportsAHostSetInTheEnvironmentThatNoRemoteOfEitherFolderMatches(t *testing.T) {
+	tests := []struct {
+		name string
+		// remote is the remote of the event's working directory.
+		remote string
+	}{
+		{name: "the working directory is on another host", remote: "git@github.com:someone/other.git"},
+		{name: "the working directory has no remote"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GITLAB_HOST", testHost)
+			env := newHookEnv(t)
+			env.projectDir, env.projectRemote = t.TempDir(), "git@github.com:someone/clone.git"
+			env.remote = tt.remote
+			t.Setenv(claudehooks.ProjectDirEnv, env.projectDir)
+			env.writePolicies(commandPolicy("No publishing", "enforce", "block", "No", `npm\s+publish`))
+
+			stdout, stderr := env.run(env.bash("npm publish"))
+
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "allowing the tool call")
+			assert.Contains(t, stderr, "GITLAB_HOST is currently set to "+testHost)
+			assert.Equal(t, int64(2), env.remoteCalls.Load(), "the working directory is asked too")
+		})
+	}
+}
+
 func TestPreToolUse_SkipsARuleItCannotCompileAndEnforcesTheRest(t *testing.T) {
 	t.Parallel()
 	env := newHookEnv(t)

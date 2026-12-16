@@ -24,6 +24,18 @@ var ErrNoGitRemotes = errors.New("no git remotes found")
 // glab knows.
 var ErrNoKnownHostRemote = errors.New("none of the git remotes configured for this repository point to a known GitLab host")
 
+// ErrNoHostOverrideRemote matches the error for a host set by an environment
+// variable, such as GITLAB_HOST, that none of the repository's remotes is on.
+var ErrNoHostOverrideRemote = errors.New("none of the git remotes configured for this repository are on the host set by the environment")
+
+// hostOverrideError lets callers match ErrNoHostOverrideRemote without
+// changing the message users already see.
+type hostOverrideError struct{ message string }
+
+func (e *hostOverrideError) Error() string { return e.message }
+
+func (e *hostOverrideError) Is(target error) bool { return target == ErrNoHostOverrideRemote }
+
 type remoteResolver struct {
 	readRemotes     func() (git.RemoteSet, error)
 	getConfig       func() config.Config
@@ -133,8 +145,8 @@ func (rr *remoteResolver) Resolver(hostOverride string) func() (glrepo.Remotes, 
 			// A config-file host only prefers a matching remote. It never rejects
 			// the others. See https://gitlab.com/gitlab-org/cli/-/issues/8595.
 			if envVar := rr.hostOverrideEnvVar; envVar != "" {
-				remotesError = errors.New("none of the git remotes configured for this repository correspond to the " + envVar + " environment variable. Try adding a matching remote or unsetting the variable.\n\n" +
-					envVar + " is currently set to " + hostOverride + "\n\nConfigured remotes: " + resolvedRemotes.UniqueHosts())
+				remotesError = &hostOverrideError{message: "none of the git remotes configured for this repository correspond to the " + envVar + " environment variable. Try adding a matching remote or unsetting the variable.\n\n" +
+					envVar + " is currently set to " + hostOverride + "\n\nConfigured remotes: " + resolvedRemotes.UniqueHosts()}
 				return nil, remotesError
 			}
 			dbg.Debug("config host " + hostOverride + " matches no git remote; resolving from remotes instead")
