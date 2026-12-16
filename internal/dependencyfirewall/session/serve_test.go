@@ -209,16 +209,14 @@ func TestServeTrustsTheJVMTrustStoreMavenAndGradleWouldLoad(t *testing.T) {
 			}
 			p := startServe(t, project)
 			resp, err := p.client.Get(registry.URL + "/ping")
-			if err == nil {
-				_ = resp.Body.Close()
-			}
+			require.NoError(t, err)
+			_ = resp.Body.Close()
 			log := p.stop()
 
 			if c.wantOK {
-				require.NoError(t, err)
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 			} else {
-				require.Error(t, err, "an untrusted registry must not be fetched")
+				assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
 				assert.Contains(t, log, "x509: certificate signed by unknown authority")
 			}
 			if c.wantLog != "" {
@@ -365,17 +363,15 @@ func TestServeTrustsTheCAFilesTheJobsToolsAreGiven(t *testing.T) {
 
 			p := startServe(t, t.TempDir())
 			resp, err := p.client.Get(registry.URL + "/ping")
-			if err == nil {
-				_ = resp.Body.Close()
-			}
+			require.NoError(t, err)
+			_ = resp.Body.Close()
 			log := p.stop()
 
 			if c.wantOK {
-				require.NoError(t, err)
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 				return
 			}
-			require.Error(t, err, "an untrusted registry must not be fetched")
+			assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
 			assert.Contains(t, log, "x509: certificate signed by unknown authority")
 		})
 	}

@@ -893,7 +893,11 @@ func (e gettingExecutor) ExecWithIO(ctx context.Context, _ string, args []string
 	if err != nil {
 		return err
 	}
-	return resp.Body.Close()
+	_ = resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("registry answered %s", resp.Status)
+	}
+	return nil
 }
 
 func TestRunSendsPlainHTTPThroughManagersPlainHTTPProxy(t *testing.T) {

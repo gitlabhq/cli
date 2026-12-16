@@ -61,6 +61,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			In both scopes, %[1]sNO_PROXY%[1]s adds the GitLab instance, a Docker-in-Docker daemon, and loopback. If the runner sets %[1]sHTTPS_PROXY%[1]s for its own network, the job's requests to those hosts don't use the runner's proxy either.
 
+			In both scopes, %[1]stwine%[1]s verifies certificates against the bundle in %[1]sREQUESTS_CA_BUNDLE%[1]s that the command gives it. A CA passed with %[1]stwine --cert%[1]s or set as %[1]sca_cert%[1]s in %[1]s.pypirc%[1]s doesn't apply. Set a registry's CA in %[1]sTWINE_CERT%[1]s or %[1]sREQUESTS_CA_BUNDLE%[1]s instead. The command adds both to that bundle and trusts them on its own connections to the registry.
+
 			In the default scope, the firewall doesn't check downloads made with %[1]scurl%[1]s or %[1]swget%[1]s, or by a tool that has no wrapper and reads only %[1]sHTTPS_PROXY%[1]s, such as %[1]spdm%[1]s. It also doesn't check %[1]spip --isolated%[1]s, which ignores %[1]sPIP_PROXY%[1]s, or a package manager run by its full path, through a binstub such as %[1]sbin/bundle%[1]s, or as a Python module such as %[1]spython -m twine%[1]s, or one found through a version manager's shims or a Python virtual environment, such as %[1]s. .venv/bin/activate%[1]s, added to %[1]sPATH%[1]s after the %[1]seval%[1]s.
 
 			The firewall also doesn't check packages that %[1]suv run%[1]s, %[1]sdotnet run%[1]s, %[1]sdotnet test%[1]s, or %[1]sdotnet watch%[1]s install on their own, or gems that %[1]sbundle exec%[1]s installs when Bundler's %[1]sauto_install%[1]s setting is on, so run %[1]suv sync%[1]s, %[1]sdotnet restore%[1]s, or %[1]sbundle install%[1]s first.

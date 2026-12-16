@@ -635,6 +635,12 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *
 	p.serveTunnel(p.ctx, tlsConn, "https", authority, upstream)
 }
 
+// badGatewayResponse answers a tunnelled request whose registry round trip
+// failed, as handlePlain's 502 does. twine, pip, Maven and Gradle print the
+// reason phrase, so it names the firewall: a bare Bad Gateway reads as the
+// registry's own answer.
+const badGatewayResponse = "HTTP/1.1 502 GitLab Dependency Firewall could not get a response from the registry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
 func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authority string, upstream *http.Transport) {
 	br := bufio.NewReader(conn)
 	for {
@@ -675,6 +681,9 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authorit
 			if inbound == nil || !inbound.readFailed.Load() {
 				p.warnUpstreamFailureOnce(authority, err)
 			}
+			// On a dropped connection twine retries with an upload body it has
+			// already spent, and the check then waits for bytes that never come.
+			_, _ = io.WriteString(conn, badGatewayResponse)
 			return
 		}
 
@@ -700,6 +709,9 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authorit
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
+			dbg.Debugf("dependency firewall proxy: reading the response from %s failed: %v", authority, err)
+			p.warnUpstreamFailureOnce(authority, err)
+			_, _ = io.WriteString(conn, badGatewayResponse)
 			return
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))

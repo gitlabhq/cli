@@ -99,7 +99,11 @@ func trustVars(mergedBundlePath string) map[string]string {
 		"NODE_EXTRA_CA_CERTS": mergedBundlePath,
 		"NODE_USE_SYSTEM_CA":  "1",
 		// requests/certifi ignore the system store, so they get the merged
-		// bundle; pip reads REQUESTS_CA_BUNDLE and also honors PIP_CERT.
+		// bundle; pip reads REQUESTS_CA_BUNDLE and also honors PIP_CERT. twine
+		// gets no TWINE_CERT: requests applies REQUESTS_CA_BUNDLE over it, and a
+		// twine run without REQUESTS_CA_BUNDLE, such as python -m twine in
+		// package-managers scope, doesn't use the proxy either, so TWINE_CERT
+		// would only replace the ca_cert it reads from .pypirc.
 		"REQUESTS_CA_BUNDLE": mergedBundlePath,
 		"PIP_CERT":           mergedBundlePath,
 		// uv verifies with the system store rather than its bundled roots.
@@ -233,7 +237,7 @@ func writeCAPEM(path string, ca *x509.Certificate) error {
 // caller's existing CA bundle, so WriteMergedBundle can fold those anchors in
 // and the daemon trusts them on registry connections.
 var callerBundleEnvVars = []string{
-	"REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "PIP_CERT",
+	"REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "PIP_CERT", "TWINE_CERT",
 	"NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "CARGO_HTTP_CAINFO",
 	"BUNDLE_SSL_CA_CERT",
 }

@@ -107,11 +107,7 @@ func TestProxyFailsWhenMTLSOutboundProxyGetsNoCertificate(t *testing.T) {
 
 	p := startProxyTrusting(t, []*x509.Certificate{registry.server.Certificate(), corporateCA},
 		WithUpstreamProxy(http.ProxyURL(corporate.URL(t, "corp", "secret"))))
-	resp, err := newClient(t, p).Get(registry.server.URL + tarballPath)
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("expected the request to fail when the outbound proxy gets no client certificate, got status %d", resp.StatusCode)
-	}
+	getExpectingBadGateway(t, newClient(t, p), registry.server.URL+tarballPath)
 
 	assert.Empty(t, corporate.Tunnels())
 	assert.Zero(t, registry.hits.Load())
@@ -125,11 +121,7 @@ func TestProxyWithClientCertificateStillVerifiesOutboundProxy(t *testing.T) {
 	p := startProxyTrusting(t, []*x509.Certificate{registry.server.Certificate()},
 		WithUpstreamProxy(http.ProxyURL(corporate.URL(t, "corp", "secret"))),
 		WithUpstreamProxyCertificate(cert))
-	resp, err := newClient(t, p).Get(registry.server.URL + tarballPath)
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("expected the request to fail when the outbound proxy's certificate is untrusted, got status %d", resp.StatusCode)
-	}
+	getExpectingBadGateway(t, newClient(t, p), registry.server.URL+tarballPath)
 
 	assert.Empty(t, corporate.Tunnels())
 	assert.Zero(t, registry.hits.Load())

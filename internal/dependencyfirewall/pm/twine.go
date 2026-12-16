@@ -3,8 +3,9 @@ package pm
 import "gitlab.com/gitlab-org/cli/internal/dependencyfirewall/proxy"
 
 // twineManager runs twine (an upload tool) through the proxy. twine reads
-// TWINE_CERT for CA trust and HTTPS_PROXY for routing; its repository URL and
-// credentials are left to the user's environment.
+// TWINE_CERT, and requests REQUESTS_CA_BUNDLE, for CA trust and HTTPS_PROXY for
+// routing; its repository URL and credentials are left to the user's
+// environment.
 type twineManager struct{}
 
 // Twine returns the twine package manager.
@@ -18,15 +19,17 @@ func (twineManager) Binary() string { return "twine" }
 // twine-specific routing variable to add.
 func (twineManager) Environment(string) []string { return nil }
 
+// CATrustEnviron sets REQUESTS_CA_BUNDLE as well as TWINE_CERT. twine passes
+// TWINE_CERT to its requests session, and requests applies REQUESTS_CA_BUNDLE,
+// or CURL_CA_BUNDLE when that is unset, to each request over the session's
+// bundle. With TWINE_CERT alone, a user's REQUESTS_CA_BUNDLE or CURL_CA_BUNDLE
+// would leave twine rejecting the proxy's certificate.
 func (twineManager) CATrustEnviron(caPath string) []string {
-	return []string{"TWINE_CERT=" + caPath}
+	return []string{"TWINE_CERT=" + caPath, "REQUESTS_CA_BUNDLE=" + caPath}
 }
 
-// ExistingBundleVars lists both TWINE_CERT and REQUESTS_CA_BUNDLE: twine passes
-// TWINE_CERT to its requests session as the CA bundle, which takes precedence
-// over REQUESTS_CA_BUNDLE. Setting only TWINE_CERT would therefore drop a
-// user's pre-set REQUESTS_CA_BUNDLE, so both are merged into the bundle
-// TWINE_CERT points at.
+// ExistingBundleVars lists the variables CATrustEnviron sets, so a user's CA in
+// either is merged into the bundle both point at.
 func (twineManager) ExistingBundleVars() []string {
 	return []string{"TWINE_CERT", "REQUESTS_CA_BUNDLE"}
 }
