@@ -307,6 +307,7 @@ func TestBaseProjectForDir_ReportsWhatItCannotResolve(t *testing.T) {
 		_, _, err := BaseProjectForDir(t.Context(), gitWithRemotes(t, remotes, ""), cfg, "/work/repo")
 
 		require.ErrorContains(t, err, "GITLAB_HOST")
+		require.ErrorIs(t, err, cmdutils.ErrNoHostOverrideRemote)
 		require.NotErrorIs(t, err, ErrNotGitLab)
 		assert.NotErrorIs(t, err, ErrNoRemote)
 	})
