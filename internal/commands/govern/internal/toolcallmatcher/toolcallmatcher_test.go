@@ -235,6 +235,39 @@ func TestDecide_File(t *testing.T) {
 	}
 }
 
+func TestDecide_FilePatternsIgnoreCaseWhereFileSystemsDo(t *testing.T) {
+	t.Parallel()
+
+	rule := policysnapshot.Rule{Target: TargetFile, Operations: []string{OperationWrite}, PathPatterns: []string{`(^|/)CLAUDE\.md$`}}
+	commands := policysnapshot.Rule{Target: TargetCommand, BlockedPatterns: []string{`^npm publish$`}}
+	snapshot := snapshotWith(policyWith("No agent instructions", "enforce", "block", "No", rule, commands))
+	// The file does not exist, so nothing on disk gives its name the case of
+	// the pattern, and Claude Code would still load it as CLAUDE.md.
+	newFile := Call{Target: TargetFile, FileOperation: OperationWrite, FilePaths: filePathForms("claude.md", t.TempDir(), "")}
+
+	folding, skipped := compile(snapshot, true)
+	require.Empty(t, skipped)
+	assert.Equal(t, DecisionDeny, folding.Decide(newFile).Decision)
+	assert.Equal(t, DecisionAllow, folding.Decide(rawCommandCall("NPM PUBLISH")).Decision, "only file patterns ignore case")
+
+	exact, skipped := compile(snapshot, false)
+	require.Empty(t, skipped)
+	assert.Equal(t, DecisionAllow, exact.Decide(newFile).Decision)
+}
+
+func TestDecide_FoldingCaseNeverNarrowsAFilePattern(t *testing.T) {
+	t.Parallel()
+
+	rule := policysnapshot.Rule{Target: TargetFile, Operations: []string{OperationWrite}, PathPatterns: []string{`^/repo/[^a-z]`}}
+	call := Call{Target: TargetFile, FileOperation: OperationWrite, FilePaths: []string{"/repo/Makefile"}}
+
+	for _, foldCase := range []bool{false, true} {
+		matcher, skipped := compile(snapshotWith(policyWith("No capitals", "enforce", "block", "No", rule)), foldCase)
+		require.Empty(t, skipped)
+		assert.Equal(t, DecisionDeny, matcher.Decide(call).Decision, "foldCase=%t", foldCase)
+	}
+}
+
 func TestDecide_MCP(t *testing.T) {
 	t.Parallel()
 

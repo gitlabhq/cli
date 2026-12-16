@@ -140,13 +140,12 @@ func TestDecide_MatchesTheCatalogVectors(t *testing.T) {
 }
 
 // assertVectors normalises each vector call as the hook does, with /repo as
-// the working directory and /Users/dev as the home folder, and with the
-// case-insensitive path forms that the hook adds on macOS and Windows when
-// foldCase is set. It expects decision for the vectors that match and allow
-// for the rest.
+// the working directory and /Users/dev as the home folder, and compiles the
+// file patterns to ignore case, as on macOS and Windows, when foldCase is set.
+// It expects decision for the vectors that match and allow for the rest.
 func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, decision, target string, vectors []policyVector, foldCase bool) {
 	t.Helper()
-	matcher, skipped := Compile(snapshotWith(policy))
+	matcher, skipped := compile(snapshotWith(policy), foldCase)
 	require.Empty(t, skipped)
 
 	for _, vector := range vectors {
@@ -154,7 +153,7 @@ func assertVectors(t *testing.T, name string, policy policysnapshot.Policy, deci
 			Target:        target,
 			Commands:      CommandForms(vector.Command),
 			FileOperation: vector.Operation,
-			FilePaths:     filePathForms(vector.Path, "/repo", "/Users/dev", foldCase),
+			FilePaths:     filePathForms(vector.Path, "/repo", "/Users/dev"),
 			MCPServer:     vector.Server,
 			MCPTool:       vector.Tool,
 			MCPInput:      vector.Input,
