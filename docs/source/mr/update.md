@@ -61,36 +61,40 @@ cat description.md | glab mr update 23 --description-file -
 
 # Add a screenshot to the existing description
 glab mr update 23 --attach ./screenshot.png
+
+# Re-request a review from existing reviewers
+glab mr update 23 --re-request-review alice,bob
 ```
 
 ## Options
 
 ```plaintext
-  -a, --assignee strings          Assign users via username. Prefix with '!' or '-' to remove from existing assignees, '+' to add. Otherwise, replace existing assignees with given users. Multiple usernames can be comma-separated or specified by repeating the flag.
-      --attach stringArray        (EXPERIMENTAL) Upload a file and reference it at the end of the description. Use "-" to read the file from standard input. Repeat the flag to attach multiple files.
-  -d, --description string        Merge request description. Set to "-" to open an editor.
-      --description-file string   Read the merge request description from a file. Use "-" to read from standard input.
-      --draft                     Mark merge request as a draft.
-  -f, --fill                      Do not prompt for title or body, and just use commit info.
-      --fill-commit-body          Fill body with each commit body when multiple commits. Requires --fill or --fill-description.
-      --fill-description          Fill only the description from commit info.
-      --fill-title                Fill only the title from commit info (requires exactly one commit).
-  -l, --label strings             Add labels.
-      --lock-discussion           Lock discussion on merge request.
-      --merge-after date          Prevent the merge request from being merged before this date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y. A date or relative date means the start of that day in the local time zone. Requires GitLab 17.8 or later.
-  -m, --milestone string          Title of the milestone to assign. Set to "" or 0 to unassign.
-  -r, --ready                     Mark merge request as ready to be reviewed and merged.
-      --remove-source-branch      Toggles the removal of the source branch on merge.
-      --reviewer strings          Request review from users by their usernames. Prefix with '!' or '-' to remove from existing reviewers, '+' to add. Otherwise, replace existing reviewers with given users. Multiple usernames can be comma-separated or specified by repeating the flag.
-      --squash-before-merge       Toggles the option to squash commits into a single commit when merging.
-      --state string              Filter by state when selecting a merge request by branch: opened, closed, merged, locked, any. Ignored for IDs and URLs. (default "any")
-      --target-branch string      Set target branch.
-  -t, --title string              Title of merge request.
-      --unassign                  Unassign all users.
-  -u, --unlabel strings           Remove labels.
-      --unlock-discussion         Unlock discussion on merge request.
-      --wip                       Alias for --draft.
-  -y, --yes                       Skip confirmation prompt.
+  -a, --assignee strings              Assign users via username. Prefix with '!' or '-' to remove from existing assignees, '+' to add. Otherwise, replace existing assignees with given users. Multiple usernames can be comma-separated or specified by repeating the flag.
+      --attach stringArray            (EXPERIMENTAL) Upload a file and reference it at the end of the description. Use "-" to read the file from standard input. Repeat the flag to attach multiple files.
+  -d, --description string            Merge request description. Set to "-" to open an editor.
+      --description-file string       Read the merge request description from a file. Use "-" to read from standard input.
+      --draft                         Mark merge request as a draft.
+  -f, --fill                          Do not prompt for title or body, and just use commit info.
+      --fill-commit-body              Fill body with each commit body when multiple commits. Requires --fill or --fill-description.
+      --fill-description              Fill only the description from commit info.
+      --fill-title                    Fill only the title from commit info (requires exactly one commit).
+  -l, --label strings                 Add labels.
+      --lock-discussion               Lock discussion on merge request.
+      --merge-after date              Prevent the merge request from being merged before this date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y. A date or relative date means the start of that day in the local time zone. Requires GitLab 17.8 or later.
+  -m, --milestone string              Title of the milestone to assign. Set to "" or 0 to unassign.
+      --re-request-review usernames   Re-request review from users who are already reviewers, by their usernames. If a reviewer already approved, GitLab removes their approval. Multiple usernames can be comma-separated or specified by repeating the flag.
+  -r, --ready                         Mark merge request as ready to be reviewed and merged.
+      --remove-source-branch          Toggles the removal of the source branch on merge.
+      --reviewer strings              Request review from users by their usernames. Prefix with '!' or '-' to remove from existing reviewers, '+' to add. Otherwise, replace existing reviewers with given users. Multiple usernames can be comma-separated or specified by repeating the flag.
+      --squash-before-merge           Toggles the option to squash commits into a single commit when merging.
+      --state string                  Filter by state when selecting a merge request by branch: opened, closed, merged, locked, any. Ignored for IDs and URLs. (default "any")
+      --target-branch string          Set target branch.
+  -t, --title string                  Title of merge request.
+      --unassign                      Unassign all users.
+  -u, --unlabel strings               Remove labels.
+      --unlock-discussion             Unlock discussion on merge request.
+      --wip                           Alias for --draft.
+  -y, --yes                           Skip confirmation prompt.
 ```
 
 ## Options inherited from parent commands

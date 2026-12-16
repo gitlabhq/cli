@@ -75,7 +75,10 @@ func newCmdUpdateWithAutofill(
 		cat description.md | glab mr update 23 --description-file -
 
 		# Add a screenshot to the existing description
-		glab mr update 23 --attach ./screenshot.png`),
+		glab mr update 23 --attach ./screenshot.png
+
+		# Re-request a review from existing reviewers
+		glab mr update 23 --re-request-review alice,bob`),
 		Args: cobra.MaximumNArgs(1),
 		Annotations: map[string]string{
 			mcpannotations.Destructive: "true",
@@ -132,6 +135,14 @@ func newCmdUpdateWithAutofill(
 				}
 			}
 
+			reRequestNames, err := cmd.Flags().GetStringSlice("re-request-review")
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("re-request-review") && len(reRequestNames) == 0 {
+				return &cmdutils.FlagError{Err: errors.New("--re-request-review requires at least one username")}
+			}
+
 			if cmd.Flags().Changed("lock-discussion") && cmd.Flags().Changed("unlock-discussion") {
 				return &cmdutils.FlagError{
 					Err: errors.New("--lock-discussion and --unlock-discussion can't be used together"),
@@ -148,6 +159,11 @@ func newCmdUpdateWithAutofill(
 			}
 
 			mr, repo, err := mrutils.MRFromArgs(cmd.Context(), f, args, state)
+			if err != nil {
+				return err
+			}
+
+			rereviewers, err := reviewersToRereview(mr.Reviewers, reRequestNames)
 			if err != nil {
 				return err
 			}
@@ -397,11 +413,24 @@ func newCmdUpdateWithAutofill(
 				l.Squash = new(!mr.Squash)
 			}
 
-			f.IO().LogInfof("- Updating merge request !%d\n", mr.IID)
+			hasOtherChanges := *l != gitlab.UpdateMergeRequestOptions{Title: l.Title}
+			titleDiffers := mergeTitle != mr.Title
+			if len(rereviewers) == 0 || hasOtherChanges || titleDiffers {
+				f.IO().LogInfof("- Updating merge request !%d\n", mr.IID)
 
-			mr, err = api.UpdateMR(client, repo.FullName(), mr.IID, l)
-			if err != nil {
-				return err
+				mr, err = api.UpdateMR(client, repo.FullName(), mr.IID, l)
+				if err != nil {
+					return err
+				}
+			}
+
+			var rereviewErrs []error
+			for _, reviewer := range rereviewers {
+				if _, err := client.MergeRequests.ReRequestMergeRequestReview(repo.FullName(), mr.IID, reviewer.ID, gitlab.WithContext(cmd.Context())); err != nil {
+					rereviewErrs = append(rereviewErrs, fmt.Errorf("failed to re-request review from @%s: %w", reviewer.Username, err))
+					continue
+				}
+				actions = append(actions, fmt.Sprintf("re-requested review from @%s", reviewer.Username))
 			}
 
 			for _, s := range actions {
@@ -409,7 +438,7 @@ func newCmdUpdateWithAutofill(
 			}
 
 			f.IO().LogInfo(mrutils.DisplayMR(c, &mr.BasicMergeRequest, f.IO().IsaTTY))
-			return nil
+			return errors.Join(rereviewErrs...)
 		},
 	}
 
@@ -427,6 +456,9 @@ func newCmdUpdateWithAutofill(
 		StringSliceP("assignee", "a", []string{}, "Assign users via username. Prefix with '!' or '-' to remove from existing assignees, '+' to add. Otherwise, replace existing assignees with given users. Multiple usernames can be comma-separated or specified by repeating the flag.")
 	mrUpdateCmd.Flags().
 		StringSliceP("reviewer", "", []string{}, "Request review from users by their usernames. Prefix with '!' or '-' to remove from existing reviewers, '+' to add. Otherwise, replace existing reviewers with given users. Multiple usernames can be comma-separated or specified by repeating the flag.")
+	mrUpdateCmd.Flags().
+		StringSlice("re-request-review", []string{}, "Re-request review from users who are already reviewers, by their `usernames`. If a reviewer already approved, GitLab removes their approval. Multiple usernames can be comma-separated or specified by repeating the flag.")
+	mrUpdateCmd.MarkFlagsMutuallyExclusive("reviewer", "re-request-review")
 	mrUpdateCmd.Flags().Bool("unassign", false, "Unassign all users.")
 	mrUpdateCmd.Flags().
 		BoolP("squash-before-merge", "", false, "Toggles the option to squash commits into a single commit when merging.")
@@ -466,6 +498,32 @@ func writeUpdatePreview(w io.Writer, title, description string) {
 		}
 	}
 	fmt.Fprintf(w, "\n") //nolint:forbidigo // w is a generic io.Writer, exercised directly with a strings.Builder in tests
+}
+
+func reviewersToRereview(reviewers []*gitlab.BasicUser, usernames []string) ([]*gitlab.BasicUser, error) {
+	byUsername := make(map[string]*gitlab.BasicUser, len(reviewers))
+	for _, reviewer := range reviewers {
+		byUsername[strings.ToLower(reviewer.Username)] = reviewer
+	}
+
+	seen := make(map[int64]struct{}, len(usernames))
+	users := make([]*gitlab.BasicUser, 0, len(usernames))
+	for _, name := range usernames {
+		name = strings.TrimPrefix(strings.TrimSpace(name), "@")
+		if name == "" {
+			return nil, &cmdutils.FlagError{Err: errors.New("--re-request-review: usernames must not be blank")}
+		}
+		reviewer, ok := byUsername[strings.ToLower(name)]
+		if !ok {
+			return nil, fmt.Errorf("--re-request-review: %s is not a reviewer of this merge request", name)
+		}
+		if _, dup := seen[reviewer.ID]; dup {
+			continue
+		}
+		seen[reviewer.ID] = struct{}{}
+		users = append(users, reviewer)
+	}
+	return users, nil
 }
 
 func confirmUpdateSurvey(ctx context.Context, f cmdutils.Factory) (cmdutils.Action, error) {

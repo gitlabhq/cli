@@ -3,6 +3,7 @@
 package update
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -690,4 +691,165 @@ func TestWriteUpdatePreview(t *testing.T) {
 func localMidnight() time.Time {
 	now := time.Now()
 	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+}
+
+func TestUpdateMergeRequest_Rereview(t *testing.T) {
+	oldUpdateMR, oldGetMR := api.UpdateMR, api.GetMR
+	t.Cleanup(func() { api.UpdateMR, api.GetMR = oldUpdateMR, oldGetMR })
+
+	mergeRequest := func(mrID int64) *gitlab.MergeRequest {
+		return &gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{
+			ID:     mrID,
+			IID:    mrID,
+			Title:  "mrTitle",
+			State:  "opened",
+			WebURL: "https://gitlab.com/OWNER/REPO/-/merge_requests/1",
+			Reviewers: []*gitlab.BasicUser{
+				{ID: 42, Username: "alice"},
+				{ID: 43, Username: "Bob"},
+			},
+		}}
+	}
+	api.GetMR = func(client *gitlab.Client, projectID any, mrID int64, opts *gitlab.GetMergeRequestsOptions) (*gitlab.MergeRequest, error) {
+		return mergeRequest(mrID), nil
+	}
+
+	type rereviewCall struct {
+		userID int64
+		err    error
+	}
+
+	tests := []struct {
+		name       string
+		args       string
+		calls      []rereviewCall
+		wantUpdate bool
+		wantErr    string
+		wantOut    []string
+		notWantOut []string
+	}{
+		{
+			name:       "re-requests review from existing reviewers without updating the merge request",
+			args:       "1 --re-request-review alice,@bob",
+			calls:      []rereviewCall{{userID: 42}, {userID: 43}},
+			wantOut:    []string{"re-requested review from @alice", "re-requested review from @Bob", "merge_requests/1"},
+			notWantOut: []string{"Updating merge request"},
+		},
+		{
+			name:       "updates the merge request when another field is changed",
+			args:       "1 --re-request-review alice --label x",
+			calls:      []rereviewCall{{userID: 42}},
+			wantUpdate: true,
+			wantOut:    []string{"- Updating merge request !1", "added labels x", "re-requested review from @alice"},
+		},
+		{
+			name:       "updates the merge request when the title is changed",
+			args:       "1 --re-request-review alice --title New",
+			calls:      []rereviewCall{{userID: 42}},
+			wantUpdate: true,
+			wantOut:    []string{"- Updating merge request !1", "re-requested review from @alice"},
+		},
+		{
+			name:       "skips the update when the title is unchanged",
+			args:       "1 --re-request-review alice --title mrTitle",
+			calls:      []rereviewCall{{userID: 42}},
+			wantOut:    []string{"re-requested review from @alice"},
+			notWantOut: []string{"Updating merge request"},
+		},
+		{
+			name:    "rejects blank usernames",
+			args:    "1 --re-request-review ,",
+			wantErr: "--re-request-review: usernames must not be blank",
+		},
+		{
+			name:    "rejects a bare @",
+			args:    "1 --re-request-review @",
+			wantErr: "--re-request-review: usernames must not be blank",
+		},
+		{
+			name:    "rejects whitespace-only usernames",
+			args:    `1 --re-request-review "alice, "`,
+			wantErr: "--re-request-review: usernames must not be blank",
+		},
+		{
+			name:    "trims whitespace around usernames",
+			args:    `1 --re-request-review "alice, bob"`,
+			calls:   []rereviewCall{{userID: 42}, {userID: 43}},
+			wantOut: []string{"re-requested review from @alice", "re-requested review from @Bob"},
+		},
+		{
+			name:    "deduplicates users",
+			args:    "1 --re-request-review alice,@Alice",
+			calls:   []rereviewCall{{userID: 42}},
+			wantOut: []string{"re-requested review from @alice"},
+		},
+		{
+			name:    "rejects users who are not reviewers",
+			args:    "1 --re-request-review carol",
+			wantErr: "--re-request-review: carol is not a reviewer of this merge request",
+		},
+		{
+			name:    "rejects an empty list",
+			args:    `1 --re-request-review ""`,
+			wantErr: "--re-request-review requires at least one username",
+		},
+		{
+			name:    "rejects combining with --reviewer",
+			args:    "1 --reviewer +carol --re-request-review alice",
+			wantErr: "if any flags in the group [reviewer re-request-review] are set none of the others can be",
+		},
+		{
+			name:    "returns API errors",
+			args:    "1 --re-request-review alice",
+			calls:   []rereviewCall{{userID: 42, err: errors.New("Reviewer not found")}},
+			wantErr: "failed to re-request review from @alice: Reviewer not found",
+		},
+		{
+			name: "attempts every user and reports partial failures",
+			args: "1 --re-request-review alice,bob",
+			calls: []rereviewCall{
+				{userID: 42, err: errors.New("Reviewer not found")},
+				{userID: 43},
+			},
+			wantErr: "failed to re-request review from @alice: Reviewer not found",
+			wantOut: []string{"re-requested review from @Bob", "merge_requests/1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var updated bool
+			api.UpdateMR = func(client *gitlab.Client, projectID any, mrID int64, opts *gitlab.UpdateMergeRequestOptions) (*gitlab.MergeRequest, error) {
+				updated = true
+				return mergeRequest(mrID), nil
+			}
+
+			tc := gitlabtesting.NewTestClient(t)
+			expected := make([]any, 0, len(tt.calls))
+			for _, call := range tt.calls {
+				expected = append(expected, tc.MockMergeRequests.EXPECT().
+					ReRequestMergeRequestReview("OWNER/REPO", int64(1), call.userID, gomock.Any()).
+					Return(&gitlab.Response{}, call.err))
+			}
+			gomock.InOrder(expected...)
+
+			exec := cmdtest.SetupCmdForTest(t, NewCmdUpdate, false, cmdtest.WithGitLabClient(tc.Client))
+
+			out, err := exec(tt.args)
+
+			assert.Equal(t, tt.wantUpdate, updated)
+			for _, msg := range tt.wantOut {
+				assert.Contains(t, out.String(), msg)
+			}
+			for _, msg := range tt.notWantOut {
+				assert.NotContains(t, out.String(), msg)
+			}
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
