@@ -312,13 +312,11 @@ func TestLogin_DNF_RequiredBuildAttribution(t *testing.T) {
 		name    string
 		args    string
 		env     string
-		idToken bool
 		wantErr string
 	}{
-		{name: "by flag", args: " --require-build-attribution", wantErr: "--dnf does not support build attribution"},
-		{name: "by flag with an ID token", args: " --require-build-attribution", idToken: true, wantErr: "--dnf does not support build attribution"},
-		{name: "by environment", env: "true", wantErr: "--dnf does not support build attribution"},
-		{name: "by environment and flag", args: " --require-build-attribution", env: "true", wantErr: "--dnf does not support build attribution"},
+		{name: "by flag", args: " --require-build-attribution", wantErr: "build attribution is required: ARTIFACT_CENTRAL_ID_TOKEN is not set"},
+		{name: "by environment", env: "true", wantErr: "build attribution is required: ARTIFACT_CENTRAL_ID_TOKEN is not set"},
+		{name: "by environment and flag", args: " --require-build-attribution", env: "true", wantErr: "build attribution is required: ARTIFACT_CENTRAL_ID_TOKEN is not set"},
 		{name: "invalid environment value", env: "yes", wantErr: invalidRequireBuildAttribution("yes")},
 		{name: "invalid environment value with the flag", args: " --require-build-attribution", env: "True", wantErr: invalidRequireBuildAttribution("True")},
 	}
@@ -327,9 +325,6 @@ func TestLogin_DNF_RequiredBuildAttribution(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newDNFTest(t)
 			t.Setenv(artifactcentral.RequireBuildAttributionEnv, tc.env)
-			if tc.idToken {
-				t.Setenv(artifactcentral.IDTokenEnv, testIDToken)
-			}
 
 			_, err := d.exec("--dnf --registry " + d.repoURL + tc.args)
 
@@ -343,15 +338,49 @@ func TestLogin_DNF_RequiredBuildAttribution(t *testing.T) {
 	}
 }
 
-func TestLogin_DNF_RequiredBuildAttributionIsReportedBeforeThePreflight(t *testing.T) {
+func TestLogin_DNF_InvalidRequireBuildAttributionIsReportedBeforeThePreflight(t *testing.T) {
 	d := newDNFTest(t)
 	d.host.geteuid = func() int { return 1000 }
+	t.Setenv(artifactcentral.RequireBuildAttributionEnv, "yes")
 
-	_, err := d.rebuild(t)("--dnf --require-build-attribution --registry " + d.repoURL)
+	_, err := d.rebuild(t)("--dnf --registry " + d.repoURL)
 
-	require.ErrorContains(t, err, "--dnf does not support build attribution")
+	require.ErrorContains(t, err, invalidRequireBuildAttribution("yes"))
 	assert.NotContains(t, err.Error(), "must run as root")
 	assert.Empty(t, d.exchanges())
+}
+
+// TestLogin_DNF_RefreshRefusesRequiredBuildAttribution pins that the timer's
+// refresh, which has only the stored credential, fails instead of replacing
+// the token with one that has no build attribution, and says so before the
+// preflight.
+func TestLogin_DNF_RefreshRefusesRequiredBuildAttribution(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		env  string
+	}{
+		{name: "by flag", args: " --require-build-attribution"},
+		{name: "by environment", env: "true"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDNFTest(t)
+			loginOnce(t, d)
+			token := readFile(t, d.repo(t).varFile())
+			d.host.geteuid = func() int { return 1000 }
+			t.Setenv(artifactcentral.RequireBuildAttributionEnv, tc.env)
+
+			_, err := d.rebuild(t)("--dnf --refresh --registry " + d.repoURL + tc.args)
+
+			require.ErrorContains(t, err, "the --dnf refresh cannot give the token build attribution: it exchanges the stored credential, not a CI/CD job's ID token")
+			require.ErrorContains(t, err, "To refresh, drop --require-build-attribution and unset "+artifactcentral.RequireBuildAttributionEnv)
+			assert.NotContains(t, err.Error(), "must run as root")
+			assert.Len(t, d.exchanges(), 1, "only the first login exchanged")
+			assert.Equal(t, token, readFile(t, d.repo(t).varFile()))
+		})
+	}
 }
 
 func TestLogin_DNF_AttributionNotRequiredStillWorks(t *testing.T) {
@@ -387,4 +416,5 @@ func TestLogin_HelpDocumentsTheBuildAttribution(t *testing.T) {
 	}
 	assert.Contains(t, cmd.Long, artifactcentral.IDTokenEnv)
 	assert.Contains(t, cmd.Example, "--docker")
+	assert.NotContains(t, cmd.Long+env, "except --dnf")
 }

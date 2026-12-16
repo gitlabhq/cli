@@ -35,6 +35,29 @@ func withSystemd(t *testing.T, d *dnfTest, glab string) *cmdtest.MockExecutor {
 	return cmdtest.NewMockExecutor(gomock.NewController(t))
 }
 
+// withSystemdExec is withSystemd with a glab only root can write, and an exec
+// that runs systemctl through the returned executor.
+func withSystemdExec(t *testing.T, d *dnfTest) (*cmdtest.MockExecutor, cmdtest.CmdExecFunc) {
+	t.Helper()
+	mExec := withSystemd(t, d, writeGlab(t, filepath.Join(t.TempDir(), "glab")))
+	return mExec, d.rebuild(t, cmdtest.WithExecutor(mExec))
+}
+
+// installTimerUnits stands in for the units an earlier login installed.
+func installTimerUnits(t *testing.T, d *dnfTest) {
+	t.Helper()
+	for _, file := range d.repo(t).unitFiles() {
+		require.NoError(t, os.WriteFile(file, nil, 0o644))
+	}
+}
+
+func assertNoUnits(t *testing.T, d *dnfTest) {
+	t.Helper()
+	entries, err := os.ReadDir(d.host.unitDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 // distrustOwner makes the timer refuse path on its owner and returns that
 // owner's uid. Root is always trusted, so a test run as root hands path to
 // another user instead.
@@ -55,6 +78,16 @@ func writeGlab(t *testing.T, path string) string {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, nil, 0o755))
 	return path
+}
+
+// writeUnsafeGlab writes a glab in a directory anyone can write, which the
+// timer refuses, and returns both.
+func writeUnsafeGlab(t *testing.T) (string, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "shared")
+	glab := writeGlab(t, filepath.Join(dir, "glab"))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	return glab, dir
 }
 
 func expectTimerInstall(mExec *cmdtest.MockExecutor) {
@@ -202,9 +235,7 @@ func TestLogin_DNF_NoRefreshTimerRemovesAnInstalledTimer(t *testing.T) {
 	d := newDNFTest(t)
 	mExec := withSystemd(t, d, writeGlab(t, filepath.Join(t.TempDir(), "glab")))
 	repo := d.repo(t)
-	for _, file := range []string{repo.serviceFile(), repo.timerFile()} {
-		require.NoError(t, os.WriteFile(file, nil, 0o644))
-	}
+	installTimerUnits(t, d)
 	gomock.InOrder(
 		mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"disable", "--now", "glab-dnf-rpm-internal.timer"}, nil).Return(nil, nil),
 		mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"daemon-reload"}, nil).Return(nil, nil),
@@ -218,6 +249,23 @@ func TestLogin_DNF_NoRefreshTimerRemovesAnInstalledTimer(t *testing.T) {
 	assert.NoFileExists(t, repo.timerFile())
 }
 
+func TestLogin_DNF_NoRefreshTimerRemovalFailureWritesNothing(t *testing.T) {
+	d := newDNFTest(t)
+	mExec := withSystemd(t, d, writeGlab(t, filepath.Join(t.TempDir(), "glab")))
+	repo := d.repo(t)
+	installTimerUnits(t, d)
+	mExec.EXPECT().ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"disable", "--now", "glab-dnf-rpm-internal.timer"}, nil).Return([]byte("Failed to connect to bus"), errors.New("exit status 1"))
+
+	out, err := d.rebuild(t, cmdtest.WithExecutor(mExec))("--dnf --no-refresh-timer --registry " + d.repoURL)
+
+	require.ErrorContains(t, err, "could not remove the refresh timer of dnf repository rpm-internal: systemctl disable --now glab-dnf-rpm-internal.timer: exit status 1\nFailed to connect to bus")
+	assert.NotContains(t, err.Error(), "configured")
+	assert.NoFileExists(t, repo.repoFile())
+	assert.NoFileExists(t, repo.varFile())
+	assert.NotContains(t, out.OutBuf.String(), "Configured")
+	assert.FileExists(t, repo.timerFile())
+}
+
 func TestLogin_DNF_NoRefreshTimer(t *testing.T) {
 	d := newDNFTest(t)
 	// No expectations: any systemctl call fails the test.
@@ -228,9 +276,7 @@ func TestLogin_DNF_NoRefreshTimer(t *testing.T) {
 
 	assert.Contains(t, out.OutBuf.String(), "Nothing refreshes the token: run this command again before it expires.")
 	assert.Empty(t, out.Stderr())
-	entries, err := os.ReadDir(d.host.unitDir)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
+	assertNoUnits(t, d)
 }
 
 func loginOnce(t *testing.T, d *dnfTest) {
@@ -308,16 +354,12 @@ func TestLogin_DNF_UnfindableGlabInstallsNoTimer(t *testing.T) {
 
 	require.ErrorContains(t, err, "could not find the running glab: readlink /proc/self/exe")
 	assert.Empty(t, d.exchanges(), "refused before a token is minted")
-	entries, err := os.ReadDir(d.host.unitDir)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
+	assertNoUnits(t, d)
 }
 
 func TestLogin_DNF_TimerRefusesAGlabOthersCanWrite(t *testing.T) {
 	d := newDNFTest(t)
-	dir := filepath.Join(t.TempDir(), "shared")
-	glab := writeGlab(t, filepath.Join(dir, "glab"))
-	require.NoError(t, os.Chmod(dir, 0o777))
+	glab, dir := writeUnsafeGlab(t)
 	mExec := withSystemd(t, d, glab)
 
 	_, err := d.rebuild(t, cmdtest.WithExecutor(mExec))("--dnf --registry " + d.repoURL)

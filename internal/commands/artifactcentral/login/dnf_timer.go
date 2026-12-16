@@ -76,6 +76,34 @@ func (d dnfRepo) timerFile() string {
 	return filepath.Join(d.host.unitDir, d.unitName()+".timer")
 }
 
+func (d dnfRepo) unitFiles() []string {
+	return []string{d.serviceFile(), d.timerFile()}
+}
+
+func (d dnfRepo) timerInstalled() bool {
+	for _, file := range d.unitFiles() {
+		if _, err := os.Lstat(file); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// installsTimer reports whether a login installs the refresh timer. A token
+// from the job gets none: the timer cannot present the job's credentials.
+func (o *options) installsTimer(fromJob bool) bool {
+	return !fromJob && !o.refresh && !o.noRefreshTimer && o.dnfTarget.host.systemdBooted()
+}
+
+// checkTimerPaths runs resolveTimerPaths once, for a login that installs the
+// timer.
+func (o *options) checkTimerPaths(fromJob bool) error {
+	if o.timerGlab != "" || !o.installsTimer(fromJob) {
+		return nil
+	}
+	return o.resolveTimerPaths()
+}
+
 func (h dnfHost) systemdBooted() bool {
 	_, err := os.Stat(h.systemdRuntimeDir)
 	return err == nil
@@ -202,14 +230,7 @@ func (o *options) installRefreshTimer(ctx context.Context, hostname string) (str
 // removeRefreshTimer stops and deletes the units an earlier login installed,
 // and reports whether there were any.
 func (o *options) removeRefreshTimer(ctx context.Context) (bool, error) {
-	files := []string{o.dnfTarget.serviceFile(), o.dnfTarget.timerFile()}
-	found := false
-	for _, file := range files {
-		if _, err := os.Lstat(file); err == nil {
-			found = true
-		}
-	}
-	if !found {
+	if !o.dnfTarget.timerInstalled() {
 		return false, nil
 	}
 	booted := o.dnfTarget.host.systemdBooted()
@@ -218,7 +239,7 @@ func (o *options) removeRefreshTimer(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	for _, file := range files {
+	for _, file := range o.dnfTarget.unitFiles() {
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return false, err
 		}

@@ -17,6 +17,10 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/fsx"
 )
 
+// jobCredentials ends the sentence that says why --dnf and --apt set up no
+// refresh for a token from the job.
+const jobCredentials = "this CI/CD job's credentials, which a timer running outside the job does not have"
+
 // dnfManagedMarker opens every .repo file this command writes. A file without
 // it was written by someone else, and is never replaced. It names no command,
 // so renaming the command does not disown the files an earlier glab wrote.
@@ -218,10 +222,10 @@ func (d dnfRepo) makeDirs() error {
 
 func (o *options) runDNF(ctx context.Context, hostname string) error {
 	if o.durationChanged {
-		o.io.LogErrorf("%s --duration is ignored for --dnf logins: they always request a %s token.\n", o.io.Color().WarnIcon(), artifactcentral.MaxDuration)
+		o.io.LogErrorf("%s --duration is ignored for --dnf logins: a token exchanged for the stored credential lasts %[2]s, and one exchanged in a CI/CD job lasts until the job's timeout, at most %[2]s.\n", o.io.Color().WarnIcon(), artifactcentral.MaxDuration)
 	}
 
-	// The registry requests reuse the GitLab host's HTTP client, and the
+	// The registry requests take the GitLab host's TLS settings, and the
 	// fingerprints and the key come over the same connection. Without TLS
 	// verification, a man-in-the-middle could install its own key as trusted
 	// and receive the token.
@@ -229,46 +233,82 @@ func (o *options) runDNF(ctx context.Context, hostname string) error {
 		return fmt.Errorf("--dnf does not run with skip_tls_verify set for %s: it would trust a signing key read over an unverified connection. Set ca_cert for the host instead", hostname)
 	}
 
-	apiClient, err := o.credHelperApiClient(hostname)
-	if err != nil {
-		return err
-	}
-	result, err := artifactcentral.NewClient(apiClient.Lab()).ExchangeToken(ctx, artifactcentral.MaxDuration)
-	if err != nil {
-		return o.exchangeError(hostname, dnfExchange, err)
-	}
-
-	expiry := result.ExpiresAt.Format(time.RFC3339)
 	if o.refresh {
-		keysChanged, err := o.dnfTarget.refresh(ctx, apiClient.HTTPClient(), result.Token)
+		apiClient, err := o.credHelperApiClient(hostname)
 		if err != nil {
 			return err
 		}
-		keysNote := ""
-		if keysChanged {
-			keysNote = fmt.Sprintf(" Updated the keys in %s.", o.dnfTarget.keyFile())
-		}
-		o.io.LogInfof("%s Refreshed the token for dnf repository %s. It expires at %s.%s\n", o.io.Color().GreenCheck(), o.dnfTarget.repo.Name(), expiry, keysNote)
-		return nil
+		return o.refreshDNF(ctx, hostname, apiClient)
 	}
+	return o.loginDNF(ctx, hostname)
+}
 
-	keys, err := o.dnfTarget.login(ctx, apiClient.HTTPClient(), result.Token)
+// refreshDNF exchanges the stored credential and never goes through Obtain:
+// it is what the timer runs, and a token from a job that happens to run it
+// by hand would stop working when the job ends, with no timer to notice.
+func (o *options) refreshDNF(ctx context.Context, hostname string, apiClient *api.Client) error {
+	result, err := artifactcentral.NewClient(apiClient.Lab()).ExchangeToken(ctx, artifactcentral.MaxDuration)
+	if err != nil {
+		return o.exchangeError(hostname, dnfRefreshExchange, err)
+	}
+	keysChanged, err := o.dnfTarget.refresh(ctx, apiClient.HTTPClient(), result.Token)
 	if err != nil {
 		return err
 	}
-	o.io.LogInfof("%s Configured dnf repository %s in %s, trusting keys %s. Token expires at %s.\n",
-		o.io.Color().GreenCheck(), o.dnfTarget.repo.Name(), o.dnfTarget.repoFile(), strings.Join(keys.Fingerprints, ", "), expiry)
+	keysNote := ""
+	if keysChanged {
+		keysNote = fmt.Sprintf(" Updated the keys in %s.", o.dnfTarget.keyFile())
+	}
+	o.io.LogInfof("%s Refreshed the token for dnf repository %s. It expires at %s.%s\n", o.io.Color().GreenCheck(), o.dnfTarget.repo.Name(), result.ExpiresAt.Format(time.RFC3339), keysNote)
+	return nil
+}
 
-	switch {
-	case o.noRefreshTimer:
+func (o *options) loginDNF(ctx context.Context, hostname string) error {
+	// The stored credential's client is built only when Obtain falls back to
+	// it: a job's own credentials must work whatever root's config holds for
+	// the host.
+	opts := o.obtainOptions(hostname, artifactcentral.MaxDuration, func() (*api.Client, error) {
+		return o.credHelperApiClient(hostname)
+	})
+	// So that a token from the job lasts as long as the job, whatever
+	// --duration says.
+	opts.DurationSet = false
+	out, err := artifactcentral.Obtain(ctx, opts)
+	if err != nil {
+		return o.obtainError(hostname, dnfLoginExchange, err)
+	}
+	if err := o.checkTimerPaths(out.FromJob); err != nil {
+		return err
+	}
+
+	registryClient, err := o.registryAPIClient(hostname)
+	if err != nil {
+		return err
+	}
+	if o.noRefreshTimer {
 		removed, err := o.removeRefreshTimer(ctx)
 		if err != nil {
-			return fmt.Errorf("configured the repository, but could not remove its refresh timer: %w", err)
+			return fmt.Errorf("could not remove the refresh timer of dnf repository %s: %w", o.dnfTarget.repo.Name(), err)
 		}
 		if removed {
 			o.io.LogInfof("%s Removed %s.timer.\n", o.io.Color().GreenCheck(), o.dnfTarget.unitName())
 		}
+	}
+	keys, err := o.dnfTarget.login(ctx, registryClient.HTTPClient(), out.Result.Token)
+	if err != nil {
+		return err
+	}
+	o.io.LogInfof("%s Configured dnf repository %s in %s, trusting keys %s.%s\n",
+		o.io.Color().GreenCheck(), o.dnfTarget.repo.Name(), o.dnfTarget.repoFile(), strings.Join(keys.Fingerprints, ", "), expiryNote(out.Result))
+
+	switch {
+	case o.noRefreshTimer:
 		o.io.LogInfof("Nothing refreshes the token: run this command again before it expires.\n")
+	case out.FromJob:
+		o.io.LogInfof("Nothing refreshes the token: it came from %s.\n", jobCredentials)
+		if o.dnfTarget.timerInstalled() {
+			o.io.LogErrorf("%s %s.timer stays, and its next run replaces this token with one that has no build attribution. Pass --no-refresh-timer to remove it.\n", o.io.Color().WarnIcon(), o.dnfTarget.unitName())
+		}
 	case !o.dnfTarget.host.systemdBooted():
 		o.io.LogErrorf("%s This host is not running systemd, so no timer refreshes the token: run this command again before it expires, or pass --no-refresh-timer to silence this warning.\n", o.io.Color().WarnIcon())
 	default:
@@ -277,6 +317,21 @@ func (o *options) runDNF(ctx context.Context, hostname string) error {
 			return fmt.Errorf("configured the repository, but no timer refreshes its token: %w", err)
 		}
 		o.io.LogInfof("%s Installed %s, which refreshes the token every %s.\n", o.io.Color().GreenCheck(), timer, dnfRefreshInterval)
+	}
+	return nil
+}
+
+// checkDNFAttribution refuses, when build attribution is required, the runs
+// that cannot keep it: a refresh, which has only the stored credential, and a
+// login whose token an installed timer would replace.
+func (o *options) checkDNFAttribution(strict bool) error {
+	switch {
+	case !strict:
+		return nil
+	case o.refresh:
+		return fmt.Errorf("the --dnf refresh cannot give the token build attribution: it exchanges the stored credential, not a CI/CD job's ID token. To refresh, drop --require-build-attribution and unset %s", artifactcentral.RequireBuildAttributionEnv)
+	case !o.noRefreshTimer && o.dnfTarget.timerInstalled():
+		return fmt.Errorf("build attribution is required, but %s.timer would replace this token with one that has none. Pass --no-refresh-timer to remove it", o.dnfTarget.unitName())
 	}
 	return nil
 }

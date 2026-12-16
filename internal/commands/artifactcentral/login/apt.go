@@ -149,7 +149,11 @@ func (o *options) loginApt(ctx context.Context, result *artifactcentral.Exchange
 
 	if o.aptPrintsSetup() {
 		o.printAptSources()
-		o.printAptUnits()
+		if o.fromJob {
+			o.io.LogInfof("\nNo refresh timer is suggested: the token came from %s.\n", jobCredentials)
+		} else {
+			o.printAptUnits()
+		}
 	}
 	return nil
 }

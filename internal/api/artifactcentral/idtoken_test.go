@@ -104,6 +104,7 @@ func TestObtain_PresentsIDToken(t *testing.T) {
 	assert.Equal(t, wireRequest{Audience: "gitlab-artifact-registry", ExpiresIn: 3600}, got.Body)
 
 	assert.True(t, out.IDTokenPresented)
+	assert.True(t, out.FromJob)
 	assert.True(t, out.Result.BuildAttribution)
 	assert.NotEmpty(t, out.Result.Token)
 	assert.Empty(t, f.warnings)
@@ -193,6 +194,7 @@ func TestObtain_FallsBackToJobToken(t *testing.T) {
 			assert.Equal(t, first.Body, second.Body)
 
 			assert.True(t, out.IDTokenPresented)
+			assert.True(t, out.FromJob)
 			assert.False(t, out.Result.BuildAttribution)
 
 			require.Len(t, f.warnings, 1)
@@ -487,6 +489,7 @@ func TestObtain_WithoutIDTokenKeepsTheLegacyPath(t *testing.T) {
 	assert.Empty(t, got.Header.Get("Authorization"))
 	assert.Equal(t, 420, got.Body.ExpiresIn)
 	assert.False(t, out.IDTokenPresented)
+	assert.False(t, out.FromJob)
 	assert.False(t, out.Result.BuildAttribution)
 	assert.Empty(t, f.warnings)
 }
@@ -790,6 +793,7 @@ func TestObtain_HostThatIsNotCIServerURL(t *testing.T) {
 			assert.Equal(t, testPAT, got.Header.Get("Private-Token"))
 			assert.Equal(t, 420, got.Body.ExpiresIn)
 			assert.False(t, out.IDTokenPresented)
+			assert.False(t, out.FromJob)
 			require.Len(t, f.warnings, 1)
 			assert.Contains(t, f.warnings[0], "CI_SERVER_URL")
 			assertNoSecrets(t, nil, f.warnings)
@@ -1228,6 +1232,28 @@ func TestHasIDToken(t *testing.T) {
 	assert.True(t, HasIDToken())
 }
 
+func TestHasJobCredentials(t *testing.T) {
+	tests := []struct {
+		name     string
+		idToken  string
+		envToken string
+		want     bool
+	}{
+		{name: "neither"},
+		{name: "ID token", idToken: testIDToken, want: true},
+		{name: "token from the template", envToken: "template-token", want: true},
+		{name: "both", idToken: testIDToken, envToken: "template-token", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(IDTokenEnv, tc.idToken)
+			t.Setenv(TokenEnv, tc.envToken)
+
+			assert.Equal(t, tc.want, HasJobCredentials())
+		})
+	}
+}
+
 func TestOutcome_MarshalJSON(t *testing.T) {
 	t.Run("keeps IDTokenPresented and redacts the token", func(t *testing.T) {
 		out := Outcome{Result: &ExchangeResult{Token: testIDToken}, IDTokenPresented: true}
@@ -1235,7 +1261,7 @@ func TestOutcome_MarshalJSON(t *testing.T) {
 		data, err := json.Marshal(out)
 		require.NoError(t, err)
 
-		assert.JSONEq(t, `{"Result":{"token":"REDACTED","expires_at":"0001-01-01T00:00:00Z","issuer":"","subject":"","audience":"","build_attribution":false},"IDTokenPresented":true}`, string(data))
+		assert.JSONEq(t, `{"Result":{"token":"REDACTED","expires_at":"0001-01-01T00:00:00Z","issuer":"","subject":"","audience":"","build_attribution":false},"IDTokenPresented":true,"FromJob":false}`, string(data))
 		assert.NotContains(t, string(data), testIDToken)
 	})
 
@@ -1243,6 +1269,6 @@ func TestOutcome_MarshalJSON(t *testing.T) {
 		data, err := json.Marshal(&Outcome{IDTokenPresented: true})
 		require.NoError(t, err)
 
-		assert.JSONEq(t, `{"Result":null,"IDTokenPresented":true}`, string(data))
+		assert.JSONEq(t, `{"Result":null,"IDTokenPresented":true,"FromJob":false}`, string(data))
 	})
 }

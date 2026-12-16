@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -67,18 +68,56 @@ type dnfTest struct {
 	expiresAt time.Time
 	cfg       config.Config
 	exec      cmdtest.CmdExecFunc
+	gitlab    *httptest.Server
 
 	mu sync.Mutex
-	// exchanged receives each token_exchange request body.
-	exchanged []wireRequest
+	// exchanged receives each token_exchange request body, and
+	// exchangedHeaders its headers.
+	exchanged        []wireRequest
+	exchangedHeaders []http.Header
 	// onExchange, when set, runs during each token exchange.
 	onExchange func()
+	// rejectIDToken answers an exchange that presents the ID token with 401.
+	rejectIDToken bool
 }
 
 func (d *dnfTest) exchanges() []wireRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]wireRequest(nil), d.exchanged...)
+}
+
+func (d *dnfTest) exchangeHeaders() []http.Header {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]http.Header(nil), d.exchangedHeaders...)
+}
+
+// asJob runs d as a CI/CD job on its GitLab host, with a one-hour timeout.
+// The host gets the default host's stored token and CA, so a fallback to the
+// stored credential still works and shows in the headers.
+func (d *dnfTest) asJob(t *testing.T) {
+	t.Helper()
+	host := apiHost(t, d.gitlab)
+	for _, key := range []string{"token", "api_protocol", "ca_cert"} {
+		value, err := d.cfg.Get(glinstance.DefaultHostname, key)
+		require.NoError(t, err)
+		require.NoError(t, d.cfg.Set(host, key, value))
+	}
+	t.Setenv("CI_SERVER_URL", d.gitlab.URL)
+	t.Setenv("CI_JOB_TIMEOUT", "3600")
+}
+
+// withBuildAttribution makes the exchange and the registry use a token that
+// carries build attribution.
+func (d *dnfTest) withBuildAttribution(t *testing.T) {
+	t.Helper()
+	d.token = tokenexchangetest.MakeJWTWithJob(t, jwt.RegisteredClaims{
+		Issuer:    "https://gitlab.example.com",
+		Subject:   "gid://gitlab/User/1",
+		ExpiresAt: jwt.NewNumericDate(d.expiresAt),
+	})
+	d.registry.Token = d.token
 }
 
 // newDNFTest serves a registry whose repository selects key A, and a GitLab
@@ -88,6 +127,7 @@ func (d *dnfTest) exchanges() []wireRequest {
 func newDNFTest(t *testing.T) *dnfTest {
 	t.Helper()
 	clearAmbientTokens(t)
+	clearJobEnv(t)
 
 	d := &dnfTest{goos: "linux", host: testDNFHost(t), expiresAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC).Local()}
 	d.token = tokenexchangetest.MakeJWT(t, jwt.RegisteredClaims{
@@ -108,10 +148,16 @@ func newDNFTest(t *testing.T) *dnfTest {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		d.mu.Lock()
 		d.exchanged = append(d.exchanged, body)
+		d.exchangedHeaders = append(d.exchangedHeaders, r.Header.Clone())
 		onExchange := d.onExchange
+		reject := d.rejectIDToken && r.Header.Get("Authorization") != ""
 		d.mu.Unlock()
 		if onExchange != nil {
 			onExchange()
+		}
+		if reject {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"token":"` + d.token + `"}`))
@@ -124,6 +170,7 @@ func newDNFTest(t *testing.T) *dnfTest {
 		"    api_host: " + apiHost(t, gitlabSrv) + "\n" +
 		"    api_protocol: http\n" +
 		"    ca_cert: " + caFile + "\n")
+	d.gitlab = gitlabSrv
 
 	d.exec = d.rebuild(t)
 	return d
@@ -347,7 +394,7 @@ func TestLogin_DNF_WarnsThatDurationIsIgnored(t *testing.T) {
 	out, err := d.exec("--dnf --registry " + d.repoURL + " --duration 1h")
 	require.NoError(t, err)
 
-	assert.Contains(t, out.Stderr(), "--duration is ignored for --dnf logins: they always request a 12h0m0s token.")
+	assert.Contains(t, out.Stderr(), "--duration is ignored for --dnf logins: a token exchanged for the stored credential lasts 12h0m0s, and one exchanged in a CI/CD job lasts until the job's timeout, at most 12h0m0s.")
 	exchanges := d.exchanges()
 	require.Len(t, exchanges, 1)
 	assert.Equal(t, int(artifactcentral.MaxDuration.Seconds()), exchanges[0].ExpiresIn)
@@ -367,8 +414,49 @@ func TestLogin_DNF_IgnoresTheEnvironmentToken(t *testing.T) {
 
 	_, err := exec("--dnf --registry https://ar.example.com/acme/rpm/rpm-internal")
 
-	require.ErrorContains(t, err, "--dnf reads only the token stored in glab's configuration")
-	assert.ErrorContains(t, err, "GITLAB_TOKEN is set, but nothing is stored for "+glinstance.DefaultHostname+" and --dnf does not read the environment; run `sudo glab auth login --hostname "+glinstance.DefaultHostname+"` to store a token")
+	require.ErrorContains(t, err, "--dnf reads only the token stored in glab's configuration, unless the token comes from a CI/CD job's credentials")
+	assert.ErrorContains(t, err, "GITLAB_TOKEN is set, but nothing is stored for "+glinstance.DefaultHostname+" and --dnf does not read it from the environment; run `sudo glab auth login --hostname "+glinstance.DefaultHostname+"` to store a token")
+}
+
+// TestLogin_DNF_FailedFallbackInAJobNamesTheJobCredentials pins that the error
+// of a failed fallback to the stored credential does not claim --dnf reads
+// nothing but the configuration file, which the help text says it does.
+func TestLogin_DNF_FailedFallbackInAJobNamesTheJobCredentials(t *testing.T) {
+	host := testDNFHost(t)
+	clearAmbientTokens(t)
+	clearJobEnv(t)
+	t.Setenv("GITLAB_TOKEN", "env-token")
+	t.Setenv("CI_SERVER_URL", "https://"+glinstance.DefaultHostname)
+	t.Setenv(artifactcentral.TokenEnv, unusableEnvToken)
+	srv, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	cfg := config.NewFromString("---\nhosts:\n  " + glinstance.DefaultHostname + ":\n    api_host: " + apiHost(t, srv) + "\n    api_protocol: http\n")
+	exec := newDNFExec(t, "linux", host, cmdtest.WithConfig(cfg))
+
+	_, err := exec("--dnf --registry https://ar.example.com/acme/rpm/rpm-internal")
+
+	require.ErrorContains(t, err, "unless the token comes from a CI/CD job's credentials")
+	assert.ErrorContains(t, err, "and --dnf does not read it from the environment")
+}
+
+// TestLogin_DNF_FailedRefreshReadsOnlyTheStoredCredential pins that the
+// refresh never reads a job's credentials, so its error says only the stored
+// token is read.
+func TestLogin_DNF_FailedRefreshReadsOnlyTheStoredCredential(t *testing.T) {
+	d := newDNFTest(t)
+	loginOnce(t, d)
+	rejecting, _ := tokenexchangetest.NewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	require.NoError(t, d.cfg.Set(glinstance.DefaultHostname, "api_host", apiHost(t, rejecting)))
+	require.NoError(t, d.cfg.Set(glinstance.DefaultHostname, "token", ""))
+	t.Setenv("GITLAB_TOKEN", "env-token")
+
+	_, err := d.exec("--dnf --refresh --registry " + d.repoURL)
+
+	require.ErrorContains(t, err, "; --dnf reads only the token stored in glab's configuration: ")
+	assert.ErrorContains(t, err, "and --dnf does not read the environment; run `sudo glab auth login")
 }
 
 func TestLogin_DNF_RegistryAPIFailureWritesNothing(t *testing.T) {
