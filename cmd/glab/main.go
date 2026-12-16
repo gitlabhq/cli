@@ -55,6 +55,11 @@ func gitLabColorScheme(lightDarkFunc lipgloss.LightDarkFunc) fang.ColorScheme {
 }
 
 func main() {
+	if privilegesElevated(os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid()) {
+		fmt.Fprintln(os.Stderr, "glab does not run with setuid or setgid privileges. Remove the bits with `chmod ug-s` on the glab binary.")
+		os.Exit(1)
+	}
+
 	cfg, err := config.Init()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to read configuration:  %s\n", err)
@@ -228,6 +233,12 @@ func runMinderSetup(ctx context.Context, executor cmdutils.Executor, agents []st
 		return err
 	}
 	return executor.ExecWithIO(ctx, glab, []string{"minder", "setup", "--agents", strings.Join(agents, ",")}, nil, os.Stdin, os.Stderr, os.Stderr)
+}
+
+// privilegesElevated reports whether a setuid or setgid bit changed the
+// effective user or group. On Windows every ID is -1, so it never reports true.
+func privilegesElevated(uid, euid, gid, egid int) bool {
+	return uid != euid || gid != egid
 }
 
 // ranFromAgentHook reports whether the command in args ran from an agent's hook
