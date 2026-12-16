@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,8 +53,9 @@ func routingManagers() []pm.PackageManager {
 // existing anchors and the proxy CA, so pointing a tool's CA variable at it
 // never drops a CA the tool trusted before. Installing the proxy CA into the
 // system trust store — done separately by the command — covers everything
-// that reads the system store (git, wget, OpenSSL, apt).
-func BuildJobEnv(proxyURL string, groupURLs map[string]string, mergedBundlePath, callerNoProxy string) []string {
+// that reads the system store (git, wget, OpenSSL, apt). caVars are further
+// CA variables to point at the merged bundle (see CallerTrust.CAVars).
+func BuildJobEnv(proxyURL string, groupURLs map[string]string, mergedBundlePath, callerNoProxy string, caVars []string) []string {
 	vars := map[string]string{}
 
 	// Routing. Both cases are set because tools disagree on which they read.
@@ -79,6 +81,9 @@ func BuildJobEnv(proxyURL string, groupURLs map[string]string, mergedBundlePath,
 
 	// Trust, all additive.
 	maps.Copy(vars, trustVars(mergedBundlePath))
+	for _, k := range caVars {
+		vars[k] = mergedBundlePath
+	}
 
 	env := make([]string, 0, len(vars))
 	for k, v := range vars {
@@ -88,7 +93,7 @@ func BuildJobEnv(proxyURL string, groupURLs map[string]string, mergedBundlePath,
 	return env
 }
 
-// trustVars are the only trust variables the job gets. Each points at the
+// trustVars are the trust variables the job always gets. Each points at the
 // merged bundle, which adds the proxy CA to what a tool already trusted (see
 // WriteMergedBundle) rather than replacing it.
 func trustVars(mergedBundlePath string) map[string]string {
@@ -242,10 +247,10 @@ var callerBundleEnvVars = []string{
 	"BUNDLE_SSL_CA_CERT",
 }
 
-// CallerBundlePaths returns the non-empty values of callerBundleEnvVars from
+// callerBundlePaths returns the non-empty values of callerBundleEnvVars from
 // env ("KEY=value" strings), for seeding WriteMergedBundle and the daemon's
 // registry roots.
-func CallerBundlePaths(env []string) []string {
+func callerBundlePaths(env []string) []string {
 	want := map[string]struct{}{}
 	for _, k := range callerBundleEnvVars {
 		want[k] = struct{}{}
@@ -259,6 +264,43 @@ func CallerBundlePaths(env []string) []string {
 		}
 	}
 	return out
+}
+
+// CallerTrust is the CA configuration the job's tools had before the proxy.
+type CallerTrust struct {
+	// BundlePaths are the CA files to fold into the merged bundle.
+	BundlePaths []string
+	yarnCAVars  []string
+	npmCAFile   bool
+}
+
+// CAVars returns the CA variables, beyond the ones BuildJobEnv always sets,
+// to point at the merged bundle: the Yarn CA variables the caller set, and
+// npm's cafile when npm reads one the bundle holds. Otherwise the job leaves
+// npm's CA settings alone: with none, npm keeps Node's roots and trusts the
+// proxy through NODE_EXTRA_CA_CERTS, and a cafile in a project .npmrc stays in
+// force for hosts npm reaches directly.
+func (t CallerTrust) CAVars() []string {
+	vars := slices.Clone(t.yarnCAVars)
+	if t.npmCAFile {
+		vars = append(vars, "npm_config_cafile", "NPM_CONFIG_CAFILE")
+	}
+	return vars
+}
+
+// ReadCallerTrust reads the caller's CA bundles from env and the CA files npm
+// and Yarn are configured with, for the project directory dir. npm or Yarn
+// config that can't be read or applied is reported through logf.
+func ReadCallerTrust(env []string, dir string, logf func(string, ...any)) CallerTrust {
+	node, err := pm.ReadNodeCATrust(env, dir)
+	if err != nil {
+		logf("dependency firewall: not every npm and Yarn CA setting could be applied, so a registry or the proxy may be untrusted: %v\n", err)
+	}
+	return CallerTrust{
+		BundlePaths: append(callerBundlePaths(env), node.Files...),
+		yarnCAVars:  node.YarnVars,
+		npmCAFile:   node.NpmCAFile,
+	}
 }
 
 // systemTrustTarget is an OS trust-store anchor directory and the tool that

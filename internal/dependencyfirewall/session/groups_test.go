@@ -30,7 +30,7 @@ func TestBuildJobEnvPointsGroupVariablesAtTheirListeners(t *testing.T) {
 		"pip":   "http://127.0.0.1:1003",
 		"cargo": "http://127.0.0.1:1004",
 	}
-	m := envMap(t, BuildJobEnv(def, groups, "/state/ca-bundle.pem", ""))
+	m := envMap(t, BuildJobEnv(def, groups, "/state/ca-bundle.pem", "", nil))
 
 	want := map[string]string{
 		"HTTPS_PROXY": def, "HTTP_PROXY": def, "https_proxy": def, "http_proxy": def,
@@ -47,7 +47,7 @@ func TestBuildJobEnvPointsGroupVariablesAtTheirListeners(t *testing.T) {
 	}
 	// Routing variables that aren't proxy URLs, such as npm's noproxy pin,
 	// keep the value they have without group listeners.
-	ungrouped := envMap(t, BuildJobEnv(def, nil, "/state/ca-bundle.pem", ""))
+	ungrouped := envMap(t, BuildJobEnv(def, nil, "/state/ca-bundle.pem", "", nil))
 	for _, k := range []string{"NPM_CONFIG_NOPROXY", "npm_config_noproxy"} {
 		assert.Equal(t, ungrouped[k], m[k], k)
 		assert.NotEmpty(t, m[k], k)
@@ -57,7 +57,7 @@ func TestBuildJobEnvPointsGroupVariablesAtTheirListeners(t *testing.T) {
 func TestBuildJobEnvKeepsGroupsWithoutAListenerOnTheDefault(t *testing.T) {
 	t.Parallel()
 	const def = "http://127.0.0.1:1000"
-	m := envMap(t, BuildJobEnv(def, map[string]string{"pip": "http://127.0.0.1:1003"}, "/state/ca-bundle.pem", ""))
+	m := envMap(t, BuildJobEnv(def, map[string]string{"pip": "http://127.0.0.1:1003"}, "/state/ca-bundle.pem", "", nil))
 
 	assert.Equal(t, "http://127.0.0.1:1003", m["PIP_PROXY"])
 	for _, k := range []string{"NPM_CONFIG_HTTPS_PROXY", "npm_config_https_proxy", "YARN_HTTPS_PROXY", "CARGO_HTTP_PROXY", "HTTPS_PROXY"} {

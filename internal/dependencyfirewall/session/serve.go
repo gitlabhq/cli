@@ -83,7 +83,8 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		}),
 		proxy.WithUpstreamFailureWarning(cfg.IO.LogErrorf),
 	}
-	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, CallerBundlePaths(os.Environ()), cfg.IO.LogErrorf)
+	trust := ReadCallerTrust(os.Environ(), cfg.BaseDir, cfg.IO.LogErrorf)
+	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, trust.BundlePaths, cfg.IO.LogErrorf)
 	if err != nil {
 		return fmt.Errorf("failed to load registry CA certificates: %w", err)
 	}
