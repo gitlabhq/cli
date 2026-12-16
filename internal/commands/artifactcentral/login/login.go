@@ -464,13 +464,16 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  so %[1]s--duration%[1]s does not apply. In a CI/CD job with an ID
 			  token, the command exchanges one token for the whole job instead,
 			  and %[1]s--duration%[1]s sets its lifetime. The default is the job's
-			  timeout, and the maximum is 12 hours. In a CI/CD job with a valid
-			  %[1]sARTIFACT_CENTRAL_TOKEN%[1]s for the %[1]sCI_SERVER_URL%[1]s host,
-			  the credential helper uses that token directly and exchanges
-			  nothing, when it carries build attribution or build attribution
-			  isn't required. It uses that token or the one the login cached
-			  until 1 minute before it expires, then exchanges a fresh token, or
-			  fails when build attribution is required. A pull or push still
+			  timeout, and the maximum is 12 hours. In a CI/CD job, the
+			  credential helper reuses a token the job already has for the
+			  %[1]sCI_SERVER_URL%[1]s host and exchanges nothing:
+			  %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, or the token a login in the job
+			  cached. When it has both, it uses the one with build attribution,
+			  or %[1]sARTIFACT_CENTRAL_TOKEN%[1]s when both or neither carry it.
+			  When build attribution is required, it never uses a token without
+			  it. It reuses a token until 1 minute before it expires. Without
+			  one to reuse, it exchanges a fresh token, or fails when build
+			  attribution is required. A pull or push still
 			  running when its token expires fails partway, so the login warns
 			  when a %[1]s--duration%[1]s you set ends before the job's timeout.
 			- %[1]s--dnf%[1]s requests a 12-hour token for the stored credential,
@@ -504,7 +507,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 
 			In a CI/CD job, every login picks the first of these that applies:
 
-			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper, which uses this token directly for the %[1]sCI_SERVER_URL%[1]s host, when it carries build attribution or build attribution isn't required, until 1 minute before it expires.
+			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper, which uses this token for the %[1]sCI_SERVER_URL%[1]s host as described under Token lifetime.
 			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With %[1]s--docker%[1]s, the command caches this token under %[1]sCI_JOB_ID%[1]s in %[1]s~/.cache/glab-cli/artifact-registry-tokens%[1]s, and the credential helper reuses it as described under Token lifetime, so every pull and push until then carries the attribution. If the command can't cache the token, it prints a warning on stderr, and the helper exchanges a token with no build attribution.
 			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With %[1]s--docker%[1]s, the command caches it the same way.
 

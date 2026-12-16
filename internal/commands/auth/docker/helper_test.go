@@ -305,6 +305,8 @@ hosts:
 // fallback, and a domain configured solely for Artifact Central gets its
 // real exchange error rather than "unknown domain".
 func TestHelper_Get_Precedence(t *testing.T) {
+	tokenexchangetest.ClearJobEnv(t)
+
 	futureDate := time.Now().Add(24 * time.Hour).Format(time.RFC822)
 
 	t.Run("dual-listed domain, Artifact Central exchange succeeds", func(t *testing.T) {

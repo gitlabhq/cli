@@ -20,6 +20,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/glinstance"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
+	"gitlab.com/gitlab-org/cli/internal/testing/tokenexchangetest"
 )
 
 func TestCredentialHelperHTTPDebugDuringOAuthRefresh(t *testing.T) {
@@ -58,12 +59,12 @@ func TestCredentialHelper_DefaultHostMissingKeyringToken(t *testing.T) {
 	keyring.MockInit()
 	t.Cleanup(keyring.MockInit)
 
+	tokenexchangetest.ClearJobEnv(t)
 	t.Setenv("GITLAB_TOKEN", "")
 	t.Setenv("GITLAB_ACCESS_TOKEN", "")
 	t.Setenv("OAUTH_TOKEN", "")
 	t.Setenv("GLAB_IS_OAUTH2", "")
 	t.Setenv("JOB_TOKEN", "")
-	t.Setenv("CI_JOB_TOKEN", "")
 	t.Setenv("GITLAB_CI", "")
 	t.Setenv("GLAB_ENABLE_CI_AUTOLOGIN", "")
 
