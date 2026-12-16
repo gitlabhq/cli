@@ -121,6 +121,22 @@ func TestLogin_Apt_EnvironmentTokenWithoutAnExpiry(t *testing.T) {
 	assert.NotContains(t, out.OutBuf.String()+out.ErrBuf.String(), "0001-01-01")
 }
 
+func TestLogin_Apt_JobTokenSuggestsNoTimer(t *testing.T) {
+	clearJobEnv(t)
+	const token = "opaque-template-token_123"
+	t.Setenv(artifactcentral.TokenEnv, token)
+	t.Setenv("CI_SERVER_URL", "https://"+glinstance.DefaultHostname)
+	exec, _, _ := aptExec(t, token, "linux")
+
+	out, err := exec("--apt --registry " + aptRegistry)
+	require.NoError(t, err)
+
+	stdout := out.OutBuf.String()
+	assert.Contains(t, stdout, "Types: deb\n")
+	assert.Contains(t, stdout, "No refresh timer is suggested: the token came from this CI/CD job's credentials, which a timer running outside the job does not have.")
+	assert.NotContains(t, stdout, "# /etc/systemd/system/glab-apt-apt-internal.timer\n")
+}
+
 func TestLogin_Apt_PrintsTheSourcesEntry(t *testing.T) {
 	exec, _, _ := aptExec(t, aptToken(t), "linux")
 

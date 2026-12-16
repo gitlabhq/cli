@@ -122,7 +122,8 @@ Use the flag for your package manager:
   systemd, a cron line does the same, for example
   `0 * * * * root /usr/bin/glab artifact-central login --apt --registry <url> --duration 2h`
   in `/etc/cron.d/glab-apt`. A CI job that logs in once needs
-  neither.
+  neither, and when the token comes from the job's credentials, as
+  described below, the command prints no timer.
 
 Token lifetime:
 
@@ -139,8 +140,16 @@ Token lifetime:
   fails when build attribution is required. A pull or push still
   running when its token expires fails partway, so the login warns
   when a `--duration` you set ends before the job's timeout.
-- `--dnf` always requests a 12-hour token, so
-  `--duration` does not apply. On a host running systemd, it
+- `--dnf` requests a 12-hour token for the stored credential,
+  so `--duration` does not apply. In a CI/CD job whose token
+  comes from the job's credentials, as described below, a token it
+  exchanges lasts until the job's timeout, at most 12 hours, and
+  `ARTIFACT_CENTRAL_TOKEN` keeps its own expiry. The command
+  then installs no timer, because a timer runs outside the job,
+  without those credentials. A timer an earlier login installed stays, with a
+  warning, or fails the login when build attribution is required,
+  unless you pass `--no-refresh-timer` to remove it.
+  Otherwise, on a host running systemd, it
   installs `glab-dnf-{repository}.timer`, which
   refreshes the token every 4 hours, and updates the key file when
   the repository's keys change, as in a key rotation. The timer
@@ -160,13 +169,13 @@ Token lifetime:
   is 15 minutes, or the job's timeout in a CI/CD job with an ID token,
   and the maximum is 12 hours.
 
-In a CI/CD job, every login except `--dnf` picks the first of these that applies:
+In a CI/CD job, every login picks the first of these that applies:
 
 1. The token in `ARTIFACT_CENTRAL_TOKEN`, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so `--duration` has no effect. With `--docker`, the command exchanges nothing and installs the credential helper, which uses this token directly for the `CI_SERVER_URL` host, when it carries build attribution or build attribution isn't required, until 1 minute before it expires.
 2. A token exchanged for the job's CI/CD ID token in `ARTIFACT_CENTRAL_ID_TOKEN`. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like `CI_JOB_TOKEN` and never print or log it. It is presented only to the instance in `CI_SERVER_URL`, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With `--docker`, the command caches this token under `CI_JOB_ID` in `~/.cache/glab-cli/artifact-registry-tokens`, and the credential helper reuses it as described under Token lifetime, so every pull and push until then carries the attribution. If the command can't cache the token, it prints a warning on stderr, and the helper exchanges a token with no build attribution.
 3. A token exchanged for `CI_JOB_TOKEN`, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With `--docker`, the command caches it the same way.
 
-To fail instead of falling back or using a token without build attribution, pass `--require-build-attribution` or set `ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION` to `true`. The command then writes nothing and exits with an error, and with `--docker` it also fails when it can't cache the token. The variable accepts only `true` or `false`, and any other value is an error. With `--docker`, the flag applies to the login only. The credential helper is a separate process that reads only the variable, so to make it require build attribution for every pull and push, including after a token cached with a shorter `--duration` expires, set the variable for the whole job. `--dnf` does not support build attribution, and fails when it is required.
+To fail instead of falling back or using a token without build attribution, pass `--require-build-attribution` or set `ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION` to `true`. The command then writes nothing and exits with an error, and with `--docker` it also fails when it can't cache the token. The variable accepts only `true` or `false`, and any other value is an error. With `--docker`, the flag applies to the login only. The credential helper is a separate process that reads only the variable, so to make it require build attribution for every pull and push, including after a token cached with a shorter `--duration` expires, set the variable for the whole job. The `--dnf` refresh timer has only the stored credential, so a refresh fails when build attribution is required.
 
 When build attribution is required, the command skips an `ARTIFACT_CENTRAL_TOKEN` that carries none and exchanges the ID token instead. Without an ID token, it fails.
 
@@ -180,7 +189,8 @@ Credential resolution:
   way, so run `glab auth login` first if no token is stored
   for the host.
 - `--dnf` also reads only the configuration file, and runs as
-  root, so it reads root's: run `sudo glab auth login` first.
+  root, so it reads root's: run `sudo glab auth login` first,
+  unless the token comes from a CI/CD job's credentials.
 - Every other flag does read `GITLAB_TOKEN`. `glab`
   writes the token into each file itself, so the tool can read it
   without fetching credentials itself.
@@ -266,12 +276,12 @@ XDG_CONFIG_HOME: used by --sbt for the sbt 2.x base when SBT_CONFIG_HOME is unse
 LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
-ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
-ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
+ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login writes it as is and sends no request.
+ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login, to exchange for a token with build attribution.
 ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution, and also makes the Docker credential helper require it. Any value other than "true" or "false" is an error.
 CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
 CI_SERVER_TLS_CA_FILE: a CA bundle trusted for the ID token exchange, in addition to the system certificates, when the host has no ca_cert configured.
-CI_JOB_TOKEN: exchanged for a token, by every login except --dnf, when the ID token exchange fails and build attribution isn't required.
+CI_JOB_TOKEN: exchanged for a token, by every login, when the ID token exchange fails and build attribution isn't required.
 CI_JOB_TIMEOUT: the lifetime in seconds of a token exchanged for ARTIFACT_CENTRAL_ID_TOKEN, or for CI_JOB_TOKEN when that exchange fails, when --duration isn't set. At most 12 hours.
 CI_JOB_ID: with --docker and an ID token, the job the cached token belongs to. The token isn't cached when it is unset. The cache is ~/.cache/glab-cli/artifact-registry-tokens on every platform, whatever XDG_CACHE_HOME is.
 ```
@@ -283,7 +293,7 @@ CI_JOB_ID: with --docker and an ID token, the job the cached token belongs to. T
       --config-file string            File to write (Maven/sbt only). Defaults to ~/.m2/settings.xml for --maven and the sbt 1.x and 2.x global bases for --sbt, where it replaces every file --sbt writes.
       --dnf                           Configure dnf for an RPM repository. Writes under /etc/yum.repos.d, /etc/dnf/vars, /etc/pki/rpm-gpg, and, for its refresh timer, /etc/systemd/system, so it needs root.
       --docker                        Configure Docker to authenticate against the registry. Writes to $DOCKER_CONFIG, or ~/.docker when it is unset.
-      --duration duration             How long the exchanged token should remain valid. Ignored for --dnf and for --docker, except in a CI/CD job with an ID token, where it sets the lifetime of the token cached for the job. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN. (default 15m0s)
+      --duration duration             How long the exchanged token should remain valid. Ignored for --dnf, and for --docker except in a CI/CD job with an ID token, where it sets the lifetime of the token cached for the job. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN. (default 15m0s)
       --go                            Configure Go to authenticate against the registry. Writes to $NETRC, or ~/.netrc when it is unset (an existing ~/_netrc on Windows).
       --gradle                        Configure Gradle to authenticate against the registry. Writes to ~/.gradle/gradle.properties.
       --hostname string               GitLab hostname to request the token from. Defaults to the configured GitLab instance, or to the host of CI_SERVER_URL in a CI/CD job with ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN set.

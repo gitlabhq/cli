@@ -95,6 +95,12 @@ type Outcome struct {
 	// IDTokenPresented reports that the ID token was sent to the exchange,
 	// even if the exchange then fell back to CI_JOB_TOKEN.
 	IDTokenPresented bool
+	// FromJob reports that Result came from the job's own credentials:
+	// TokenEnv, the ID token or CI_JOB_TOKEN. Nothing outside the job can
+	// obtain such a token again. It is false for an exchange through
+	// Options.Legacy, even when that client sends CI_JOB_TOKEN under CI
+	// auto-login.
+	FromJob bool
 }
 
 // NewBareClient builds a client for host that sends no credential of its own
@@ -147,6 +153,14 @@ func HasIDToken() bool {
 	return os.Getenv(IDTokenEnv) != ""
 }
 
+// HasJobCredentials reports whether the job has an ID token or a token from
+// the CI/CD template. Without either, Obtain exchanges only through
+// Options.Legacy, whose client may still send CI_JOB_TOKEN under CI
+// auto-login.
+func HasJobCredentials() bool {
+	return HasIDToken() || os.Getenv(TokenEnv) != ""
+}
+
 // RequireAttribution reports whether build attribution is required: flag is
 // set, or RequireBuildAttributionEnv is exactly "true". Any value of
 // RequireBuildAttributionEnv other than "true", "false" or empty is an error
@@ -167,7 +181,7 @@ func RequireAttribution(flag bool) (bool, error) {
 // token for the exchange or a token from the CI/CD template, and fallback
 // otherwise.
 func DefaultHostname(fallback string) string {
-	if !HasIDToken() && os.Getenv(TokenEnv) == "" {
+	if !HasJobCredentials() {
 		return fallback
 	}
 	u, err := url.Parse(os.Getenv(ciServerURLEnv))
@@ -303,7 +317,7 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 			case strict && !result.BuildAttribution:
 				warn(o, TokenEnv+" carries no build attribution.")
 			default:
-				return &Outcome{Result: result}, nil
+				return &Outcome{Result: result, FromJob: true}, nil
 			}
 		}
 	}
@@ -339,7 +353,7 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 		if strict && !result.BuildAttribution {
 			return out, fmt.Errorf("%w: the exchanged token carries no build attribution", ErrBuildAttributionRequired)
 		}
-		out.Result = result
+		out.Result, out.FromJob = result, true
 		return out, nil
 	}
 	if errors.Is(err, ErrMultipleOrganizations) {
@@ -365,7 +379,7 @@ func Obtain(ctx context.Context, o Options) (*Outcome, error) {
 		}
 		return out, fmt.Errorf("CI_JOB_TOKEN exchange failed: %w", err)
 	}
-	out.Result = result
+	out.Result, out.FromJob = result, true
 	return out, nil
 }
 

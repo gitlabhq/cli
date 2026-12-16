@@ -265,13 +265,17 @@ type options struct {
 	apt *aptRepository
 	// keyFingerprints is --key-fingerprint, normalized by validate.
 	keyFingerprints []string
+	// fromJob is Obtain's Outcome.FromJob, set by run for the writers. Only
+	// --apt reads it, so writer.login does not take it.
+	fromJob bool
 
 	// refresh is the mode the --dnf refresh timer runs in.
 	refresh        bool
 	noRefreshTimer bool
 	executor       cmdutils.Executor
 	// timerGlab and timerConfigDir are what the timer runs, checked by
-	// validate.
+	// validate, or by loginDNF when the job's credentials might have produced
+	// the token.
 	timerGlab      string
 	timerConfigDir string
 }
@@ -451,7 +455,8 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  systemd, a cron line does the same, for example
 			  %[1]s0 * * * * root /usr/bin/glab artifact-central login --apt --registry <url> --duration 2h%[1]s
 			  in %[1]s/etc/cron.d/glab-apt%[1]s. A CI job that logs in once needs
-			  neither.
+			  neither, and when the token comes from the job's credentials, as
+			  described below, the command prints no timer.
 
 			Token lifetime:
 
@@ -468,8 +473,16 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  fails when build attribution is required. A pull or push still
 			  running when its token expires fails partway, so the login warns
 			  when a %[1]s--duration%[1]s you set ends before the job's timeout.
-			- %[1]s--dnf%[1]s always requests a 12-hour token, so
-			  %[1]s--duration%[1]s does not apply. On a host running systemd, it
+			- %[1]s--dnf%[1]s requests a 12-hour token for the stored credential,
+			  so %[1]s--duration%[1]s does not apply. In a CI/CD job whose token
+			  comes from the job's credentials, as described below, a token it
+			  exchanges lasts until the job's timeout, at most 12 hours, and
+			  %[1]sARTIFACT_CENTRAL_TOKEN%[1]s keeps its own expiry. The command
+			  then installs no timer, because a timer runs outside the job,
+			  without those credentials. A timer an earlier login installed stays, with a
+			  warning, or fails the login when build attribution is required,
+			  unless you pass %[1]s--no-refresh-timer%[1]s to remove it.
+			  Otherwise, on a host running systemd, it
 			  installs %[1]sglab-dnf-{repository}.timer%[1]s, which
 			  refreshes the token every 4 hours, and updates the key file when
 			  the repository's keys change, as in a key rotation. The timer
@@ -489,13 +502,13 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  is 15 minutes, or the job's timeout in a CI/CD job with an ID token,
 			  and the maximum is 12 hours.
 
-			In a CI/CD job, every login except %[1]s--dnf%[1]s picks the first of these that applies:
+			In a CI/CD job, every login picks the first of these that applies:
 
 			1. The token in %[1]sARTIFACT_CENTRAL_TOKEN%[1]s, which the GitLab Artifact Central CI/CD template exports. The command writes it as is and sends no request, so %[1]s--duration%[1]s has no effect. With %[1]s--docker%[1]s, the command exchanges nothing and installs the credential helper, which uses this token directly for the %[1]sCI_SERVER_URL%[1]s host, when it carries build attribution or build attribution isn't required, until 1 minute before it expires.
 			2. A token exchanged for the job's CI/CD ID token in %[1]sARTIFACT_CENTRAL_ID_TOKEN%[1]s. The token is recorded as built by the job (build attribution). The ID token is a credential: treat it like %[1]sCI_JOB_TOKEN%[1]s and never print or log it. It is presented only to the instance in %[1]sCI_SERVER_URL%[1]s, which is also the default host. The exchange refuses an ID token older than 15 minutes, so run the command early in the job. With %[1]s--docker%[1]s, the command caches this token under %[1]sCI_JOB_ID%[1]s in %[1]s~/.cache/glab-cli/artifact-registry-tokens%[1]s, and the credential helper reuses it as described under Token lifetime, so every pull and push until then carries the attribution. If the command can't cache the token, it prints a warning on stderr, and the helper exchanges a token with no build attribution.
 			3. A token exchanged for %[1]sCI_JOB_TOKEN%[1]s, when the ID token exchange fails. The command prints a warning on stderr, and the token has no build attribution. With %[1]s--docker%[1]s, the command caches it the same way.
 
-			To fail instead of falling back or using a token without build attribution, pass %[1]s--require-build-attribution%[1]s or set %[1]sARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION%[1]s to %[1]strue%[1]s. The command then writes nothing and exits with an error, and with %[1]s--docker%[1]s it also fails when it can't cache the token. The variable accepts only %[1]strue%[1]s or %[1]sfalse%[1]s, and any other value is an error. With %[1]s--docker%[1]s, the flag applies to the login only. The credential helper is a separate process that reads only the variable, so to make it require build attribution for every pull and push, including after a token cached with a shorter %[1]s--duration%[1]s expires, set the variable for the whole job. %[1]s--dnf%[1]s does not support build attribution, and fails when it is required.
+			To fail instead of falling back or using a token without build attribution, pass %[1]s--require-build-attribution%[1]s or set %[1]sARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION%[1]s to %[1]strue%[1]s. The command then writes nothing and exits with an error, and with %[1]s--docker%[1]s it also fails when it can't cache the token. The variable accepts only %[1]strue%[1]s or %[1]sfalse%[1]s, and any other value is an error. With %[1]s--docker%[1]s, the flag applies to the login only. The credential helper is a separate process that reads only the variable, so to make it require build attribution for every pull and push, including after a token cached with a shorter %[1]s--duration%[1]s expires, set the variable for the whole job. The %[1]s--dnf%[1]s refresh timer has only the stored credential, so a refresh fails when build attribution is required.
 
 			When build attribution is required, the command skips an %[1]sARTIFACT_CENTRAL_TOKEN%[1]s that carries none and exchanges the ID token instead. Without an ID token, it fails.
 
@@ -509,7 +522,8 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 			  way, so run %[1]sglab auth login%[1]s first if no token is stored
 			  for the host.
 			- %[1]s--dnf%[1]s also reads only the configuration file, and runs as
-			  root, so it reads root's: run %[1]ssudo glab auth login%[1]s first.
+			  root, so it reads root's: run %[1]ssudo glab auth login%[1]s first,
+			  unless the token comes from a CI/CD job's credentials.
 			- Every other flag does read %[1]sGITLAB_TOKEN%[1]s. %[1]sglab%[1]s
 			  writes the token into each file itself, so the tool can read it
 			  without fetching credentials itself.
@@ -584,12 +598,12 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 				LOCALAPPDATA: on Windows, used by --sbt in place of XDG_CONFIG_HOME, and for the base the sbt.bat of sbt 2.x passes.
 				NETRC: the file written by --go. Defaults to ~/.netrc, or on Windows an existing ~/_netrc.
 				GLAB_CONFIG_DIR: the configuration directory the --dnf refresh timer reads. --dnf writes the one in effect at login into the timer's service.
-				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login except --dnf writes it as is and sends no request.
-				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login except --dnf, to exchange for a token with build attribution.
+				ARTIFACT_CENTRAL_TOKEN: the token the GitLab Artifact Central CI/CD template exports. When it is valid, every login writes it as is and sends no request.
+				ARTIFACT_CENTRAL_ID_TOKEN: the job's CI/CD ID token, presented to the CI_SERVER_URL instance, by every login, to exchange for a token with build attribution.
 				ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION: when set to "true", has the same effect as --require-build-attribution, and also makes the Docker credential helper require it. Any value other than "true" or "false" is an error.
 				CI_SERVER_URL: the job's GitLab instance. The only instance that receives the ID token, and the default host when ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN is set.
 				CI_SERVER_TLS_CA_FILE: a CA bundle trusted for the ID token exchange, in addition to the system certificates, when the host has no ca_cert configured.
-				CI_JOB_TOKEN: exchanged for a token, by every login except --dnf, when the ID token exchange fails and build attribution isn't required.
+				CI_JOB_TOKEN: exchanged for a token, by every login, when the ID token exchange fails and build attribution isn't required.
 				CI_JOB_TIMEOUT: the lifetime in seconds of a token exchanged for ARTIFACT_CENTRAL_ID_TOKEN, or for CI_JOB_TOKEN when that exchange fails, when --duration isn't set. At most 12 hours.
 				CI_JOB_ID: with --docker and an ID token, the job the cached token belongs to. The token isn't cached when it is unset. The cache is ~/.cache/glab-cli/artifact-registry-tokens on every platform, whatever XDG_CACHE_HOME is.
 			`),
@@ -633,7 +647,7 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 	// would let a user believe they had shortened a token's life. So it is
 	// accepted, and run() says it did nothing. The exception is the job token
 	// the ID token path caches for the helper, which has a lifetime to choose.
-	fl.DurationVar(&opts.duration, "duration", artifactcentral.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --dnf and for --docker, except in a CI/CD job with an ID token, where it sets the lifetime of the token cached for the job. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN.")
+	fl.DurationVar(&opts.duration, "duration", artifactcentral.DefaultDuration, "How long the exchanged token should remain valid. Ignored for --dnf, and for --docker except in a CI/CD job with an ID token, where it sets the lifetime of the token cached for the job. In a CI/CD job with an ID token, defaults to the job's timeout, at most 12h. Has no effect on ARTIFACT_CENTRAL_TOKEN.")
 	fl.BoolVar(&opts.requireAttribution, "require-build-attribution", false, "Fail instead of using a token without build attribution. Also enabled by ARTIFACT_CENTRAL_REQUIRE_BUILD_ATTRIBUTION=true.")
 	fl.StringVar(&opts.hostname, "hostname", "", "GitLab hostname to request the token from. Defaults to the configured GitLab instance, or to the host of CI_SERVER_URL in a CI/CD job with ARTIFACT_CENTRAL_ID_TOKEN or ARTIFACT_CENTRAL_TOKEN set.")
 	fl.StringArrayVar(&opts.keyFingerprints, "key-fingerprint", nil, "Fingerprint of a repository signing key to trust (apt only). Repeat for each selected key. Skips reading the fingerprints from the Artifact Central API, which needs read_repository.")
@@ -730,7 +744,11 @@ func (o *options) validate() error {
 			return &cmdutils.FlagError{Err: fmt.Errorf("invalid --registry: %w; --dnf takes a repository URL, for example https://registry.example.com/my-handle/rpm/my-repository (got %q)", err, o.registry)}
 		}
 		o.dnfTarget.repo = repo
-		if err := o.rejectRequiredAttribution("dnf", "it"); err != nil {
+		strict, err := artifactcentral.RequireAttribution(o.requireAttribution)
+		if err != nil {
+			return fmt.Errorf("failed to get Artifact Central token: %w", err)
+		}
+		if err := o.checkDNFAttribution(strict); err != nil {
 			return err
 		}
 		// After the flag rules and before any exchange, for the reason the
@@ -738,10 +756,10 @@ func (o *options) validate() error {
 		if err := o.dnfTarget.preflight(o.goos, o.refresh); err != nil {
 			return err
 		}
-		if o.refresh || o.noRefreshTimer || !o.dnfTarget.host.systemdBooted() {
-			return nil
-		}
-		return o.resolveTimerPaths()
+		// A strict login's token always comes from the job. Job credentials
+		// may still fall back to the stored one, so loginDNF checks again once
+		// Obtain has said which it used.
+		return o.checkTimerPaths(strict || artifactcentral.HasJobCredentials())
 	}
 
 	if o.docker {
@@ -827,20 +845,6 @@ func (o *options) validate() error {
 	return nil
 }
 
-// rejectRequiredAttribution fails when build attribution is required, for a
-// tool that exchanges the token stored in glab's configuration and so never
-// presents the job's ID token.
-func (o *options) rejectRequiredAttribution(tool, exchanger string) error {
-	strict, err := artifactcentral.RequireAttribution(o.requireAttribution)
-	if err != nil {
-		return fmt.Errorf("failed to get Artifact Central token: %w", err)
-	}
-	if strict {
-		return fmt.Errorf("--%s does not support build attribution: %s exchanges the token stored in glab's configuration and never presents the job's ID token. Drop --require-build-attribution and unset %s, or use another login", tool, exchanger, artifactcentral.RequireBuildAttributionEnv)
-	}
-	return nil
-}
-
 // hasWhitespaceOrControl reports whether s holds whitespace or a control
 // character. Neither belongs in a hostname, and both survive a write only to
 // break the read that follows it.
@@ -904,6 +908,7 @@ func (o *options) run(ctx context.Context) error {
 		return fmt.Errorf("failed to get Artifact Central token: %w", err)
 	}
 
+	o.fromJob = out.FromJob
 	return o.writer.login(ctx, o, alias, out.Result)
 }
 
@@ -973,13 +978,34 @@ var (
 		readers:      "neither this command nor the Docker credential helper reads",
 		loginCommand: "glab auth login --hostname %s",
 	}
-	// dnfExchange runs as root, so the stored credential it reads is root's.
-	dnfExchange = exchangeConsumer{
+	// The --dnf consumers run as root, so the stored credential they read is
+	// root's. A refresh never reads TokenEnv or the ID token, and a login
+	// falls back to the stored credential inside a job as well as outside
+	// one. Under CI auto-login the stored-credential client can also send
+	// CI_JOB_TOKEN, which WithoutTokenFromEnvironment leaves alone, and such
+	// a token does not count as the job's.
+	dnfRefreshExchange = exchangeConsumer{
 		failure:      "--dnf reads only the token stored in glab's configuration",
 		readers:      "--dnf does not read",
 		loginCommand: "sudo glab auth login --hostname %s",
 	}
+	dnfLoginExchange = exchangeConsumer{
+		failure:      "--dnf reads only the token stored in glab's configuration, unless the token comes from a CI/CD job's credentials",
+		readers:      "--dnf does not read it from",
+		loginCommand: "sudo glab auth login --hostname %s",
+	}
 )
+
+// obtainError reports a failed Obtain whose Legacy client reads credentials
+// from the configuration file only. Only a failed exchange of that stored
+// credential gets exchangeError's hint, since only it fails the way consumer
+// would.
+func (o *options) obtainError(hostname string, consumer exchangeConsumer, err error) error {
+	if _, ok := errors.AsType[*artifactcentral.LegacyExchangeError](err); ok {
+		return o.exchangeError(hostname, consumer, err)
+	}
+	return fmt.Errorf("failed to get Artifact Central token: %w", err)
+}
 
 // exchangeError reports a failed exchange whose client reads credentials from
 // the configuration file only, naming an absent stored credential as the

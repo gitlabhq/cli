@@ -61,13 +61,7 @@ func (o *options) runDocker(ctx context.Context, hostname string) error {
 		o.io.LogErrorf("%s --duration is ignored for --docker logins: the Docker credential helper uses a valid ARTIFACT_CENTRAL_TOKEN for the CI_SERVER_URL host, and otherwise exchanges a fresh token for every request.\n", o.io.Color().WarnIcon())
 	}
 	if err != nil {
-		// Only a failed exchange of the token the helper would mint itself gets
-		// the hint that `docker pull` would fail the same way.
-		var exchangeErr *artifactcentral.LegacyExchangeError
-		if errors.As(err, &exchangeErr) {
-			return o.exchangeError(hostname, dockerExchange, err)
-		}
-		return fmt.Errorf("failed to get Artifact Central token: %w", err)
+		return o.obtainError(hostname, dockerExchange, err)
 	}
 
 	// Obtain already rejected an invalid value.

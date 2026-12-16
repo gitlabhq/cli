@@ -250,6 +250,7 @@ func TestObtain_UsesTheTokenFromTheEnvironment(t *testing.T) {
 			assert.Empty(t, f.Recorded())
 			assert.Empty(t, f.warnings)
 			assert.False(t, out.IDTokenPresented)
+			assert.True(t, out.FromJob)
 			assert.Equal(t, token, out.Result.Token)
 			assert.Equal(t, tc.wantAttribution, out.Result.BuildAttribution)
 			assert.Equal(t, tc.wantZeroExpiry, out.Result.ExpiresAt.IsZero())
