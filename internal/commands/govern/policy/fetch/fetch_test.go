@@ -4,10 +4,13 @@ package fetch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"golang.org/x/oauth2"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
@@ -39,19 +43,26 @@ const (
 type fetchEnv struct {
 	// projectDir is the Claude Code session's folder, if any.
 	projectDir string
-	args       string
-	remote     string
-	hosts      string
-	status     int
-	body       string
-	requests   atomic.Int32
+	// snapshotHost is the host the saved snapshot is saved for.
+	snapshotHost string
+	// auth is the client's auth source, a token when nil.
+	auth gitlab.AuthSource
+	// clientErr is the error of creating the client, if any.
+	clientErr error
+	args      string
+	remote    string
+	hosts     string
+	status    int
+	body      string
+	requests  atomic.Int32
 }
 
 func newFetchEnv() *fetchEnv {
 	return &fetchEnv{
-		remote: "git@" + testHost + ":my-group/my-project.git",
-		hosts:  "hosts:\n  " + testHost + ":\n    token: test-token\n",
-		status: http.StatusOK,
+		remote:       "git@" + testHost + ":my-group/my-project.git",
+		snapshotHost: testHost,
+		hosts:        "hosts:\n  " + testHost + ":\n    token: test-token\n",
+		status:       http.StatusOK,
 	}
 }
 
@@ -71,7 +82,7 @@ func (e *fetchEnv) run(t *testing.T, saved string) (string, string, string, erro
 	lab, err := gitlab.NewClient("test-token", gitlab.WithBaseURL(server.URL+"/api/v4"), gitlab.WithCustomRetryMax(0))
 	require.NoError(t, err)
 
-	path, err := policysnapshot.PathFor(gaig.StateDir(), testHost, "my-group/my-project")
+	path, err := policysnapshot.PathFor(gaig.StateDir(), e.snapshotHost, "my-group/my-project")
 	require.NoError(t, err)
 	// TestMain points the state folder at a temporary one, which this deletes.
 	require.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(config.ConfigDir())), "glab-test-config-"), config.ConfigDir())
@@ -109,10 +120,19 @@ func (e *fetchEnv) run(t *testing.T, saved string) (string, string, string, erro
 		}).
 		AnyTimes()
 
+	client := cmdtest.NewTestApiClient(t, nil, "test-token", testHost, api.WithGitLabClient(lab))
+	if e.auth != nil {
+		client = cmdtest.NewTestAuthSourceApiClient(t, nil, e.auth, testHost, api.WithGitLabClient(lab))
+	}
 	exec := cmdtest.SetupCmdForTest(t, NewCmd, false,
 		cmdtest.WithConfig(config.NewFromString(e.hosts)),
 		cmdtest.WithExecutor(mExec),
-		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "test-token", testHost, api.WithGitLabClient(lab))),
+		cmdtest.WithApiClientFunc(func(string) (*api.Client, error) {
+			if e.clientErr != nil {
+				return nil, e.clientErr
+			}
+			return client, nil
+		}),
 	)
 	out, err := exec(e.args)
 	encoded, readErr := os.ReadFile(path)
@@ -258,16 +278,323 @@ func TestFetch_ReportsRulesGlabCannotCompile(t *testing.T) {
 func TestFetch_TellsTheUserAsAHookThatTheRefreshFailed(t *testing.T) {
 	e := newFetchEnv()
 	e.args = "--hook"
-	e.status, e.body = http.StatusUnauthorized, `{"message":"401 Unauthorized"}`
+	e.status, e.body = http.StatusInternalServerError, `{"message":"500 Internal Server Error"}`
 
 	stdout, stderr, after, err := e.run(t, savedJSON)
 
 	require.NoError(t, err, "Claude Code shows a hook's error only in its debug output")
 	assert.JSONEq(t, `{"systemMessage":"glab: could not refresh the AI tool-call policies, so any saved ones are still enforced. Run 'glab minder policy fetch' for details."}`, stdout)
 	assert.Equal(t, 1, strings.Count(stdout, "\n"), "the reply is one line of JSON")
-	assert.Contains(t, stderr, "401")
+	assert.Contains(t, stderr, "500")
 	assert.Contains(t, stderr, "kept the saved policy snapshot of my-group/my-project, if any")
 	assert.JSONEq(t, savedJSON, after)
+}
+
+func TestFetch_TellsTheUserAsAHookToLogIn(t *testing.T) {
+	const (
+		prefix = "glab: could not refresh the AI tool-call policies of my-group/my-project: "
+		login  = "Run 'glab auth login --hostname gitlab.example.com' in a terminal, then start a new session."
+	)
+	tests := []struct {
+		name     string
+		arrange  func(e *fetchEnv)
+		envToken string
+		saved    string
+		want     string
+		requests int32
+	}{
+		{
+			name:     "GitLab refuses the token",
+			saved:    savedJSON,
+			want:     prefix + "GitLab refused glab's token for gitlab.example.com. The saved policies from 2026-01-01 are still enforced. " + login,
+			requests: 1,
+		},
+		{
+			name:     "GitLab refuses the token in the environment",
+			envToken: "env-token",
+			saved:    savedJSON,
+			want:     prefix + "GitLab refused the token in GITLAB_TOKEN. The saved policies from 2026-01-01 are still enforced. Replace the token in GITLAB_TOKEN, then start a new session.",
+			requests: 1,
+		},
+		{
+			name:    "glab is logged out of the host",
+			arrange: func(e *fetchEnv) { e.auth = gitlab.Unauthenticated{} },
+			saved:   savedJSON,
+			want:    prefix + "glab is not logged in to gitlab.example.com. The saved policies from 2026-01-01 are still enforced. " + login,
+		},
+		{
+			name:    "glab has no token for the host",
+			arrange: func(e *fetchEnv) { e.clientErr = fmt.Errorf("no token in the keyring: %w", api.ErrUnauthenticated) },
+			saved:   savedJSON,
+			want:    prefix + "glab is not logged in to gitlab.example.com. The saved policies from 2026-01-01 are still enforced. " + login,
+		},
+		{
+			name: "GitLab refuses to renew glab's OAuth2 login",
+			arrange: func(e *fetchEnv) {
+				e.auth = gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: &oauth2.RetrieveError{ErrorCode: "invalid_grant"}}}
+			},
+			saved: savedJSON,
+			want:  prefix + "glab's login to gitlab.example.com has expired. The saved policies from 2026-01-01 are still enforced. " + login,
+		},
+		{
+			name: "glab has no credentials for the host",
+			arrange: func(e *fetchEnv) {
+				e.remote = "git@gitlab.com:my-group/my-project.git"
+				e.snapshotHost = "gitlab.com"
+			},
+			saved: savedJSON,
+			want:  prefix + "glab is not logged in to gitlab.com. The saved policies from 2026-01-01 are not enforced until you log in. Run 'glab auth login --hostname gitlab.com' in a terminal, then start a new session.",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newFetchEnv()
+			e.args = "--hook"
+			e.status, e.body = http.StatusUnauthorized, `{"message":"401 Unauthorized"}`
+			if tc.arrange != nil {
+				tc.arrange(e)
+			}
+			if tc.envToken != "" {
+				t.Setenv("GITLAB_TOKEN", tc.envToken)
+			}
+
+			stdout, stderr, after, err := e.run(t, tc.saved)
+
+			require.NoError(t, err)
+			var reply hookReply
+			require.NoError(t, json.Unmarshal([]byte(stdout), &reply))
+			assert.Equal(t, tc.want, reply.SystemMessage)
+			assert.Equal(t, 1, strings.Count(stdout, "\n"), "the reply is one line of JSON")
+			assert.Contains(t, stderr, "kept the saved policy snapshot of my-group/my-project, if any", "the details go to Claude Code's debug output")
+			assert.Equal(t, tc.requests, e.requests.Load())
+			assert.Equal(t, tc.saved, after, "the saved snapshot is kept")
+		})
+	}
+}
+
+func TestFetch_StaysQuietAsAHookWhenNoPoliciesAreSaved(t *testing.T) {
+	const logIn = "Not refreshing the policy snapshot of my-group/my-project: "
+	const kept = "kept the saved policy snapshot of my-group/my-project, if any"
+	tests := []struct {
+		name       string
+		arrange    func(e *fetchEnv)
+		envToken   string
+		saved      string
+		wantStderr string
+		requests   int32
+	}{
+		{
+			name: "glab has no credentials for the host",
+			arrange: func(e *fetchEnv) {
+				e.remote = "git@gitlab.com:my-group/my-project.git"
+				e.snapshotHost = "gitlab.com"
+			},
+			wantStderr: logIn,
+		},
+		{
+			name: "glab has no credentials for the host and the saved snapshot has no policies",
+			arrange: func(e *fetchEnv) {
+				e.remote = "git@gitlab.com:my-group/my-project.git"
+				e.snapshotHost = "gitlab.com"
+			},
+			saved:      emptyJSON,
+			wantStderr: logIn,
+		},
+		{
+			name:       "glab is logged out of the host",
+			arrange:    func(e *fetchEnv) { e.auth = gitlab.Unauthenticated{} },
+			wantStderr: kept,
+		},
+		{
+			name:       "glab is logged out of the host and the saved snapshot has no policies",
+			arrange:    func(e *fetchEnv) { e.auth = gitlab.Unauthenticated{} },
+			saved:      emptyJSON,
+			wantStderr: kept,
+		},
+		{
+			name:       "glab has no token for the host",
+			arrange:    func(e *fetchEnv) { e.clientErr = fmt.Errorf("no token in the keyring: %w", api.ErrUnauthenticated) },
+			wantStderr: kept,
+		},
+		{
+			name: "glab's OAuth2 login has expired",
+			arrange: func(e *fetchEnv) {
+				e.auth = gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: &oauth2.RetrieveError{ErrorCode: "invalid_grant"}}}
+			},
+			wantStderr: kept,
+		},
+		{
+			name:       "GitLab refuses the token",
+			wantStderr: kept,
+			requests:   1,
+		},
+		{
+			name:       "GitLab refuses the token in the environment, which is meant for another host",
+			envToken:   "env-token",
+			saved:      emptyJSON,
+			wantStderr: kept + "; replace the token in GITLAB_TOKEN",
+			requests:   1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newFetchEnv()
+			e.args = "--hook"
+			e.status, e.body = http.StatusUnauthorized, `{"message":"401 Unauthorized"}`
+			if tc.arrange != nil {
+				tc.arrange(e)
+			}
+			if tc.envToken != "" {
+				t.Setenv("GITLAB_TOKEN", tc.envToken)
+			}
+
+			stdout, stderr, after, err := e.run(t, tc.saved)
+
+			require.NoError(t, err)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, tc.wantStderr)
+			assert.Equal(t, tc.saved, after)
+			assert.Equal(t, tc.requests, e.requests.Load())
+		})
+	}
+}
+
+func TestFetch_TellsTheUserAsAHookThatTheRenewalFailed(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "the computer is offline",
+			err:  &url.Error{Op: "Post", URL: "https://gitlab.example.com/oauth/token", Err: errors.New("dial tcp: lookup gitlab.example.com: no such host")},
+		},
+		{
+			name: "GitLab is down",
+			err:  &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}},
+		},
+		{
+			name: "GitLab rate limits the renewal",
+			err:  &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}},
+		},
+		{
+			name: "glab cannot save the renewed login",
+			err:  errors.New("the refreshed credentials could not be saved"),
+		},
+		{
+			name: "GitLab does not accept the client ID, which a new login does not fix",
+			err:  &oauth2.RetrieveError{ErrorCode: "invalid_client"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newFetchEnv()
+			e.args = "--hook"
+			e.auth = gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: tc.err}}
+
+			stdout, stderr, after, err := e.run(t, savedJSON)
+
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"systemMessage":"glab: could not refresh the AI tool-call policies, so any saved ones are still enforced. Run 'glab minder policy fetch' for details."}`, stdout)
+			assert.Contains(t, stderr, "kept the saved policy snapshot of my-group/my-project, if any")
+			assert.JSONEq(t, savedJSON, after)
+			assert.Zero(t, e.requests.Load())
+		})
+	}
+}
+
+func TestFetch_FailsWithALoginHint(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(e *fetchEnv)
+		saved   string
+		wantIs  error
+		wantErr string
+	}{
+		{
+			name: "glab has no credentials for a host whose project has saved policies",
+			arrange: func(e *fetchEnv) {
+				e.remote = "git@gitlab.com:my-group/my-project.git"
+				e.snapshotHost = "gitlab.com"
+			},
+			saved:   savedJSON,
+			wantIs:  gaig.ErrNoCredentials,
+			wantErr: "run `glab auth login --hostname gitlab.com`",
+		},
+		{
+			name:    "glab is logged out of the host",
+			arrange: func(e *fetchEnv) { e.auth = gitlab.Unauthenticated{} },
+			wantIs:  api.ErrUnauthenticated,
+			wantErr: "run `glab auth login --hostname gitlab.example.com`",
+		},
+		{
+			name: "glab's OAuth2 login has expired",
+			arrange: func(e *fetchEnv) {
+				e.auth = gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: &oauth2.RetrieveError{ErrorCode: "invalid_grant"}}}
+			},
+			saved:   savedJSON,
+			wantIs:  api.ErrLoginExpired,
+			wantErr: "run `glab auth login --hostname gitlab.example.com`",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newFetchEnv()
+			tc.arrange(e)
+
+			_, _, after, err := e.run(t, tc.saved)
+
+			require.ErrorIs(t, err, tc.wantIs)
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, 1, strings.Count(err.Error(), "glab auth login"), "the error names one way to log in")
+			assert.Equal(t, tc.saved, after)
+			assert.Zero(t, e.requests.Load())
+		})
+	}
+}
+
+func TestFetch_DoesNothingWithoutCredentialsWhenNoPoliciesAreSaved(t *testing.T) {
+	e := newFetchEnv()
+	e.remote = "git@gitlab.com:my-group/my-project.git"
+	e.snapshotHost = "gitlab.com"
+
+	stdout, stderr, after, err := e.run(t, "")
+
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Not refreshing the policy snapshot of my-group/my-project: glab is not logged in to gitlab.com")
+	assert.Empty(t, stderr)
+	assert.Empty(t, after)
+	assert.Zero(t, e.requests.Load())
+}
+
+func TestFetch_ShowsWhyGitLabRefusedTheClientID(t *testing.T) {
+	e := newFetchEnv()
+	e.auth = gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: &oauth2.RetrieveError{ErrorCode: "invalid_client"}}}
+
+	_, _, after, err := e.run(t, savedJSON)
+
+	require.ErrorContains(t, err, "invalid_client")
+	assert.NotContains(t, err.Error(), "glab auth login", "a new login with the same client ID fails too")
+	assert.JSONEq(t, savedJSON, after)
+	assert.Zero(t, e.requests.Load())
+}
+
+func TestFetch_KeepsTheSavedSnapshotWhenTheClientFails(t *testing.T) {
+	e := newFetchEnv()
+	e.clientErr = errors.New("the config cannot be read")
+
+	_, _, after, err := e.run(t, savedJSON)
+
+	require.EqualError(t, err, "the config cannot be read; kept the saved policy snapshot of my-group/my-project, if any")
+	assert.JSONEq(t, savedJSON, after)
+	assert.Zero(t, e.requests.Load())
+}
+
+type failingTokenSource struct {
+	err error
+}
+
+func (s failingTokenSource) Token() (*oauth2.Token, error) {
+	return nil, s.err
 }
 
 func TestFetch_KeepsTheSavedSnapshot(t *testing.T) {
@@ -294,7 +621,7 @@ func TestFetch_KeepsTheSavedSnapshot(t *testing.T) {
 			name:    "unauthorized",
 			status:  http.StatusUnauthorized,
 			body:    `{"message":"401 Unauthorized"}`,
-			wantErr: "kept the saved policy snapshot of my-group/my-project, if any",
+			wantErr: "GitLab refused glab's token for gitlab.example.com; kept the saved policy snapshot of my-group/my-project, if any; run `glab auth login --hostname gitlab.example.com`",
 		},
 		{
 			name:    "forbidden",
@@ -341,7 +668,6 @@ func TestFetch_NothingToFetch(t *testing.T) {
 		{name: "no remote", arrange: func(e *fetchEnv) { e.remote = "" }},
 		{name: "host glab is not logged in to", arrange: func(e *fetchEnv) { e.remote = "git@gitlab.other.com:my-group/my-project.git" }},
 		{name: "a local path", arrange: func(e *fetchEnv) { e.remote = "/srv/git/project.git" }},
-		{name: "GitLab.com without a login", arrange: func(e *fetchEnv) { e.remote = "git@gitlab.com:my-group/my-project.git" }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

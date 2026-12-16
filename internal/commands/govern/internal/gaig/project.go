@@ -119,15 +119,15 @@ func AuthenticatedProjectForDir(ctx context.Context, executor cmdutils.Executor,
 	if err != nil {
 		return "", "", err
 	}
-	if !canAuthenticate(cfg, host) {
+	if !CanAuthenticate(cfg, host) {
 		return "", "", fmt.Errorf("%w: %s", ErrNoCredentials, host)
 	}
 	return host, path, nil
 }
 
-// canAuthenticate reports whether glab has credentials for host: it is a
+// CanAuthenticate reports whether glab has credentials for host: it is a
 // configured host, or a host glab sends a credential from the environment to.
-func canAuthenticate(cfg config.Config, host string) bool {
+func CanAuthenticate(cfg config.Config, host string) bool {
 	hosts, err := cfg.Hosts()
 	if err == nil && slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, host) }) {
 		return true

@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
+
+	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
@@ -18,6 +22,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policysnapshot"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/toolcallmatcher"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	"gitlab.com/gitlab-org/cli/internal/dbg"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/text"
@@ -29,6 +34,8 @@ import (
 // It stays well under Claude Code's default hook timeout of 60 seconds, so
 // glab reports the failure instead of being killed.
 const fetchTimeout = 15 * time.Second
+
+const logPrefix = "glab minder policy fetch"
 
 type options struct {
 	io        *iostreams.IOStreams
@@ -64,7 +71,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			When GitLab answers that no policy applies, the saved snapshot is replaced with an empty one, so the hook stops enforcing the policies that were removed. When GitLab serves no snapshot for the project, or the request fails, the saved snapshot is kept.
 
-			The command does nothing when that folder has no GitLab remote glab has credentials for. The hook then falls back to the snapshot saved for the folder each tool call runs in, which may be old or missing.
+			The command does nothing when that folder has no GitLab remote, or glab has no credentials for its host and no policies are saved for its project. The hook then falls back to the snapshot saved for the folder each tool call runs in, which may be old or missing. When glab is not logged in, its login has expired, or GitLab refuses its token, the command tells you to log in with %[1]sglab auth login%[1]s, or to replace the token in the environment variable GitLab refused. As a hook, it tells you only when policies are saved for the project.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Save the policy snapshot of the project in the current folder
@@ -107,8 +114,8 @@ func (o *options) refresh(ctx context.Context) error {
 			return err
 		}
 	}
-	host, project, err := gaig.AuthenticatedProjectForDir(ctx, o.executor, o.config(), dir)
-	if errors.Is(err, gaig.ErrNoRemote) || errors.Is(err, gaig.ErrNotGitLab) || errors.Is(err, gaig.ErrNoCredentials) {
+	host, project, err := gaig.BaseProjectForDir(ctx, o.executor, o.config(), dir)
+	if errors.Is(err, gaig.ErrNoRemote) || errors.Is(err, gaig.ErrNotGitLab) {
 		o.infof("No GitLab project for %s: %s\n", text.SanitizeInline(dir), text.SanitizeInline(err.Error()))
 		return nil
 	}
@@ -119,15 +126,22 @@ func (o *options) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	client, err := o.apiClient(host)
+	client, err := o.client(ctx, host)
+	if errors.Is(err, gaig.ErrNoCredentials) || errors.Is(err, api.ErrUnauthenticated) || errors.Is(err, api.ErrLoginExpired) {
+		return o.loginFailure(&loginError{host: host, project: project, err: err}, path)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; kept the saved policy snapshot of %s, if any", err, text.SanitizeInline(project))
 	}
 
 	snapshot, err := policysnapshot.Fetch(ctx, client.Lab(), project)
 	if errors.Is(err, policysnapshot.ErrNoSnapshot) {
 		o.infof("%s Kept the saved policy snapshot of %s, if any: %v.\n", o.io.Color().WarnIcon(), text.SanitizeInline(project), err)
 		return nil
+	}
+	if gitlab.HasStatusCode(err, http.StatusUnauthorized) {
+		_, envToken := config.GetFromEnvWithSource("token")
+		return o.loginFailure(&loginError{host: host, project: project, envToken: envToken, err: err}, path)
 	}
 	if err != nil {
 		return fmt.Errorf("%w; kept the saved policy snapshot of %s, if any", err, text.SanitizeInline(project))
@@ -142,6 +156,37 @@ func (o *options) refresh(ctx context.Context) error {
 	}
 	o.infof("%s Saved the policy snapshot of %s: %d %s.\n", o.io.Color().GreenCheck(), text.SanitizeInline(project), len(snapshot.Policies), policies)
 	return o.reportUnenforced(snapshot)
+}
+
+// client returns the API client of host, after renewing its OAuth2 token, so
+// a host glab is logged out of, or a login it cannot renew, fails before
+// GitLab could answer 401.
+func (o *options) client(ctx context.Context, host string) (*api.Client, error) {
+	if !gaig.CanAuthenticate(o.config(), host) {
+		return nil, fmt.Errorf("%w: %s", gaig.ErrNoCredentials, host)
+	}
+	client, err := o.apiClient(host)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := client.Credential(ctx); err != nil && !errors.Is(err, api.ErrUnsupportedAuthSource) {
+		return nil, err
+	}
+	return client, nil
+}
+
+// loginFailure completes a refresh that only logging in fixes, from the
+// snapshot saved at path. Like a folder without a GitLab project, a host
+// without credentials whose project has no policies saved is no failure.
+func (o *options) loginFailure(login *loginError, path string) error {
+	login.saved = savedPolicies(path)
+	login.enforced = gaig.CanAuthenticate(o.config(), login.host)
+	dbg.Debugf("%s: %s: %v", logPrefix, login.host, login.err)
+	if login.saved == nil && !login.enforced {
+		o.infof("Not refreshing the policy snapshot of %s: %s\n", text.SanitizeInline(login.project), login.cause())
+		return nil
+	}
+	return login
 }
 
 // infof reports progress. Claude Code reads a hook's standard output, so a
@@ -160,7 +205,96 @@ func (o *options) infof(format string, a ...any) {
 // only in its debug output, while the saved snapshot is still enforced.
 func (o *options) reportRefreshFailure(err error) error {
 	o.io.LogErrorf("%s\n", err)
+	if login, ok := errors.AsType[*loginError](err); ok {
+		// The hooks run in every project, and every new glab config has a
+		// gitlab.com host without a token, so the hook asks to log in only
+		// when the project has policies saved, which proves they apply.
+		if login.saved == nil {
+			return nil
+		}
+		return o.io.PrintJSON(hookReply{SystemMessage: login.hookMessage()})
+	}
 	return o.io.PrintJSON(hookReply{SystemMessage: "glab: could not refresh the AI tool-call policies, so any saved ones are still enforced. Run 'glab minder policy fetch' for details."})
+}
+
+// loginError is a refresh that only logging in to host, or replacing the
+// token in envToken, can fix.
+type loginError struct {
+	host    string
+	project string
+	// saved is the snapshot saved for the project, or nil when it has no
+	// policies.
+	saved *policysnapshot.Snapshot
+	// enforced is whether the pre-tool-use hook enforces saved, which it does
+	// on a host glab has credentials for, even refused ones.
+	enforced bool
+	// envToken is the environment variable of a token GitLab refused.
+	envToken string
+	err      error
+}
+
+// Error leaves out the text of err, which can carry advice of its own, such
+// as another glab auth login command than remedy.
+func (e *loginError) Error() string {
+	return fmt.Sprintf("%s; kept the saved policy snapshot of %s, if any; %s", e.cause(), text.SanitizeInline(e.project), e.remedy())
+}
+
+func (e *loginError) Unwrap() error {
+	return e.err
+}
+
+func (e *loginError) remedy() string {
+	if e.envToken != "" {
+		return "replace the token in " + e.envToken
+	}
+	return fmt.Sprintf("run `glab auth login --hostname %s`", text.SanitizeInline(e.host))
+}
+
+func (e *loginError) cause() string {
+	host := text.SanitizeInline(e.host)
+	switch {
+	case errors.Is(e.err, gaig.ErrNoCredentials), errors.Is(e.err, api.ErrUnauthenticated):
+		return "glab is not logged in to " + host
+	case errors.Is(e.err, api.ErrLoginExpired):
+		return "glab's login to " + host + " has expired"
+	case e.envToken != "":
+		return "GitLab refused the token in " + e.envToken
+	}
+	return "GitLab refused glab's token for " + host
+}
+
+func (e *loginError) hookMessage() string {
+	host := text.SanitizeInline(e.host)
+	saved := fmt.Sprintf("The saved policies from %s are not enforced until you log in.", generatedOn(e.saved))
+	if e.enforced {
+		saved = fmt.Sprintf("The saved policies from %s are still enforced.", generatedOn(e.saved))
+	}
+	remedy := fmt.Sprintf("Run 'glab auth login --hostname %s' in a terminal", host)
+	if e.envToken != "" {
+		remedy = "Replace the token in " + e.envToken
+	}
+	return fmt.Sprintf("glab: could not refresh the AI tool-call policies of %s: %s. %s %s, then start a new session.", text.SanitizeInline(e.project), e.cause(), saved, remedy)
+}
+
+// savedPolicies returns the snapshot saved at path, or nil when it has no
+// policies or cannot be read, which the pre-tool-use hook does not enforce.
+func savedPolicies(path string) *policysnapshot.Snapshot {
+	snapshot, err := policysnapshot.Read(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		dbg.Debugf("%s: not using the saved policy snapshot %s: %v", logPrefix, path, err)
+	}
+	if err != nil || len(snapshot.Policies) == 0 {
+		return nil
+	}
+	return snapshot
+}
+
+func generatedOn(snapshot *policysnapshot.Snapshot) string {
+	generated, err := time.Parse(time.RFC3339, snapshot.GeneratedAt)
+	if err != nil {
+		return "an earlier session"
+	}
+	return generated.Format(time.DateOnly)
 }
 
 // reportUnenforced names the rules that the hook will not enforce: those

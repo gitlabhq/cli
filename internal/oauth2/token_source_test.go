@@ -71,12 +71,16 @@ func writeTokenResponse(t *testing.T, w http.ResponseWriter, accessToken, refres
 
 func writeInvalidGrant(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
+	writeTokenError(t, w, "invalid_grant")
+}
+
+func writeTokenError(t *testing.T, w http.ResponseWriter, code string) {
+	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	// assert, not require: this runs in the server's handler goroutine.
 	assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
-		"error":             "invalid_grant",
-		"error_description": "The provided authorization grant is invalid, expired, or revoked.",
+		"error": code,
 	}))
 }
 
@@ -283,7 +287,7 @@ func TestToken_ReturnsErrorWhenInvalidGrantWithoutRecovery(t *testing.T) {
 	ts := tokenSourceForServer(cfg, srv)
 	_, err := ts.Token()
 	require.Error(t, err)
-	assert.True(t, isInvalidGrant(err), "expected the original invalid_grant error to be surfaced")
+	assert.True(t, RefreshRefused(err), "expected the original invalid_grant error to be surfaced")
 }
 
 func TestToken_ForgetsRejectedRefreshToken(t *testing.T) {
@@ -300,7 +304,7 @@ func TestToken_ForgetsRejectedRefreshToken(t *testing.T) {
 	ts := tokenSourceForServer(cfg, srv)
 	_, err := ts.Token()
 	require.Error(t, err)
-	assert.True(t, isInvalidGrant(err))
+	assert.True(t, RefreshRefused(err))
 
 	_, err = keyring.Get("glab:gitlab.com:oauth2_refresh_token", "")
 	require.ErrorIs(t, err, keyring.ErrNotFound, "the rejected refresh token must be deleted")
@@ -309,6 +313,26 @@ func TestToken_ForgetsRejectedRefreshToken(t *testing.T) {
 	_, err = ts.Token()
 	require.Error(t, err)
 	assert.Equal(t, sent, refreshes.Load(), "a forgotten refresh token must not be sent again")
+}
+
+// A wrong client ID, which the user can fix, makes GitLab answer
+// invalid_client to a refresh token that still works.
+func TestToken_KeepsTheRefreshTokenWhenGitLabRefusesTheClient(t *testing.T) {
+	withoutAdoptBackoff(t)
+	cfg := newKeyringConfig(t, "access-old", "refresh-old", time.Now().Add(-time.Hour))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeTokenError(t, w, "invalid_client")
+	}))
+	defer srv.Close()
+
+	_, err := tokenSourceForServer(cfg, srv).Token()
+	require.Error(t, err)
+	assert.False(t, RefreshRefused(err))
+
+	stored, err := keyring.Get("glab:gitlab.com:oauth2_refresh_token", "")
+	require.NoError(t, err)
+	assert.Equal(t, "refresh-old", stored)
 }
 
 func TestToken_ForgetsRejectedRefreshToken_FileBacked(t *testing.T) {
@@ -330,7 +354,7 @@ func TestToken_ForgetsRejectedRefreshToken_FileBacked(t *testing.T) {
 	ts := tokenSourceForServer(cfg, srv)
 	_, err = ts.Token()
 	require.Error(t, err)
-	assert.True(t, isInvalidGrant(err))
+	assert.True(t, RefreshRefused(err))
 
 	onDisk, err := os.ReadFile(filepath.Join(dir, "config.yml"))
 	require.NoError(t, err)
@@ -371,11 +395,12 @@ func TestToken_KeepsRefreshTokenRotatedAfterRejection(t *testing.T) {
 	assert.Equal(t, "refresh-other", stored)
 }
 
-func TestIsInvalidGrant(t *testing.T) {
-	assert.True(t, isInvalidGrant(&oauth2.RetrieveError{ErrorCode: "invalid_grant"}))
-	assert.False(t, isInvalidGrant(&oauth2.RetrieveError{ErrorCode: "invalid_client"}))
-	assert.False(t, isInvalidGrant(&url.Error{Op: "Post", Err: assert.AnError}))
-	assert.False(t, isInvalidGrant(nil))
+func TestRefreshRefused(t *testing.T) {
+	assert.True(t, RefreshRefused(&oauth2.RetrieveError{ErrorCode: "invalid_grant"}))
+	assert.False(t, RefreshRefused(&oauth2.RetrieveError{ErrorCode: "invalid_client"}))
+	assert.False(t, RefreshRefused(&oauth2.RetrieveError{ErrorCode: "temporarily_unavailable"}))
+	assert.False(t, RefreshRefused(&url.Error{Op: "Post", Err: assert.AnError}))
+	assert.False(t, RefreshRefused(nil))
 }
 
 func TestValidWithGrace(t *testing.T) {
