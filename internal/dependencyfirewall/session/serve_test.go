@@ -377,6 +377,60 @@ func TestServeTrustsTheCAFilesTheJobsToolsAreGiven(t *testing.T) {
 	}
 }
 
+// Not parallel: Serve reads the process environment.
+func TestServeTrustsTheCAFilesNpmAndYarnAreConfiguredWith(t *testing.T) {
+	registryCert, registryCA := selfSignedServer(t)
+	registry := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	registry.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{registryCert}}
+	registry.StartTLS()
+	t.Cleanup(registry.Close)
+	caFile := filepath.Join(t.TempDir(), "corp.pem")
+	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: registryCA.Raw}), 0o644))
+
+	cases := []struct {
+		name   string
+		files  map[string]string
+		wantOK bool
+	}{
+		{name: "cafile in ~/.npmrc", files: map[string]string{".npmrc": "cafile=" + caFile + "\n"}, wantOK: true},
+		{name: "httpsCaFilePath in ~/.yarnrc.yml", files: map[string]string{".yarnrc.yml": "httpsCaFilePath: " + caFile + "\n"}, wantOK: true},
+		{name: "cafile in ~/.yarnrc", files: map[string]string{".yarnrc": "cafile \"" + caFile + "\"\n"}, wantOK: true},
+		{name: "no npm or Yarn CA setting"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for _, v := range []string{
+				"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+				"npm_config_cafile", "NPM_CONFIG_CAFILE", "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "PREFIX",
+				"YARN_CAFILE", "YARN_HTTPS_CA_FILE_PATH", "YARN_CA_FILE_PATH", "YARN_USERCONFIG",
+			} {
+				t.Setenv(v, "")
+			}
+			t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			for name, content := range c.files {
+				require.NoError(t, os.WriteFile(filepath.Join(home, name), []byte(content), 0o600))
+			}
+
+			p := startServe(t, t.TempDir())
+			resp, err := p.client.Get(registry.URL + "/ping")
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			log := p.stop()
+
+			if c.wantOK {
+				assert.Equal(t, http.StatusOK, resp.StatusCode, log)
+			} else {
+				assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
+				assert.Contains(t, log, "x509: certificate signed by unknown authority")
+			}
+		})
+	}
+}
+
 type servedProxy struct {
 	client *http.Client
 	// listeners and notices are the daemon's state files, read as soon as

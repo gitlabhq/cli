@@ -3,6 +3,7 @@
 package pm
 
 import (
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -1110,4 +1111,326 @@ func TestInvalidProxyFromAFileIsNotQuoted(t *testing.T) {
 	require.ErrorContains(t, err, "invalid outbound proxy in "+filepath.Join(root, "home", ".npmrc")+" (https-proxy)")
 	assert.NotContains(t, err.Error(), "s3cret")
 	assert.NotContains(t, err.Error(), "alice")
+}
+
+func TestReadNodeCATrust(t *testing.T) {
+	t.Parallel()
+	berry := `{"packageManager": "yarn@4.9.2"}`
+	yarn3 := `{"packageManager": "yarn@3.1.1"}`
+	classic := `{"packageManager": "yarn@1.22.22"}`
+	cases := []struct {
+		name      string
+		files     map[string]string
+		env       []string
+		wantFiles []string
+		wantVars  []string
+		wantNpm   bool
+		wantErr   string
+	}{
+		{name: "no CA setting"},
+		{
+			name:      "cafile in the user .npmrc",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/corp.pem\n"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:      "a relative cafile in the user .npmrc is relative to the working directory",
+			files:     map[string]string{"home/.npmrc": "cafile=certs/corp.pem\n"},
+			wantFiles: []string{"$ROOT/proj/certs/corp.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:      "cafile in the global npmrc",
+			files:     map[string]string{"prefix/etc/npmrc": "cafile=$ROOT/global.pem\n"},
+			env:       []string{"PREFIX=$ROOT/prefix"},
+			wantFiles: []string{"$ROOT/global.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:      "npm_config_cafile wins over the user .npmrc",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/user.pem\n"},
+			env:       []string{"npm_config_cafile=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:  "a cafile only in the project .npmrc is left to npm",
+			files: map[string]string{"proj/.npmrc": "cafile=$ROOT/project.pem\n"},
+		},
+		{
+			name:      "npm reads the project .npmrc's cafile ahead of the user .npmrc's",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/corp.pem\n", "proj/.npmrc": "cafile=$ROOT/project.pem\n"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+		},
+		{
+			name:      "npm reads a monorepo package's .npmrc cafile ahead of the user .npmrc's",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/corp.pem\n", "proj/frontend/package.json": "{}", "proj/frontend/.npmrc": "cafile=$ROOT/project.pem\n"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+		},
+		{
+			name:      "an .npmrc under node_modules isn't a project's",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/corp.pem\n", "proj/node_modules/dep/.npmrc": "cafile=$ROOT/dep.pem\n"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:      "npm_config_cafile outranks the project .npmrc",
+			files:     map[string]string{"proj/.npmrc": "cafile=$ROOT/project.pem\n"},
+			env:       []string{"npm_config_cafile=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem"},
+			wantNpm:   true,
+		},
+		{
+			name:      "Yarn 1 pinned: cafile in the user .yarnrc repoints Yarn Classic's variable",
+			files:     map[string]string{"proj/package.json": classic, "home/.yarnrc": "cafile \"$ROOT/classic.pem\"\n"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+			wantVars:  []string{"YARN_CAFILE"},
+		},
+		{
+			name:      "unknown Yarn version: cafile in the user .yarnrc is reported, not repointed",
+			files:     map[string]string{"home/.yarnrc": "cafile \"$ROOT/classic.pem\"\n"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+			wantErr:   "$ROOT/home/.yarnrc (cafile): glab can't tell whether the job runs Yarn Classic",
+		},
+		{
+			name:      "a caller's YARN_CAFILE keeps its name",
+			env:       []string{"yarn_cafile=$ROOT/classic.pem"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+			wantVars:  []string{"yarn_cafile"},
+		},
+		{
+			name:      "cafile in the user .yarnrc is left to Berry when the project pins it",
+			files:     map[string]string{"proj/package.json": berry, "home/.yarnrc": "cafile \"$ROOT/classic.pem\"\n"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+		},
+		{
+			name:      "yarnPath to Yarn 1: cafile in the user .yarnrc repoints Yarn Classic's variable",
+			files:     map[string]string{"proj/.yarnrc.yml": "yarnPath: .yarn/releases/yarn-1.22.19.cjs\n", "home/.yarnrc": "cafile \"$ROOT/classic.pem\"\n"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+			wantVars:  []string{"YARN_CAFILE"},
+		},
+		{
+			name:      "Yarn 4 pinned: httpsCaFilePath in ~/.yarnrc.yml",
+			files:     map[string]string{"proj/package.json": berry, "home/.yarnrc.yml": "httpsCaFilePath: $ROOT/berry.pem\n"},
+			wantFiles: []string{"$ROOT/berry.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "Yarn 3 pinned: a relative caFilePath in ~/.yarnrc.yml is relative to the home directory",
+			files:     map[string]string{"proj/package.json": yarn3, "home/.yarnrc.yml": "caFilePath: certs/berry.pem\n"},
+			wantFiles: []string{"$ROOT/home/certs/berry.pem"},
+			wantVars:  []string{"YARN_CA_FILE_PATH"},
+		},
+		{
+			name:      "Yarn 1 pinned: Yarn Classic doesn't read caFilePath in ~/.yarnrc.yml",
+			files:     map[string]string{"proj/package.json": classic, "home/.yarnrc.yml": "caFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/legacy.pem"},
+		},
+		{
+			name:      "unknown Yarn version: a lone caFilePath in ~/.yarnrc.yml is reported, not repointed",
+			files:     map[string]string{"home/.yarnrc.yml": "caFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/legacy.pem"},
+			wantErr:   "$ROOT/home/.yarnrc.yml (caFilePath): glab can't tell which Yarn version the job runs",
+		},
+		{
+			name:      "Yarn 4 pinned: only httpsCaFilePath, the setting it reads, is repointed",
+			files:     map[string]string{"proj/package.json": berry, "home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\ncaFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/https.pem", "$ROOT/legacy.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "Yarn 3 pinned: only caFilePath, the setting it reads, is repointed",
+			files:     map[string]string{"proj/package.json": yarn3, "home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\ncaFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/https.pem", "$ROOT/legacy.pem"},
+			wantVars:  []string{"YARN_CA_FILE_PATH"},
+		},
+		{
+			name:      "Yarn 3 pinned: a caller's YARN_HTTPS_CA_FILE_PATH is still repointed",
+			files:     map[string]string{"proj/package.json": yarn3},
+			env:       []string{"YARN_HTTPS_CA_FILE_PATH=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "YARN_HTTPS_CA_FILE_PATH wins over ~/.yarnrc.yml",
+			files:     map[string]string{"home/.yarnrc.yml": "httpsCaFilePath: $ROOT/home.pem\n"},
+			env:       []string{"Yarn_Https_Ca_File_Path=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem"},
+			wantVars:  []string{"Yarn_Https_Ca_File_Path"},
+		},
+		{
+			name:      "~/.yarnrc.yml values expand environment variables",
+			files:     map[string]string{"proj/package.json": berry, "home/.yarnrc.yml": "httpsCaFilePath: ${CORP_CA}\n"},
+			env:       []string{"CORP_CA=$ROOT/corp.pem"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "a broken ~/.yarnrc.yml keeps the npm CA",
+			files:     map[string]string{"home/.npmrc": "cafile=$ROOT/corp.pem\n", "home/.yarnrc.yml": "httpsCaFilePath: [\n"},
+			wantFiles: []string{"$ROOT/corp.pem"},
+			wantNpm:   true,
+			wantErr:   "failed to parse $ROOT/home/.yarnrc.yml",
+		},
+		{
+			name:      "yarnPath to Yarn 3: httpsCaFilePath in ~/.yarnrc.yml is collected but not repointed",
+			files:     map[string]string{"proj/package.json": "{}", "proj/.yarnrc.yml": "yarnPath: .yarn/releases/yarn-3.6.4.cjs\n", "home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\n"},
+			wantFiles: []string{"$ROOT/https.pem"},
+		},
+		{
+			name:      "yarnPath to Yarn 4: only httpsCaFilePath is repointed",
+			files:     map[string]string{"proj/.yarnrc.yml": "yarnPath: .yarn/releases/yarn-4.9.2.cjs\n", "home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\ncaFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/https.pem", "$ROOT/legacy.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "unknown Yarn version with both keys in ~/.yarnrc.yml: neither is repointed",
+			files:     map[string]string{"home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\ncaFilePath: $ROOT/legacy.pem\n"},
+			wantFiles: []string{"$ROOT/https.pem", "$ROOT/legacy.pem"},
+			wantErr:   "$ROOT/home/.yarnrc.yml (httpsCaFilePath and caFilePath): glab can't tell which Yarn version the job runs",
+		},
+		{
+			name:      "unknown Yarn version: a caller's YARN_HTTPS_CA_FILE_PATH means Yarn 4, so caFilePath isn't repointed",
+			files:     map[string]string{"home/.yarnrc.yml": "caFilePath: $ROOT/legacy.pem\n"},
+			env:       []string{"YARN_HTTPS_CA_FILE_PATH=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem", "$ROOT/legacy.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "unknown Yarn version: a caller's YARN_CA_FILE_PATH means Yarn 2 or 3, so httpsCaFilePath isn't repointed",
+			files:     map[string]string{"home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\n"},
+			env:       []string{"YARN_CA_FILE_PATH=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/https.pem", "$ROOT/env.pem"},
+			wantVars:  []string{"YARN_CA_FILE_PATH"},
+		},
+		{
+			name:      "unknown Yarn version with both keys in ~/.yarnrc.yml: a caller's variable settles it",
+			files:     map[string]string{"home/.yarnrc.yml": "httpsCaFilePath: $ROOT/https.pem\ncaFilePath: $ROOT/legacy.pem\n"},
+			env:       []string{"YARN_HTTPS_CA_FILE_PATH=$ROOT/env.pem"},
+			wantFiles: []string{"$ROOT/env.pem", "$ROOT/legacy.pem"},
+			wantVars:  []string{"YARN_HTTPS_CA_FILE_PATH"},
+		},
+		{
+			name:      "an unreadable ~/.npmrc keeps npm_config_cafile",
+			files:     map[string]string{"home/.npmrc/unreadable": ""},
+			env:       []string{"npm_config_cafile=~/certs/corp.pem"},
+			wantFiles: []string{"$ROOT/home/certs/corp.pem"},
+			wantNpm:   true,
+			wantErr:   "$ROOT/home/.npmrc",
+		},
+		{
+			name:      "an unparseable project package.json keeps Classic's cafile without repointing it",
+			files:     map[string]string{"proj/package.json": "{", "home/.yarnrc": "cafile \"$ROOT/classic.pem\"\n"},
+			wantFiles: []string{"$ROOT/classic.pem"},
+			wantErr:   "failed to parse $ROOT/proj/package.json",
+		},
+		{
+			name:    "a ~/.yarnrc.yml CA setting naming an unset variable is reported and left out",
+			files:   map[string]string{"home/.yarnrc.yml": "httpsCaFilePath: ${MISSING}\n"},
+			wantErr: "httpsCaFilePath in $ROOT/home/.yarnrc.yml",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			expand := func(s string) string { return strings.ReplaceAll(s, "$ROOT", root) }
+			writeConfigFiles(t, root, tt.files, expand)
+			dir := filepath.Join(root, "proj")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			env := []string{"HOME=" + filepath.Join(root, "home")}
+			for _, e := range tt.env {
+				env = append(env, expand(e))
+			}
+
+			got, err := ReadNodeCATrust(env, dir)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, expand(tt.wantErr))
+			} else {
+				require.NoError(t, err)
+			}
+			var wantFiles []string
+			for _, f := range tt.wantFiles {
+				wantFiles = append(wantFiles, filepath.FromSlash(expand(f)))
+			}
+			assert.Equal(t, wantFiles, got.Files)
+			assert.Equal(t, tt.wantVars, got.YarnVars)
+			assert.Equal(t, tt.wantNpm, got.NpmCAFile, "whether npm reads the cafile glab found")
+		})
+	}
+}
+
+func TestReadNodeCATrustProjectNpmrcThroughASymlinkedDir(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	writeConfigFiles(t, root, map[string]string{
+		"home/.npmrc": "cafile=" + filepath.Join(root, "corp.pem") + "\n",
+		"proj/.npmrc": "cafile=" + filepath.Join(root, "project.pem") + "\n",
+	}, func(s string) string { return s })
+	link := filepath.Join(root, "proj-link")
+	require.NoError(t, os.Symlink(filepath.Join(root, "proj"), link))
+
+	got, err := ReadNodeCATrust([]string{"HOME=" + filepath.Join(root, "home")}, link)
+	require.NoError(t, err)
+	assert.False(t, got.NpmCAFile, "npm in the linked project reads its .npmrc cafile")
+}
+
+func TestReadNodeCATrustSkipsWhatNpmCantReadInTheProject(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits don't deny reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files whatever their permission bits")
+	}
+	cases := []struct {
+		name       string
+		files      map[string]string
+		unreadable []string
+		wantNpm    bool
+	}{
+		{
+			name:       "an unreadable directory",
+			unreadable: []string{"proj/data"},
+			wantNpm:    true,
+		},
+		{
+			name:       "an unreadable directory beside a package whose .npmrc sets cafile",
+			files:      map[string]string{"proj/web/.npmrc": "cafile=/project.pem\n"},
+			unreadable: []string{"proj/data"},
+		},
+		{
+			name:       "an unreadable .npmrc",
+			files:      map[string]string{"proj/web/.npmrc": "cafile=/project.pem\n"},
+			unreadable: []string{"proj/web/.npmrc"},
+			wantNpm:    true,
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			files := map[string]string{"home/.npmrc": "cafile=" + filepath.Join(root, "corp.pem") + "\n"}
+			maps.Copy(files, tt.files)
+			writeConfigFiles(t, root, files, func(s string) string { return s })
+			for _, p := range tt.unreadable {
+				p = filepath.Join(root, filepath.FromSlash(p))
+				require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+				if _, err := os.Stat(p); os.IsNotExist(err) {
+					require.NoError(t, os.Mkdir(p, 0o755))
+				}
+				require.NoError(t, os.Chmod(p, 0))
+				t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+			}
+
+			got, err := ReadNodeCATrust([]string{"HOME=" + filepath.Join(root, "home")}, filepath.Join(root, "proj"))
+			require.NoError(t, err)
+			assert.Equal(t, []string{filepath.Join(root, "corp.pem")}, got.Files)
+			assert.Equal(t, tt.wantNpm, got.NpmCAFile, "whether npm reads the cafile glab found")
+		})
+	}
 }

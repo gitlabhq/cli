@@ -200,11 +200,17 @@ func (o *options) start(ctx context.Context) error {
 	}
 	caPath := filepath.Join(stateDir, session.CACertFile)
 
+	baseDir, err := session.LogBaseDir()
+	if err != nil {
+		return err
+	}
+
 	// Trust, additive: install into the system store (covers curl, git, apt),
 	// and write a merged bundle (system roots + the caller's bundles + the proxy
 	// CA) for tools that read a bundle instead of the system store.
 	session.InstallSystemTrust(stateDir, caPath, o.io.LogErrorf)
-	mergedPath, err := session.WriteMergedBundle(stateDir, caPath, session.CallerBundlePaths(os.Environ()), o.io.LogErrorf)
+	callerTrust := session.ReadCallerTrust(os.Environ(), baseDir, o.io.LogErrorf)
+	mergedPath, err := session.WriteMergedBundle(stateDir, caPath, callerTrust.BundlePaths, o.io.LogErrorf)
 	if err != nil {
 		return fmt.Errorf("writing merged CA bundle: %w", err)
 	}
@@ -220,7 +226,7 @@ func (o *options) start(ctx context.Context) error {
 	if host := session.DockerDaemonHost(os.Getenv("DOCKER_HOST")); host != "" {
 		noProxy = noProxy + "," + host
 	}
-	env, groupURLs, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy)
+	env, groupURLs, err := routingEnv(stateDir, proxyURL, mergedPath, noProxy, callerTrust.CAVars())
 	if err != nil {
 		return err
 	}
@@ -233,12 +239,8 @@ func (o *options) start(ctx context.Context) error {
 	}
 	env = append(env, jvm...)
 	env = append(env, session.StateDirEnv+"="+stateDir)
-	logDir, err := session.LogBaseDir()
-	if err != nil {
-		return err
-	}
-	pm.WarnJobTrustStoreOverrides(os.Environ(), logDir, o.io.LogErrorf)
-	env = append(env, cilog.DirEnv+"="+logDir)
+	pm.WarnJobTrustStoreOverrides(os.Environ(), baseDir, o.io.LogErrorf)
+	env = append(env, cilog.DirEnv+"="+baseDir)
 
 	env, err = o.applyScope(stateDir, env)
 	if err != nil {
@@ -273,13 +275,14 @@ func (o *options) wrapManagers(stateDir string, env []string) ([]string, error) 
 
 // routingEnv returns the job's routing and trust variables, with each proxy
 // group's variables pointing at the listener the daemon in stateDir started
-// for it, and the URLs of those listeners.
-func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string) ([]string, map[string]string, error) {
+// for it, and the URLs of those listeners. caVars are passed through to
+// session.BuildJobEnv.
+func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string, caVars []string) ([]string, map[string]string, error) {
 	groupURLs, err := session.ReadListenerURLs(stateDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy), groupURLs, nil
+	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy, caVars), groupURLs, nil
 }
 
 // waitForFile polls path until it exists and is non-empty, returning its
