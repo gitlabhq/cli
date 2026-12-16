@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -185,6 +186,30 @@ func TestClient_Credential_refreshFailed(t *testing.T) {
 	assert.EqualError(t, err, "failed to refresh the OAuth2 token: invalid_grant")
 }
 
+func TestClient_Credential_refreshFailedClassifiesTheCause(t *testing.T) {
+	tests := []struct {
+		name        string
+		cause       error
+		wantExpired bool
+	}{
+		{name: "GitLab refuses the refresh token", cause: &xoauth2.RetrieveError{ErrorCode: "invalid_grant"}, wantExpired: true},
+		{name: "GitLab does not accept the client ID", cause: &xoauth2.RetrieveError{ErrorCode: "invalid_client"}},
+		{name: "GitLab rate limits the refresh", cause: &xoauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}},
+		{name: "GitLab cannot be reached", cause: &url.Error{Op: "Post", URL: "https://example.com/oauth/token", Err: errors.New("no such host")}},
+		{name: "the refreshed token cannot be saved", cause: errors.New("the refreshed credentials could not be saved")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := clientWithAuthSource(t, gitlab.OAuthTokenSource{TokenSource: failingTokenSource{err: tt.cause}})
+
+			_, err := client.Credential(t.Context())
+			require.ErrorIs(t, err, ErrRefreshFailed)
+			require.ErrorIs(t, err, tt.cause)
+			assert.Equal(t, tt.wantExpired, errors.Is(err, ErrLoginExpired))
+		})
+	}
+}
+
 func clientWithAuthSource(t *testing.T, as gitlab.AuthSource) *Client {
 	t.Helper()
 
@@ -209,6 +234,7 @@ func TestClient_Credential_expiredAccessTokenOnly(t *testing.T) {
 	_, err := client.Credential(t.Context())
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrRefreshFailed)
+	require.ErrorIs(t, err, ErrLoginExpired)
 	require.ErrorContains(t, err, "failed to refresh the OAuth2 token")
 	assert.ErrorContains(t, err, "glab auth login --hostname gitlab.example.com")
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
+
+	"gitlab.com/gitlab-org/cli/internal/oauth2"
 )
 
 // CredentialKind names the scheme a caller must use to present a credential.
@@ -27,7 +29,30 @@ var (
 
 	// ErrRefreshFailed marks a failed OAuth2 token refresh.
 	ErrRefreshFailed = errors.New("failed to refresh the OAuth2 token")
+
+	// ErrLoginExpired marks a failed refresh that only logging in again fixes,
+	// unlike a GitLab or network that is down.
+	ErrLoginExpired = errors.New("the OAuth2 login has expired")
 )
+
+// refreshFailedError matches ErrRefreshFailed, and ErrLoginExpired when
+// expired, with the message of ErrRefreshFailed: the Duo CLI shows its
+// "session expired" message only when the error contains it.
+type refreshFailedError struct {
+	err     error
+	expired bool
+}
+
+func (e refreshFailedError) Error() string {
+	return ErrRefreshFailed.Error() + ": " + e.err.Error()
+}
+
+func (e refreshFailedError) Unwrap() []error {
+	if e.expired {
+		return []error{ErrRefreshFailed, ErrLoginExpired, e.err}
+	}
+	return []error{ErrRefreshFailed, e.err}
+}
 
 // unauthenticatedError matches ErrUnauthenticated but keeps its own message,
 // which names the host to log in to.
@@ -78,16 +103,14 @@ func (c *Client) Credential(ctx context.Context) (Credential, error) {
 	case gitlab.OAuthTokenSource:
 		token, err := as.TokenSource.Token()
 		if err != nil {
-			return Credential{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
+			return Credential{}, refreshFailedError{err: err, expired: oauth2.RefreshRefused(err)}
 		}
 		cred.Token = token.AccessToken
 		cred.Expiry = token.Expiry
 		cred.RefreshToken = token.RefreshToken
 	case oauth2AccessTokenOnlyAuthSource:
-		// The Duo CLI shows its "session expired" message only when the error
-		// contains "failed to refresh the OAuth2 token", so keep that prefix.
 		if err := as.checkExpiry(); err != nil {
-			return Credential{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
+			return Credential{}, refreshFailedError{err: err, expired: true}
 		}
 		cred.Token = as.token
 		cred.Expiry = as.expiry

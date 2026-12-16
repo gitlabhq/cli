@@ -109,7 +109,7 @@ func (c *configTokenSource) Token() (*oauth2.Token, error) {
 	// so it runs outside refreshLocked's lock: holding the per-process lock during
 	// its polling would just block this process's other Token() callers, which
 	// would skip-if-valid once the winner has committed.
-	if isInvalidGrant(err) {
+	if RefreshRefused(err) {
 		if adopted, ok := c.adopt(); ok {
 			return adopted, nil
 		}
@@ -281,12 +281,12 @@ func (c *configTokenSource) adopt() (*oauth2.Token, bool) {
 	return nil, false
 }
 
-// isInvalidGrant reports whether err is an OAuth token endpoint error with the
-// RFC 6749 "invalid_grant" code, which GitLab returns when a single-use refresh
-// token has already been consumed (for example, by a concurrent process).
-func isInvalidGrant(err error) bool {
-	if retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-		return retrieveErr.ErrorCode == "invalid_grant"
-	}
-	return false
+// RefreshRefused reports whether GitLab refused the refresh token with
+// invalid_grant, so only logging in again renews it. It leaves out
+// invalid_client, which GitLab answers to a client ID it does not accept, such
+// as a GITLAB_CLIENT_ID meant for another instance, while the refresh token
+// still works and a new login with that client ID fails too.
+func RefreshRefused(err error) bool {
+	refused, ok := errors.AsType[*oauth2.RetrieveError](err)
+	return ok && refused.ErrorCode == "invalid_grant"
 }
