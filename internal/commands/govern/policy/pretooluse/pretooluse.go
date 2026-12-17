@@ -40,6 +40,9 @@ const (
 	mcpPrefix      = "mcp__"
 	staleAfter     = 24 * time.Hour
 	gitTimeout     = 5 * time.Second
+
+	agentClaudeCode = "claude-code"
+	agentOpenCode   = "opencode"
 )
 
 var fileOperations = map[string]string{
@@ -56,6 +59,16 @@ type options struct {
 	config     func() config.Config
 	executor   cmdutils.Executor
 	projectDir string
+	agent      string
+}
+
+// request is a tool call read from an agent's hook event. toolName is the
+// agent's own name for the tool, for the messages.
+type request struct {
+	cwd        string
+	projectDir string
+	toolName   string
+	calls      []toolcallmatcher.Call
 }
 
 type hookEvent struct {
@@ -93,7 +106,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "pre-tool-use",
-		Short: "Match a Claude Code tool call against the GitLab policy snapshot of its project. (EXPERIMENTAL)",
+		Short: "Match a coding agent's tool call against the GitLab policy snapshot of its project. (EXPERIMENTAL)",
 		Long: heredoc.Docf(`
 			Read a Claude Code %[1]sPreToolUse%[1]s hook event from standard input, match the tool call against the AI tool-call policies in the snapshot that glab stores for the GitLab project, and print the decision in the format Claude Code reads. It makes no network call. The project is that of the folder the Claude Code session started in, so changing into another repository does not change the policies. When that folder has no GitLab project, or none of its remotes is on the host set by an environment variable such as %[1]sGITLAB_HOST%[1]s, the project is that of the event's working directory.
 
@@ -103,6 +116,14 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- MCP tool calls (%[1]smcp__<server>__<tool>%[1]s) are matched on the server, the tool, and the input.
 
 			When a policy blocks the call, the command denies it and tells the agent why. When a policy asks, Claude Code asks you before it runs the call. Otherwise it prints nothing and exits 0, so the call proceeds under your own Claude Code permission rules. On an error it does the same, but explains the error on standard error, which Claude Code shows only in its debug output.
+
+			With %[1]s--agent opencode%[1]s, the command reads the OpenCode tool call that the glab plugin for OpenCode writes, with the tool, its input, and the folder of the session. The project is that of the session's folder, or of the %[1]sshell%[1]s call's %[1]sworkdir%[1]s when that folder has no GitLab project. When a policy blocks the call, it prints %[1]s{"decision":"deny","message":"..."}%[1]s, and the plugin refuses the call with the message.
+
+			- %[1]sshell%[1]s calls are matched like %[1]sBash%[1]s calls.
+			- %[1]sread%[1]s, %[1]swrite%[1]s, %[1]sedit%[1]s, and %[1]sgrep%[1]s calls with a path are matched like the Claude Code file tools.
+			- %[1]spatch%[1]s calls are matched on each file the patch adds (a write), updates (an edit), or deletes. A file it moves is also checked as a delete, and its new path as a write. The strictest decision applies.
+
+			OpenCode cannot ask you from this hook, so a policy that asks blocks the call in OpenCode, and the message says that it needs your confirmation.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Match a Bash command the way Claude Code calls the hook
@@ -110,17 +131,21 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			# Match a file read
 			$ echo '{"cwd":"/home/dev/my-project","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":".env"}}' | glab minder policy pre-tool-use
+
+			# Match an OpenCode shell command
+			$ echo '{"directory":"/home/dev/my-project","tool":"shell","input":{"command":"npm publish"}}' | glab minder policy pre-tool-use --agent opencode
 		`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		Annotations: map[string]string{
 			mcpannotations.Exclude: "true",
-			"help:environment":     claudehooks.ProjectDirEnv + ": the folder the Claude Code session started in, which Claude Code sets for its hooks. The hook takes the project from it before the event's working directory.\n",
+			"help:environment":     claudehooks.ProjectDirEnv + ": the folder the Claude Code session started in, which Claude Code sets for its hooks. The hook takes the project from it before the event's working directory. It is ignored with --agent opencode.\n",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.run(cmd.Context())
 		},
 	}
+	cmd.Flags().Var(cmdutils.NewEnumValue([]string{agentClaudeCode, agentOpenCode}, agentClaudeCode, &opts.agent), "agent", "The agent whose hook event to read and whose format to print the decision in: claude-code or opencode.")
 
 	return cmd
 }
@@ -161,27 +186,19 @@ func (o *options) run(ctx context.Context) error {
 // another hook event, a call no rule reads, a folder without a GitLab project,
 // a project without a snapshot, or a call no policy decides.
 // That leaves the call to the agent's own permission rules.
-func (o *options) decide(ctx context.Context) (*hookOutput, error) {
-	event, err := readEvent(o.io.In)
-	if err != nil {
-		return nil, err
+func (o *options) decide(ctx context.Context) (any, error) {
+	var req *request
+	var err error
+	if o.agent == agentOpenCode {
+		req, err = readOpenCodeRequest(o.io.In)
+	} else {
+		req, err = o.readClaudeCodeRequest()
 	}
-	if event.HookEventName != "" && event.HookEventName != eventName {
-		dbg.Debugf("%s: ignoring a %s event", logPrefix, event.HookEventName)
-		return nil, nil
-	}
-	cwd := event.CWD
-	if cwd == "" {
-		if cwd, err = os.Getwd(); err != nil {
-			return nil, fmt.Errorf("the hook event has no working directory: %w", err)
-		}
-	}
-	call, ok, err := callFor(event, cwd)
-	if err != nil || !ok {
+	if err != nil || req == nil {
 		return nil, err
 	}
 
-	snapshot, project, err := o.snapshotFor(ctx, cwd)
+	snapshot, project, err := o.snapshotFor(ctx, req)
 	if err != nil || snapshot == nil {
 		return nil, err
 	}
@@ -192,7 +209,51 @@ func (o *options) decide(ctx context.Context) (*hookOutput, error) {
 	for _, err := range skipped {
 		o.io.LogErrorf("%s: not enforcing part of the policy snapshot of %s: %s\n", logPrefix, project, text.SanitizeInline(err.Error()))
 	}
-	return outputFor(event.ToolName, matcher.Decide(call)), nil
+	verdict := matcher.DecideAll(req.calls)
+	// The outputs are pointers, and a nil one in an interface is not nil.
+	if o.agent == agentOpenCode {
+		if output := openCodeOutputFor(req.toolName, verdict); output != nil {
+			return output, nil
+		}
+		return nil, nil
+	}
+	if output := outputFor(req.toolName, verdict); output != nil {
+		return output, nil
+	}
+	return nil, nil
+}
+
+// readClaudeCodeRequest returns nil, and no error, for another hook event or
+// a call no rule reads.
+func (o *options) readClaudeCodeRequest() (*request, error) {
+	event, err := readEvent(o.io.In)
+	if err != nil {
+		return nil, err
+	}
+	if event.HookEventName != "" && event.HookEventName != eventName {
+		dbg.Debugf("%s: ignoring a %s event", logPrefix, event.HookEventName)
+		return nil, nil
+	}
+	cwd, err := workingDir(event.CWD)
+	if err != nil {
+		return nil, err
+	}
+	call, ok, err := callFor(event, cwd)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &request{cwd: cwd, projectDir: o.projectDir, toolName: event.ToolName, calls: []toolcallmatcher.Call{call}}, nil
+}
+
+func workingDir(dir string) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("the hook event has no working directory: %w", err)
+	}
+	return dir, nil
 }
 
 // snapshotFor returns a nil snapshot, and no error, when glab stores no
@@ -200,7 +261,7 @@ func (o *options) decide(ctx context.Context) (*hookOutput, error) {
 // project glab has credentials for, or when glab stores no snapshot for the
 // project, which are the usual cases. It checks for any snapshot first, so
 // that without one the hook does not wait for git.
-func (o *options) snapshotFor(ctx context.Context, cwd string) (*policysnapshot.Snapshot, string, error) {
+func (o *options) snapshotFor(ctx context.Context, req *request) (*policysnapshot.Snapshot, string, error) {
 	stateDir := gaig.StateDir()
 	_, err := os.Stat(policysnapshot.Dir(stateDir))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -210,7 +271,7 @@ func (o *options) snapshotFor(ctx context.Context, cwd string) (*policysnapshot.
 	if err != nil {
 		return nil, "", fmt.Errorf("could not read the policy snapshots: %w", err)
 	}
-	host, project, err := o.projectFor(ctx, cwd)
+	host, project, err := o.projectFor(ctx, req.projectDir, req.cwd)
 	if errors.Is(err, errNoProject) {
 		dbg.Debugf("%s: %v", logPrefix, err)
 		return nil, "", nil
@@ -242,12 +303,12 @@ var errNoProject = errors.New("no GitLab project")
 // change the policies. The project of cwd applies when that folder has none,
 // such as a folder of several clones, or when none of its remotes is on the
 // host set by an environment variable.
-func (o *options) projectFor(ctx context.Context, cwd string) (string, string, error) {
+func (o *options) projectFor(ctx context.Context, projectDir, cwd string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	dirs := []string{cwd}
-	if o.projectDir != "" && filepath.Clean(o.projectDir) != filepath.Clean(cwd) {
-		dirs = []string{o.projectDir, cwd}
+	if projectDir != "" && filepath.Clean(projectDir) != filepath.Clean(cwd) {
+		dirs = []string{projectDir, cwd}
 	}
 	var hostErr error
 	for _, dir := range dirs {

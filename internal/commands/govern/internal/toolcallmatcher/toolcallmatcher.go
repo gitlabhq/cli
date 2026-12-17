@@ -271,27 +271,37 @@ func (policy compiledPolicy) matchingRule(call Call) (compiledRule, bool) {
 // Decide ports Govern::PolicyEngine::ToolCallGate#decided_by: deny wins over
 // ask.
 func (matcher *Matcher) Decide(call Call) Verdict {
+	return matcher.DecideAll([]Call{call})
+}
+
+// DecideAll decides the calls that one tool call makes together, such as the
+// files of a patch, as one call that each of them stands for: the strictest
+// decision wins, and a policy that matches several of them is reported once.
+func (matcher *Matcher) DecideAll(calls []Call) Verdict {
 	verdict := Verdict{Decision: DecisionAllow}
 	for _, compiled := range matcher.policies {
-		rule, ok := compiled.matchingRule(call)
-		if !ok {
-			continue
-		}
-		policy := compiled.policy
-		match := Match{
-			PolicyID:      policy.ID,
-			PolicyVersion: policy.Version,
-			PolicyName:    policy.Name,
-			Mode:          policy.Mode,
-			Action:        policy.Action,
-			Message:       policy.Message,
-			RuleIndex:     rule.index,
-			Target:        rule.target,
-			Decision:      compiled.decision,
-		}
-		verdict.Matches = append(verdict.Matches, match)
-		if precedence[match.Decision] > precedence[verdict.Decision] {
-			verdict.Decision = match.Decision
+		for _, call := range calls {
+			rule, ok := compiled.matchingRule(call)
+			if !ok {
+				continue
+			}
+			policy := compiled.policy
+			match := Match{
+				PolicyID:      policy.ID,
+				PolicyVersion: policy.Version,
+				PolicyName:    policy.Name,
+				Mode:          policy.Mode,
+				Action:        policy.Action,
+				Message:       policy.Message,
+				RuleIndex:     rule.index,
+				Target:        rule.target,
+				Decision:      compiled.decision,
+			}
+			verdict.Matches = append(verdict.Matches, match)
+			if precedence[match.Decision] > precedence[verdict.Decision] {
+				verdict.Decision = match.Decision
+			}
+			break
 		}
 	}
 	return verdict

@@ -142,6 +142,81 @@ func TestDecide_ListsEveryMatchedPolicy(t *testing.T) {
 	}, verdict.Matches[1])
 }
 
+func TestDecideAll(t *testing.T) {
+	t.Parallel()
+	lockfiles := policysnapshot.Policy{
+		ID: 1, Name: "No lockfile writes", Mode: "enforce", Action: "block",
+		Rules: []policysnapshot.Rule{{Target: TargetFile, Operations: []string{OperationWrite, OperationEdit}, PathPatterns: []string{`\.lock$`}}},
+	}
+	keys := policysnapshot.Policy{
+		ID: 2, Name: "Confirm key edits", Mode: "enforce", Action: "ask_user",
+		Rules: []policysnapshot.Rule{{Target: TargetFile, Operations: []string{OperationEdit}, PathPatterns: []string{`\.pem$`}}},
+	}
+	matcher, skipped := Compile(snapshotWith(lockfiles, keys))
+	require.Empty(t, skipped)
+	edit := func(path string) Call {
+		return Call{Target: TargetFile, FileOperation: OperationEdit, FilePaths: []string{path}}
+	}
+
+	tests := []struct {
+		name         string
+		calls        []Call
+		wantDecision string
+		wantMatched  []string
+	}{
+		{name: "no calls", wantDecision: DecisionAllow},
+		{name: "no call matches", calls: []Call{edit("/repo/main.go"), edit("/repo/go.mod")}, wantDecision: DecisionAllow},
+		{name: "one call matches", calls: []Call{edit("/repo/main.go"), edit("/repo/key.pem")}, wantDecision: DecisionAsk, wantMatched: []string{"Confirm key edits"}},
+		{
+			name:         "the strictest decision wins",
+			calls:        []Call{edit("/repo/key.pem"), edit("/repo/yarn.lock")},
+			wantDecision: DecisionDeny,
+			wantMatched:  []string{"No lockfile writes", "Confirm key edits"},
+		},
+		{
+			name:         "a policy that matches several calls is reported once",
+			calls:        []Call{edit("/repo/yarn.lock"), edit("/repo/Gemfile.lock")},
+			wantDecision: DecisionDeny,
+			wantMatched:  []string{"No lockfile writes"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			verdict := matcher.DecideAll(tt.calls)
+
+			assert.Equal(t, tt.wantDecision, verdict.Decision)
+			var matched []string
+			for _, match := range verdict.Matches {
+				matched = append(matched, match.PolicyName)
+			}
+			assert.Equal(t, tt.wantMatched, matched)
+		})
+	}
+}
+
+func TestDecideAll_ReportsTheRuleOfTheFirstMatchingCall(t *testing.T) {
+	t.Parallel()
+	policy := policysnapshot.Policy{
+		ID: 1, Name: "No secrets", Mode: "enforce", Action: "block",
+		Rules: []policysnapshot.Rule{
+			{RuleIndex: 0, Target: TargetFile, Operations: []string{OperationWrite}, PathPatterns: []string{`\.env$`}},
+			{RuleIndex: 1, Target: TargetFile, Operations: []string{OperationDelete}, PathPatterns: []string{`\.pem$`}},
+		},
+	}
+	matcher, skipped := Compile(snapshotWith(policy))
+	require.Empty(t, skipped)
+
+	verdict := matcher.DecideAll([]Call{
+		{Target: TargetFile, FileOperation: OperationDelete, FilePaths: []string{"/repo/key.pem"}},
+		{Target: TargetFile, FileOperation: OperationWrite, FilePaths: []string{"/repo/.env"}},
+	})
+
+	require.Len(t, verdict.Matches, 1)
+	assert.Equal(t, 1, verdict.Matches[0].RuleIndex)
+}
+
 func TestCompile_IgnoresPoliciesThatDoNotEnforceABlockOrAnAsk(t *testing.T) {
 	t.Parallel()
 

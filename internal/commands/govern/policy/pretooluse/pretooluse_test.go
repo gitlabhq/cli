@@ -87,6 +87,11 @@ func snapshotJSON(t *testing.T, generatedAt time.Time, policies ...policysnapsho
 // disrupt Claude Code.
 func (e *hookEnv) run(stdin string) (string, string) {
 	e.t.Helper()
+	return e.runWithArgs("", stdin)
+}
+
+func (e *hookEnv) runWithArgs(args, stdin string) (string, string) {
+	e.t.Helper()
 	executor := cmdtest.NewMockExecutor(gomock.NewController(e.t))
 	executor.EXPECT().
 		ExecWithIO(gomock.Any(), "git", gomock.Any(), nil, nil, gomock.Any(), gomock.Any()).
@@ -123,8 +128,8 @@ func (e *hookEnv) run(stdin string) (string, string) {
 		cmdtest.WithConfig(cfg),
 	)
 
-	out, err := exec("")
-	require.NoError(e.t, err, "the hook must exit 0 so that Claude Code never blocks on it")
+	out, err := exec(args)
+	require.NoError(e.t, err, "the hook must exit 0 so that the agent never blocks on it")
 	return out.OutBuf.String(), out.ErrBuf.String()
 }
 
