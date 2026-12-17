@@ -585,6 +585,26 @@ func Test_runMinderSetup(t *testing.T) {
 	require.NoError(t, runMinderSetup(t.Context(), mExec, []string{"codex", "cursor"}))
 }
 
+func Test_privilegesElevated(t *testing.T) {
+	tests := []struct {
+		name                 string
+		uid, euid, gid, egid int
+		want                 bool
+	}{
+		{name: "regular user", uid: 1000, euid: 1000, gid: 1000, egid: 1000},
+		{name: "root", uid: 0, euid: 0, gid: 0, egid: 0},
+		{name: "windows", uid: -1, euid: -1, gid: -1, egid: -1},
+		{name: "setuid root", uid: 1000, euid: 0, gid: 1000, egid: 1000, want: true},
+		{name: "setuid other user", uid: 1000, euid: 1001, gid: 1000, egid: 1000, want: true},
+		{name: "setgid", uid: 1000, euid: 1000, gid: 1000, egid: 0, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, privilegesElevated(tt.uid, tt.euid, tt.gid, tt.egid))
+		})
+	}
+}
+
 func Test_machineInvoked(t *testing.T) {
 	newRoot := func() *cobra.Command {
 		root := &cobra.Command{Use: "glab"}
