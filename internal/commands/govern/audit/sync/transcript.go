@@ -22,6 +22,7 @@ import (
 
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policydecisions"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/redact"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/syncstate"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -846,7 +847,7 @@ func forgetSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{policydecisions.Remove(gaig.StateDir(), sessionID)}
 	for _, path := range []string{cp, cp + ".meta", start} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)

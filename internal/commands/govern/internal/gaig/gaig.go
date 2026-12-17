@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/denisbrodbeck/machineid"
+	"github.com/google/uuid"
 	"github.com/hashicorp/go-retryablehttp"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
@@ -291,4 +292,12 @@ func Do(client *api.Client, req *retryablehttp.Request, v any) error {
 		msg = parsed.Message
 	}
 	return &gitlab.ErrorResponse{StatusCode: http.StatusNotFound, Message: msg, Body: body}
+}
+
+// DeterministicUUID returns the same UUID for the same source, so that GitLab
+// deduplicates an audit event posted again by its cloud_event_id. It derives
+// a name-based UUIDv8 from SHA-256, the RFC 9562 replacement for SHA-1
+// UUIDv5, which FIPS 140-3 mode rejects.
+func DeterministicUUID(source string) string {
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceDNS, []byte("gaig.gitlab.com/"+source), 8).String()
 }
