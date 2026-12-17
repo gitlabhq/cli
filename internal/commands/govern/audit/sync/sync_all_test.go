@@ -119,6 +119,18 @@ type fakeGitLab struct {
 	// badGateway is how many 502s each write endpoint ("session", "audit",
 	// "complete") answers with before it accepts requests.
 	badGateway map[string]int
+	// whilePosting, when set, runs while GitLab handles an audit events
+	// request, with its events.
+	whilePosting func(events []auditEventRequest)
+	// policyStatus, when set, answers audit event requests with a policy
+	// decision event with that status.
+	policyStatus int
+	// refusedEvents makes GitLab refuse any audit events request with an
+	// event of one of its IDs.
+	refusedEvents map[string]struct{}
+	// policyStatusFor, when set, answers the audit event requests with a
+	// policy decision event to a project, by ID, with that HTTP status.
+	policyStatusFor map[int64]int
 }
 
 // failWithBadGateway answers with a 502 if endpoint has one left to send.
@@ -224,6 +236,23 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &body)
 		if _, ok := f.sessions[body.SessionID]; !ok && f.sessionsMade > 0 {
 			writeStatus(w, http.StatusNotFound)
+			return
+		}
+		if f.whilePosting != nil {
+			f.whilePosting(body.Events)
+		}
+		if slices.ContainsFunc(body.Events, func(e auditEventRequest) bool {
+			_, refused := f.refusedEvents[e.CloudEventID]
+			return refused
+		}) {
+			writeStatus(w, http.StatusBadRequest)
+			return
+		}
+		if status := cmp.Or(f.policyStatusFor[projectID(path)], f.policyStatus); status != 0 &&
+			slices.ContainsFunc(body.Events, func(e auditEventRequest) bool { return e.EventName == eventPolicyMatched }) {
+			// Without it, a sync waits a minute for a rate limit to end.
+			w.Header().Set("Retry-After", "0")
+			writeStatus(w, status)
 			return
 		}
 		if limit := f.exceededJSONLimit(raw, body); limit != "" {
@@ -408,7 +437,10 @@ func newSyncAllEnvWithConfig(t *testing.T, hooksInstalled bool, cfg string) *syn
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 
-	client, err := gitlab.NewClient("test-token", gitlab.WithBaseURL(server.URL+"/api/v4"), gitlab.WithOnlyIdempotentRetries())
+	// The API client waits most of a second before it retries a server
+	// error, which would make tests that fail every retry slow.
+	client, err := gitlab.NewClient("test-token", gitlab.WithBaseURL(server.URL+"/api/v4"), gitlab.WithOnlyIdempotentRetries(),
+		gitlab.WithCustomBackoff(func(time.Duration, time.Duration, int, *http.Response) time.Duration { return time.Millisecond }))
 	require.NoError(t, err)
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
 

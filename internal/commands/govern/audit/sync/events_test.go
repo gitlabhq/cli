@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/redact"
 )
 
@@ -343,7 +344,7 @@ func TestAuditEvents(t *testing.T) {
 	}
 
 	invoked := byName[eventToolInvoked][0]
-	assert.Equal(t, deterministicUUID("toolu_1"), invoked.CloudEventID, "tool calls keep the ID they had before results were recorded")
+	assert.Equal(t, gaig.DeterministicUUID("toolu_1"), invoked.CloudEventID, "tool calls keep the ID they had before results were recorded")
 	assert.Equal(t, "Bash", invoked.Details["tool_name"])
 	assert.NotContains(t, invoked.Details, "tool_namespace", "agents that record only a name send no namespace")
 	assert.Equal(t, "pending", invoked.Details["outcome"])

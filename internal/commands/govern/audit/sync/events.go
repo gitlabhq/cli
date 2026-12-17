@@ -8,7 +8,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policydecisions"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/redact"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
@@ -25,6 +28,9 @@ const (
 	eventToolFailed       = "ai_tool_execution_failed"
 	eventUserInput        = "ai_user_input_received"
 	eventResponseReceived = "ai_llm_response_received"
+	// eventPolicyMatched is glab's own event, for a policy that matched a tool
+	// call in the PreToolUse hook.
+	eventPolicyMatched = "ai_tool_call_policy_matched"
 
 	// GitLab rejects an event whose encoded details exceed 32 KiB (32,768
 	// bytes), which makes it reject the whole batch. Large values are capped
@@ -44,27 +50,39 @@ const (
 
 var argumentsOmitted = map[string]string{"omitted": "arguments exceeded size limit"}
 
+// eventList collects the audit events GitLab accepts, each with the agent's
+// name.
+type eventList struct {
+	agentType string
+	now       time.Time
+	events    []auditEventRequest
+}
+
+func (l *eventList) add(name, cloudEventID string, at time.Time, details map[string]any) {
+	if l.now.Sub(at) > gaig.MaxEventAge {
+		dbg.Debugf("dropping %s event %s from %s, older than GitLab accepts", name, cloudEventID, at)
+		return
+	}
+	details["agent_name"] = l.agentType
+	event := auditEventRequest{
+		EventName:    name,
+		CloudEventID: cloudEventID,
+		OccurredAt:   at.UTC().Format(time.RFC3339),
+		Details:      details,
+	}
+	if text, ok := details["response_content"].(string); ok {
+		event.responseContent = &text
+	}
+	fitDetails(details, event.responseContent, maxDetailsBytes)
+	l.events = append(l.events, event)
+}
+
 // auditEvents returns the audit events for data. Each event's ID is derived
 // from its source, so posting the same data again is deduplicated by GitLab.
 func auditEvents(agentType string, data *sessionData, now time.Time) []auditEventRequest {
-	var events []auditEventRequest
+	events := eventList{agentType: agentType, now: now}
 	add := func(name, id string, at time.Time, details map[string]any) {
-		if now.Sub(at) > gaig.MaxEventAge {
-			dbg.Debugf("dropping %s event %s from %s, older than GitLab accepts", name, id, at)
-			return
-		}
-		details["agent_name"] = agentType
-		event := auditEventRequest{
-			EventName:    name,
-			CloudEventID: deterministicUUID(id),
-			OccurredAt:   at.UTC().Format(time.RFC3339),
-			Details:      details,
-		}
-		if text, ok := details["response_content"].(string); ok {
-			event.responseContent = &text
-		}
-		fitDetails(details, event.responseContent, maxDetailsBytes)
-		events = append(events, event)
+		events.add(name, gaig.DeterministicUUID(id), at, details)
 	}
 
 	for _, p := range data.Prompts {
@@ -146,12 +164,54 @@ func auditEvents(agentType string, data *sessionData, now time.Time) []auditEven
 		}
 		add(eventResponseReceived, "response:"+r.ID, r.Timestamp, details)
 	}
-	return events
+	return events.events
+}
+
+// policyDecisionEvents returns an audit event for each policy match that the
+// PreToolUse hook recorded. A record without a valid ID is skipped, because
+// GitLab would reject the batch that holds it.
+func policyDecisionEvents(agentType string, records []policydecisions.Record, now time.Time) []auditEventRequest {
+	events := eventList{agentType: agentType, now: now}
+	for _, r := range records {
+		if err := uuid.Validate(r.EventID); err != nil {
+			dbg.Debugf("skipping a policy decision with an invalid ID %q: %v", r.EventID, err)
+			continue
+		}
+		details := map[string]any{
+			"policy_id":       r.PolicyID,
+			"policy_version":  r.PolicyVersion,
+			"policy_name":     r.PolicyName,
+			"policy_mode":     r.Mode,
+			"policy_decision": r.Decision,
+			"rule_index":      r.RuleIndex,
+			"tool_name":       r.ToolName,
+			"target":          r.Target,
+		}
+		optional := map[string]string{
+			"policy_action":  r.Action,
+			"tool_call_id":   r.ToolUseID,
+			"file_operation": r.FileOperation,
+			"mcp_server":     r.MCPServer,
+			"mcp_tool":       r.MCPTool,
+			"input":          redact.Secrets(r.Input),
+		}
+		for key, value := range optional {
+			if value != "" {
+				details[key] = value
+			}
+		}
+		if r.InputTruncated {
+			details["input_truncated"] = true
+		}
+		events.add(eventPolicyMatched, r.EventID, r.Time, details)
+	}
+	return events.events
 }
 
 // fitDetails fits details into limit encoded bytes where it can: the
 // response content is cut from response, the full text, and if that is not
-// enough, the tool arguments are omitted and the prompt is emptied.
+// enough, the tool arguments are omitted and the prompt and the policy match
+// input are emptied.
 func fitDetails(details map[string]any, response *string, limit int) {
 	if response != nil {
 		setResponseContent(details, *response, limit)
@@ -162,6 +222,9 @@ func fitDetails(details map[string]any, response *string, limit int) {
 		}
 		if _, ok := details["content"]; ok {
 			details["content"], details["content_truncated"] = "", true
+		}
+		if _, ok := details["input"]; ok {
+			details["input"], details["input_truncated"] = "", true
 		}
 	}
 }

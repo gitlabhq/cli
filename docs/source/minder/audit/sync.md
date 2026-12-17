@@ -16,7 +16,7 @@ Sync agent session data to GitLab. (EXPERIMENTAL)
 
 Read new entries from the local agent transcript since the last sync and POST them to GitLab as audit events.
 
-The audit events contain the prompts you type, each tool call with its arguments (such as commands, file paths, and edits, replaced with a marker when over 8 KiB), each tool call's outcome, duration, output (such as command output and the contents of files the agent reads), and error message, and the text, model, token usage, and finish reason of each response. The agent's thinking is not sent.
+The audit events contain the prompts you type, each tool call with its arguments (such as commands, file paths, and edits, replaced with a marker when over 8 KiB), each tool call's outcome, duration, output (such as command output and the contents of files the agent reads), and error message, and the text, model, token usage, and finish reason of each response. The agent's thinking is not sent. For Claude Code, they also contain each GitLab policy that the glab PreToolUse hook matched to a tool call: the policy, its decision, the tool, and the command or file path, cut to 1 KiB.
 
 A tool output or response text over 16 KiB keeps only its first and last 8 KiB, less if the event would otherwise exceed the GitLab limit of 32 KiB per event, and its full size is sent with it. GitLab before 19.6 accepts 10 KiB per event, so less of the content is kept there.
 
@@ -34,7 +34,7 @@ Some agents record less:
 
 If a GitLab instance does not accept an agent's sessions yet, they are not uploaded, then or after the instance is upgraded. Sessions from after the upgrade are.
 
-Called by the Claude Code Stop hook after every agent turn. Also used by its SessionEnd hook (with `--complete`) to mark the session as complete. The hooks also record the session's project, host, folder, and transcript location so that `--all` can sync it later.
+Called by the Claude Code Stop hook after every agent turn. Also used by its SessionEnd hook (with `--complete`) to mark the session as complete. While policy decisions of the session wait to be uploaded, the session is not marked as complete, so that the fallback sync can upload them first. Without the fallback sync, the SessionEnd hook marks it as complete anyway, and the decisions it could not post are not uploaded. The hooks also record the session's project, host, folder, and transcript location so that `--all` can sync it later.
 
 With `--hook codex` or `--hook cursor`, reads the session from the JSON that a Codex Stop hook, or a Cursor stop or sessionEnd hook, gets on stdin, and syncs it with a glab started in the background, so the agent does not wait for the upload. It prints nothing, because the agent reads a hook's output as a reason to continue. The project is resolved from the session's directory, or for Cursor from the workspace folder that the transcript belongs to.
 
@@ -45,6 +45,7 @@ A session that works in several GitLab projects becomes one GitLab session in ea
 - Claude Code records the folder of every entry, and follows a `cd`. Codex records it for every turn and shell call. OpenCode and Cursor record one folder for a session, so their sessions go to one project.
 - The folder is where the agent's shell was, not always the project it acted on. A command such as `cd ../other && git push`, `git -C`, an absolute path, or an API call counts towards the project of the folder the shell was in.
 - A folder the hooks ran in, and its subfolders in the same Git repository, go to the project the hooks resolved for it. Another folder goes to the project glab resolves for its repository: the remote chosen with `glab repo set-default`, then `upstream` before `origin`, on a GitLab host glab has credentials for. A discovered Codex or Cursor session follows the current remotes of its folder. Activity that records no folder goes to the project of the folder the hooks last ran in, or of `-R/--repo`.
+- A policy match goes to the project whose policies the PreToolUse hook matched, or, when an earlier glab recorded it without one, to the first project the session was recorded with.
 - Activity goes only to projects on the same GitLab host and in the same top-level group as the first project the session was recorded with, which does not change. Activity in other projects is not uploaded, so a session does not upload to another organization's project because the agent worked in a clone of it, even if its hooks ran there.
 - Activity in a folder without a GitLab project, such as your home folder, is not uploaded, then or later.
 - Activity in a project where AI Governance or external agent capture is off is not uploaded, unless the session is still being retried for another of its projects when they are turned on. If a project refuses the session for another reason, such as a role that is too low, while another project accepts it, the activity in that project is not uploaded, then or later. If no project accepts the session, it is retried.

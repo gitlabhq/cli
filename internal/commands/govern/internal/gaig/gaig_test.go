@@ -133,3 +133,32 @@ func TestLoadCachedIdentity(t *testing.T) {
 		assert.Nil(t, loaded, "revoked identity should return nil")
 	})
 }
+
+func TestDeterministicUUID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same input produces same UUID", func(t *testing.T) {
+		t.Parallel()
+		id := "toolu_01QY5JDwbgF8AuLRsEMrYyyn"
+		first := DeterministicUUID(id)
+		second := DeterministicUUID(id)
+		assert.Equal(t, first, second)
+	})
+
+	t.Run("different inputs produce different UUIDs", func(t *testing.T) {
+		t.Parallel()
+		assert.NotEqual(t, DeterministicUUID("id-1"), DeterministicUUID("id-2"))
+	})
+
+	t.Run("is a stable SHA-256 UUIDv8", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "e7c71be9-dd76-8834-9de1-8119c8141268", DeterministicUUID("toolu_01QY5JDwbgF8AuLRsEMrYyyn"),
+			"GitLab deduplicates audit events by this ID, so changing it duplicates re-synced events")
+	})
+
+	t.Run("output is valid UUID format", func(t *testing.T) {
+		t.Parallel()
+		uuid := DeterministicUUID("toolu_01QY5JDwbgF8AuLRsEMrYyyn")
+		assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, uuid)
+	})
+}
