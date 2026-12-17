@@ -51,7 +51,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.17
 	github.com/zalando/go-keyring v0.2.8
 	gitlab.com/gitlab-org/api/client-go/v3 v3.63.0
-	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.18
+	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22
 	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10
 	go.uber.org/goleak v1.3.0
 	go.uber.org/mock v0.6.0
@@ -73,7 +73,7 @@ require (
 )
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2 // indirect
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2 // indirect
 	charm.land/bubbles/v2 v2.0.0 // indirect
 	charm.land/tone v0.2.0 // indirect
 	github.com/PuerkitoBio/goquery v1.12.0 // indirect

@@ -1,5 +1,5 @@
-buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2 h1:NbnlmV26O7oZ1iM5tsCI+GEx+3ZSdrhvnKQ/eWSrLiY=
-buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
+buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2 h1:9T4vYNf3ELQigBJinwuONI93AksdDBEA2PxnsjbDCOU=
+buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
 charm.land/bubbles/v2 v2.0.0 h1:tE3eK/pHjmtrDiRdoC9uGNLgpopOd8fjhEe31B/ai5s=
 charm.land/bubbles/v2 v2.0.0/go.mod h1:rCHoleP2XhU8um45NTuOWBPNVHxnkXKTiZqcclL/qOI=
 charm.land/bubbletea/v2 v2.3.0 h1:PYeu9wCUxQpq5rRwcxIOF3Um/ZJTtX5qDQ5q3ckxCOQ=
@@ -335,8 +335,8 @@ github.com/zalando/go-keyring v0.2.8 h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPc
 github.com/zalando/go-keyring v0.2.8/go.mod h1:tsMo+VpRq5NGyKfxoBVjCuMrG47yj8cmakZDO5QGii0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.63.0 h1:XlAQ+w1/JCeMT8Qs6/DChh+YYCaAi+oGCsTUi7sZQD0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.63.0/go.mod h1:JRH0Gln7L+cJ1yXdSTRKBKgdFUskvCog3Q5EpJBvh78=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.18 h1:MzTCtJTJZ0UjrmXKQyh5eQ/vhAJ8TucaQPPd3LXfKmA=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.18/go.mod h1:xPvL1xgmRH7iDJ+DDs9aPWkUu/MFNBi9S2aXi/4CuX8=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22 h1:hXehTyUncIOUsmrKBU6ReI9567CCP8r0uJh+8ucRFu0=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22/go.mod h1:UkcT/S1VGBN28CT93L0hJbrAXWFxsVkD9QCjGhrrWv8=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10 h1:SDil0T/cwXNyImiYpwiH++6YAinmM/HQTLkFAbloxNM=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10/go.mod h1:IKVxLt8pBrnGWewrzlyEpsr8764TKtGD0H6Gx3pjlWQ=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.1 h1:6xUCP0wsgo3SOFLywXVPh6PCHp5ZEtD2p9ih1YQeSeM=
