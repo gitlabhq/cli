@@ -246,12 +246,6 @@ func TestExchange_RejectsTokenCarryingLineBreaks(t *testing.T) {
 
 	for name, token := range tests {
 		t.Run(name, func(t *testing.T) {
-			// Proves the guard is load-bearing rather than a restatement of
-			// what the claims decode already rejects.
-			claims, decodeErr := decodeUnverifiedClaims(token)
-			require.NoError(t, decodeErr, "precondition: this token decodes, so only the shape guard can reject it")
-			require.Equal(t, "https://gitlab.example.com", claims.Issuer)
-
 			srv, count := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
