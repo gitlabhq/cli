@@ -43,6 +43,8 @@ var scopes = []string{scopeJob, scopePackageManagers}
 type options struct {
 	io    *iostreams.IOStreams
 	scope string
+	// scopeSet is whether --scope or scopeEnv chose the scope.
+	scopeSet bool
 }
 
 func NewCmd(f cmdutils.Factory) *cobra.Command {
@@ -70,6 +72,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			The wrappers are on %[1]sPATH%[1]s even for tools the image doesn't have, so %[1]scommand -v%[1]s and %[1]swhich%[1]s find them, and a script that installs a tool only when it is missing skips the install. To give every process in the job the variables instead, use %[1]s--scope job%[1]s.
 
 			Node.js code that sends requests with axios still goes through the proxy in the default scope, because axios reads the %[1]snpm_config_proxy%[1]s and %[1]snpm_config_https_proxy%[1]s variables that npm keeps.
+
+			If the shell already evaluated the output of an earlier %[1]sjob-proxy start%[1]s and that proxy is still running, the command prints that proxy's exports again and starts no second proxy. It fails instead when %[1]s--scope%[1]s or %[1]sGLAB_DF_JOB_PROXY_SCOPE%[1]s asks for a different scope than that proxy has, because it can't change that proxy's scope. If that proxy has stopped, the command fails. Run it in a new shell instead.
 		`, "`"),
 		Example: heredoc.Doc(`
 			# In before_script: route the job's package managers through the proxy
@@ -117,8 +121,9 @@ func (o *options) noArgs(cmd *cobra.Command, args []string) error {
 }
 
 func (o *options) complete(cmd *cobra.Command) {
-	if v := os.Getenv(scopeEnv); v != "" && !cmd.Flags().Changed("scope") {
-		o.scope = v
+	o.scopeSet = cmd.Flags().Changed("scope")
+	if v := os.Getenv(scopeEnv); v != "" && !o.scopeSet {
+		o.scope, o.scopeSet = v, true
 	}
 }
 
@@ -145,13 +150,25 @@ func (o *options) run(ctx context.Context) error {
 }
 
 func (o *options) start(ctx context.Context) error {
+	running, ok, err := session.RunningExports(os.Environ())
+	if err != nil {
+		return err
+	}
+	if ok {
+		if o.scopeSet && o.scope != running.Scope {
+			return fmt.Errorf("this shell already uses a running Dependency Firewall proxy with --scope %s, and start can't change its scope. Use --scope %s for the first start too, or set %s=%s and pass --scope to neither", running.Scope, o.scope, scopeEnv, o.scope)
+		}
+		o.io.LogInfof("%s", session.ShellExports(running.Env))
+		return nil
+	}
+
 	stateDir, err := session.NewStateDir()
 	if err != nil {
 		return fmt.Errorf("creating the Dependency Firewall proxy state directory: %w", err)
 	}
 	// Clear an earlier run's state: start waits for the address file, so a stale
 	// one would hand the job a dead proxy and a CA the new daemon doesn't use.
-	for _, name := range []string{session.AddrFile, session.ListenersFile, session.NoticesFile, session.PIDFile, session.CACertFile} {
+	for _, name := range []string{session.AddrFile, session.ListenersFile, session.NoticesFile, session.PIDFile, session.CACertFile, session.ExportsFile} {
 		if err := os.Remove(filepath.Join(stateDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("clearing stale Dependency Firewall proxy state: %w", err)
 		}
@@ -245,6 +262,9 @@ func (o *options) start(ctx context.Context) error {
 	env, err = o.applyScope(stateDir, env)
 	if err != nil {
 		return err
+	}
+	if err := session.SaveExports(stateDir, session.Exports{Scope: o.scope, Env: env}); err != nil {
+		return fmt.Errorf("saving the Dependency Firewall proxy exports: %w", err)
 	}
 	o.io.LogInfof("%s", session.ShellExports(env))
 	return nil
