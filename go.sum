@@ -335,12 +335,12 @@ github.com/zalando/go-keyring v0.2.8 h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPc
 github.com/zalando/go-keyring v0.2.8/go.mod h1:tsMo+VpRq5NGyKfxoBVjCuMrG47yj8cmakZDO5QGii0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.63.0 h1:XlAQ+w1/JCeMT8Qs6/DChh+YYCaAi+oGCsTUi7sZQD0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.63.0/go.mod h1:JRH0Gln7L+cJ1yXdSTRKBKgdFUskvCog3Q5EpJBvh78=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22 h1:hXehTyUncIOUsmrKBU6ReI9567CCP8r0uJh+8ucRFu0=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22/go.mod h1:UkcT/S1VGBN28CT93L0hJbrAXWFxsVkD9QCjGhrrWv8=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.23 h1:rlK3LYCitQcixQBTTBJT8+EvfVsacscC9hITV8UhOyg=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.23/go.mod h1:8eskDl/FxH61vgPeiMd4CP1cu8w8t3c2I+tviS//VCE=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10 h1:SDil0T/cwXNyImiYpwiH++6YAinmM/HQTLkFAbloxNM=
 gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10/go.mod h1:IKVxLt8pBrnGWewrzlyEpsr8764TKtGD0H6Gx3pjlWQ=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.1 h1:6xUCP0wsgo3SOFLywXVPh6PCHp5ZEtD2p9ih1YQeSeM=
-gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.1/go.mod h1:809NASSkFT+EB5lGByGDClzlHXgnAAbFhCQPxS5Ie0M=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.3 h1:3iWvrw5HkphKepIbWkdHhKf6EccULKAtbxZbA2enUlo=
+gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.3/go.mod h1:/vgta0COm/3Klh+xk76BzQXc2DoTU+nQQ1bxvRAsJyk=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
 go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=
