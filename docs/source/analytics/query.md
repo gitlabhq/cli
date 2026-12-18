@@ -22,6 +22,8 @@ Pass the query as the argument, or `-` to read it from standard input. The query
 - A GLQL block in YAML, with a `query` key and options such as `fields`, `limit`, `mode`, `dimensions` and `metrics`.
 - A GLQL block with its options in `---` front matter above the query, as in GitLab Markdown.
 
+The flags `--mode`, `--fields`, `--dimensions`, `--metrics`, `--sort` and `--limit` set the GLQL option of the same name. They fill in a bare query, and override the same option in a block, so a saved block can be adjusted from the command line. A flag takes precedence over the block, and the block over the API's defaults. `--dimensions` or `--metrics` without a mode in the flags or the block selects analytics mode.
+
 The query runs in the group from `--group`, the project from `--repo`, or the current project, unless the block sets `project` or `group`. A project or group named in the query itself takes precedence.
 
 Prints the first page of results, up to 100 rows. `--output json` prints the API response unchanged. In a terminal, rates, durations and nested values are formatted for reading; piped output keeps the raw values.
@@ -46,8 +48,14 @@ $ glab analytics query 'type = Issue AND state = opened AND assignee = currentUs
 # List merge requests merged this week in another project, as JSON
 $ glab analytics query 'type = MergeRequest AND merged >= -7d' -R gitlab-org/cli --output json
 
+# Count pipelines and their success rate per branch over the last 30 days
+$ glab analytics query 'type = Pipeline AND finished >= -30d' --dimensions ref --metrics 'totalCount, successRate'
+
 # Run a GLQL block from a file
 $ glab analytics query - < merged.glql
+
+# Run a saved block, overriding its fields and limit
+$ glab analytics query - --fields title,author --limit 10 < open-issues.glql
 
 ```
 
@@ -60,10 +68,16 @@ GITLAB_GROUP: when set, and neither `--group` nor `--repo` is given, the query r
 ## Options
 
 ```plaintext
-  -g, --group string    Run the query in this group.
-      --jq string       Filter JSON output with a jq expression.
-  -F, --output string   Format output as: text, json. (default "text")
-  -R, --repo string     Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
+      --dimensions string   Comma-separated dimensions to group by in analytics mode, such as ref or merged(weekly).
+      --fields string       Comma-separated fields to return in standard mode, such as title,author,labels.
+  -g, --group string        Run the query in this group.
+      --jq string           Filter JSON output with a jq expression.
+      --limit int           Number of rows to return, from 1 to 100.
+      --metrics string      Comma-separated metrics to compute in analytics mode, such as totalCount or successRate.
+      --mode string         Query mode: standard, or analytics for dimensions and metrics.
+  -F, --output string       Format output as: text, json. (default "text")
+  -R, --repo string         Select another repository. You can use either OWNER/REPO or GROUP/NAMESPACE/REPO. The full URL or Git URL is also accepted.
+      --sort string         Sort by <field> and an optional asc or desc, such as "created desc".
 ```
 
 ## Options inherited from parent commands

@@ -15,6 +15,10 @@ import (
 // ErrUnavailable is returned when the instance has no GLQL API.
 var ErrUnavailable = errors.New("the GLQL API is not available on this GitLab instance. It needs GitLab 18.7 or later")
 
+// ErrQueryFailed wraps the error text the GLQL API returns for a query it
+// could not run.
+var ErrQueryFailed = errors.New("GLQL query failed")
+
 // Field describes one column of a result.
 type Field struct {
 	Key   string `json:"key"`
@@ -94,5 +98,5 @@ func apiError(err error) error {
 
 // queryFailed drops the message's closing period, which glab's error output adds.
 func queryFailed(message string) error {
-	return fmt.Errorf("GLQL query failed: %s", strings.TrimSuffix(message, "."))
+	return fmt.Errorf("%w: %s", ErrQueryFailed, strings.TrimSuffix(message, "."))
 }
