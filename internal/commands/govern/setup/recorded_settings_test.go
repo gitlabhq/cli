@@ -185,7 +185,7 @@ func TestRunUninstall_DoesNotWarnAboutRecordedJobSettings(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "glab's hooks are also in")
 }
 
-func TestRunUninstall_UnreadableAgentSetupsWarnsAboutOtherSettings(t *testing.T) {
+func TestRunUninstall_UnreadableAgentSetupsFailsAboutOtherSettings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
@@ -195,14 +195,38 @@ func TestRunUninstall_UnreadableAgentSetupsWarnsAboutOtherSettings(t *testing.T)
 
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(b))
 	ios, _, _, stderr := cmdtest.TestIOStreams()
-	require.NoError(t, runUninstall(t.Context(), &options{io: ios, executor: expectNoLinuxJob(t), goos: "linux", yes: true}))
+	err := runUninstall(t.Context(), &options{io: ios, executor: expectNoLinuxJob(t), goos: "linux", yes: true})
 
+	require.ErrorContains(t, err, "settings files other than ~/claude-b/settings.json may still send session data")
+	require.ErrorContains(t, err, "with CLAUDE_CONFIG_DIR set to each configuration you used")
 	assertNoGlabHooks(t, b)
 	present, _ := claudehooks.AnyGlabHookPresent(readHooks(t, a))
 	assert.True(t, present, "a file that was not recorded readably is not found")
 	assert.Contains(t, stderr.String(), "could not read which Claude Code settings files setup wrote hooks to")
 	assert.Contains(t, stderr.String(), "may stay installed")
 	assert.NoDirExists(t, gaig.StateDir(), "the corrupt record is reset, as the setup error suggests")
+}
+
+func TestRunUninstall_UnreadableAgentSetupsAndSettingsFailsAboutOtherSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+	a := setUpClaudeConfig(t, filepath.Join(dir, "claude-a"))
+	b := filepath.Join(dir, "claude-b", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(b), 0o700))
+	require.NoError(t, os.WriteFile(b, []byte("{not json"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(gaig.StateDir(), "agent-setups.json"), []byte("{not json"), 0o600))
+
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(b))
+	ios, _, _, stderr := cmdtest.TestIOStreams()
+	err := runUninstall(t.Context(), &options{io: ios, executor: expectNoLinuxJob(t), goos: "linux", yes: true})
+
+	require.ErrorContains(t, err, "fix ~/claude-b/settings.json and run")
+	require.ErrorContains(t, err, "with CLAUDE_CONFIG_DIR set to each configuration you used")
+	assert.Empty(t, stderr.String(), "uninstall stops before the warnings")
+	present, _ := claudehooks.AnyGlabHookPresent(readHooks(t, a))
+	assert.True(t, present, "a file that was not recorded readably is not found")
+	assert.DirExists(t, gaig.StateDir(), "the records are kept for a retry")
 }
 
 func TestRunUninstall_FailedRemovalDoesNotStopTheRest(t *testing.T) {
