@@ -625,17 +625,26 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 			return gitlab.Unauthenticated{}, nil
 		}
 	case isOAuth2:
-		// If the refresh token can't be read but a usable access token is still
-		// present, fall through to access-token-only auth rather than failing
-		// the whole client build. Log the read failure (surfaced with DEBUG) so
-		// it is not lost; a hard error still occurs at refresh time when renewal
-		// is actually attempted.
-		refreshToken, refreshErr := cfg.Get(repoHost, "oauth2_refresh_token")
-		if refreshErr != nil {
-			if token == "" {
-				return nil, fmt.Errorf("failed to read the OAuth2 refresh token for %q: %w", repoHost, refreshErr)
+		isEnvironmentToken := slices.Contains(config.EnvKeyEquivalence("token"), tokenSource)
+
+		// GLAB_IS_OAUTH2 marks an environment token that a tool owns and uses
+		// without a refresh flow, so the stored login's refresh token is not
+		// paired with it. OAUTH_TOKEN alone still keeps the stored session.
+		var refreshToken string
+		if !isEnvironmentToken || !isEnvironmentOAuth2 {
+			var refreshErr error
+			// If the refresh token can't be read but a usable access token is still
+			// present, fall through to access-token-only auth rather than failing
+			// the whole client build. Log the read failure (surfaced with DEBUG) so
+			// it is not lost; a hard error still occurs at refresh time when renewal
+			// is actually attempted.
+			refreshToken, refreshErr = cfg.Get(repoHost, "oauth2_refresh_token")
+			if refreshErr != nil {
+				if token == "" {
+					return nil, fmt.Errorf("failed to read the OAuth2 refresh token for %q: %w", repoHost, refreshErr)
+				}
+				dbg.Debugf("failed to read oauth2_refresh_token for %q: %v", repoHost, refreshErr)
 			}
-			dbg.Debugf("failed to read oauth2_refresh_token for %q: %v", repoHost, refreshErr)
 		}
 		if refreshToken == "" {
 			if token == "" {
@@ -644,7 +653,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 
 			// The stored expiry belongs to the stored token, not one from the environment.
 			var expiry time.Time
-			if !slices.Contains(config.EnvKeyEquivalence("token"), tokenSource) {
+			if !isEnvironmentToken {
 				expiry = storedOAuth2Expiry(cfg, repoHost)
 			}
 

@@ -329,11 +329,18 @@ func TestNewClientFromConfig_AuthContextPrecedence(t *testing.T) {
 			expectedRefreshes: 1,
 		},
 		{
-			name: "explicit environment OAuth is preserved",
+			name: "explicit environment OAuth ignores the stored refresh token",
 			envVars: map[string]string{
 				"GITLAB_TOKEN":   "environment-oauth-token",
 				"GLAB_IS_OAUTH2": "true",
 			},
+			expectedAuthKey:       "Authorization",
+			expectedAuthValue:     "Bearer environment-oauth-token",
+			expectConfigUnchanged: true,
+		},
+		{
+			name:              "GLAB_IS_OAUTH2 without an environment token keeps stored OAuth",
+			envVars:           map[string]string{"GLAB_IS_OAUTH2": "true"},
 			expectedAuthKey:   "Authorization",
 			expectedAuthValue: "Bearer refreshed-access-token",
 			expectedRefreshes: 1,
@@ -844,6 +851,75 @@ func TestNewClientFromConfig_EnvTokenIgnoresStoredExpiry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "env-access-token", cred.Token)
 	assert.True(t, cred.Expiry.IsZero(), "the stored expiry is not the environment token's")
+}
+
+// An OAuth token from the environment marked with GLAB_IS_OAUTH2 is owned by
+// the tool that set it, so the user's stored login for the host must not be
+// paired with it.
+func TestNewClientFromConfig_EnvOAuth2TokenIgnoresStoredRefreshToken(t *testing.T) {
+	t.Cleanup(keyring.MockInit)
+
+	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GLAB_IS_OAUTH2", "GITLAB_HOST", "GLAB_USE_KEYRING", "USE_KEYRING"} {
+		t.Setenv(k, "")
+	}
+
+	// A stored expiry keeps the old code on the refresh path, so pairing shows up
+	// as a stored refresh token rather than as an expiry parse error.
+	storedLogin := func(host string) config.Config {
+		return config.NewFromString("hosts:\n  " + host + ":\n    is_oauth2: \"true\"\n    oauth2_refresh_token: stored-refresh-token\n    oauth2_expiry_date: \"2099-01-02T03:04:05Z\"\n")
+	}
+
+	tests := []struct {
+		name           string
+		host           string
+		tokenEnv       string
+		keyringRefresh bool
+		cfg            config.Config
+	}{
+		{
+			name:           "refresh token in the keyring, fresh config",
+			host:           "gitlab.com",
+			tokenEnv:       "GITLAB_TOKEN",
+			keyringRefresh: true,
+			cfg:            config.NewBlankConfig(),
+		},
+		{
+			name:     "refresh token in the config file",
+			host:     "gitlab.com",
+			tokenEnv: "OAUTH_TOKEN",
+			cfg:      storedLogin("gitlab.com"),
+		},
+		{
+			name:     "refresh token in the config file of another host",
+			host:     "gitlab.example.com",
+			tokenEnv: "GITLAB_ACCESS_TOKEN",
+			cfg:      storedLogin("gitlab.example.com"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keyring.MockInit()
+			if tt.keyringRefresh {
+				require.NoError(t, keyring.Set("glab:gitlab.com:oauth2_refresh_token", "", "stored-refresh-token"))
+			}
+			t.Setenv(tt.tokenEnv, "env-access-token")
+			t.Setenv("GLAB_IS_OAUTH2", "true")
+			t.Setenv("GITLAB_HOST", tt.host)
+
+			client, err := NewClientFromConfig(tt.host, tt.cfg, false, "ua")
+			require.NoError(t, err)
+
+			key, value, err := client.AuthSource().Header(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, gitlab.OAuthTokenHeaderName, key)
+			assert.Equal(t, "Bearer env-access-token", value)
+
+			cred, err := client.Credential(t.Context())
+			require.NoError(t, err)
+			assert.Empty(t, cred.RefreshToken)
+		})
+	}
 }
 
 func TestNewClientFromConfig_DoesNotRetryPostOnServerError(t *testing.T) {
