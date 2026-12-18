@@ -674,7 +674,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 	removeState := statePresent && !hooksUnreadable && pluginErr == nil
 	if !jobPresent && !hooksPresent && openCodePlugin == "" && len(agents) == 0 && !unreadable && !removeState {
 		if hooksUnreadable || pluginErr != nil || stateErr != nil {
-			return errors.Join(uninstallReadErrors(files, pluginErr, stateErr)...)
+			return errors.Join(uninstallReadErrors(files, recordedErr, pluginErr, stateErr)...)
 		}
 		forgetHookAgents()
 		snoozeOffer(opts)
@@ -682,8 +682,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		return nil
 	}
 	if recordedErr != nil {
-		// The records are removed with the rest, so this is the last chance to say so.
-		io.LogErrorf("warning: could not read which Claude Code settings files setup wrote hooks to, so only %s is cleaned. Hooks in settings files under other $CLAUDE_CONFIG_DIR values may stay installed; run uninstall with each value set to remove them: %v\n", files[0].display(), recordedErr)
+		io.LogErrorf("warning: could not read which Claude Code settings files setup wrote hooks to, so only %s is cleaned and hooks under other $CLAUDE_CONFIG_DIR values may stay installed: %v\n", files[0].display(), recordedErr)
 	}
 	for _, file := range files {
 		if file.err != nil {
@@ -770,7 +769,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		}
 		io.LogInfof("%s Local records of your agent sessions removed.\n", c.GreenCheck())
 	}
-	return errors.Join(errors.Join(removeErrs...), errors.Join(uninstallReadErrors(files, pluginErr, stateErr)...))
+	return errors.Join(errors.Join(removeErrs...), errors.Join(uninstallReadErrors(files, recordedErr, pluginErr, stateErr)...))
 }
 
 func sessionStatePresent() (bool, error) {
@@ -786,12 +785,15 @@ func sessionStatePresent() (bool, error) {
 
 // uninstallReadErrors reports what uninstall left in place because it could
 // not be read.
-func uninstallReadErrors(files []claudeSettingsFile, pluginErr, stateErr error) []error {
+func uninstallReadErrors(files []claudeSettingsFile, recordedErr, pluginErr, stateErr error) []error {
 	var errs []error
 	for _, file := range files {
 		if file.err != nil {
 			errs = append(errs, fmt.Errorf("the agent session hooks were not removed; fix %s and run 'glab minder setup --uninstall' again: %w", file.display(), file.err))
 		}
+	}
+	if recordedErr != nil {
+		errs = append(errs, fmt.Errorf("hooks in Claude Code settings files other than %s may still send session data; run 'glab minder setup --uninstall' with CLAUDE_CONFIG_DIR set to each configuration you used: %w", files[0].display(), recordedErr))
 	}
 	if pluginErr != nil {
 		errs = append(errs, fmt.Errorf("the OpenCode plugin may still be installed; fix it and run 'glab minder setup --uninstall' again: %w", pluginErr))
