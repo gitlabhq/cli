@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -61,7 +63,7 @@ func TestFileLock_CrossProcess(t *testing.T) {
 
 	start := time.Now()
 	lock, err := acquireLock(dir)
-	require.ErrorIs(t, err, errLockTimeout)
+	require.ErrorIs(t, err, ErrLockTimeout)
 	require.Nil(t, lock)
 	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
 
@@ -132,4 +134,30 @@ func shortenLockTimeout(t *testing.T, d time.Duration) func() {
 	restore := func() { lockTimeout = old }
 	t.Cleanup(restore)
 	return restore
+}
+
+func TestLockFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry.lock")
+
+	unlock, err := LockFile(path, 0)
+	require.NoError(t, err)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	start := time.Now()
+	_, err = LockFile(path, 100*time.Millisecond)
+	require.ErrorIs(t, err, ErrLockTimeout)
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+
+	_, err = LockFile(path, 0)
+	require.ErrorIs(t, err, ErrLockTimeout, "a zero timeout tries once")
+
+	unlock()
+	unlock2, err := LockFile(path, 0)
+	require.NoError(t, err, "the lock is free once released")
+	unlock2()
 }

@@ -532,6 +532,34 @@ func TestRunUninstall_HooksOnly(t *testing.T) {
 	assert.JSONEq(t, `"opus"`, string(raw["model"]))
 }
 
+func TestRunUninstall_OnlyTheSessionHooks(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GLAB_CONFIG_DIR", filepath.Join(dir, "glab"))
+	path := filepath.Join(dir, ".claude", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"model":"opus","hooks":{
+		"SessionStart":[{"hooks":[{"type":"command","command":"glab minder session start"}]}],
+		"SessionEnd":[{"hooks":[{"type":"command","command":"glab minder session end"}]}]
+	}}`), 0o644))
+
+	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
+	mExec.EXPECT().
+		ExecWithCombinedOutput(gomock.Any(), "systemctl", []string{"--user", "is-active", "--quiet", "glab-govern-audit-sync.timer"}, nil).
+		Return(nil, &exec.ExitError{})
+	ios, _, stdout, _ := cmdtest.TestIOStreams()
+	opts := &options{io: ios, yes: true, executor: mExec, goos: "linux", settingsPathOverride: path}
+
+	require.NoError(t, runUninstall(t.Context(), opts))
+	assert.NotContains(t, stdout.String(), "Nothing to uninstall")
+	assert.Contains(t, stdout.String(), "Hooks removed")
+
+	raw, err := claudehooks.LoadRawSettings(path)
+	require.NoError(t, err)
+	assert.NotContains(t, raw, "hooks")
+	assert.JSONEq(t, `"opus"`, string(raw["model"]))
+}
+
 func TestRunSetup_ReplacesHooksFromBeforeTheRename(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

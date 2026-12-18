@@ -57,6 +57,23 @@ const (
 	// until setup replaces them.
 	legacyStopHookArgs       = "govern audit sync --silent >/dev/null 2>&1 &"
 	legacySessionEndHookArgs = "govern audit sync --silent --complete >/dev/null 2>&1 &"
+
+	// sessionStartHookArgs records the session for the MCP headers helper.
+	// The hook runs in the foreground, so that the record exists before the
+	// helper reads it, and prints nothing, because SessionStart output is
+	// added to the model's context.
+	sessionStartHookArgs = "minder session start"
+
+	// sessionEndSessionHookArgs removes the record that the SessionStart
+	// hook wrote, if it still names the ending session. It is a separate
+	// SessionEnd entry from SessionEndHookCommand, which runs in the
+	// background.
+	sessionEndSessionHookArgs = "minder session end"
+
+	// legacySessionStartHookArgs and legacySessionEndSessionHookArgs are the
+	// session hooks' arguments under glab govern.
+	legacySessionStartHookArgs      = "govern session start"
+	legacySessionEndSessionHookArgs = "govern session end"
 )
 
 // glabHook is a hook that setup installs: glab with args, for event, in a
@@ -78,6 +95,13 @@ var policyHooks = []glabHook{
 	// not wait for a refresh.
 	{event: "SessionStart", matcher: "startup|resume|clear", args: PolicyFetchHookArgs},
 	{event: "PreToolUse", args: PolicyPreToolUseHookArgs},
+}
+
+// sessionHooks are the hooks that record the session for the MCP headers
+// helper. Uninstall removes them with glabHooks.
+var sessionHooks = []glabHook{
+	{event: "SessionStart", args: sessionStartHookArgs, legacyArgs: legacySessionStartHookArgs},
+	{event: "SessionEnd", args: sessionEndSessionHookArgs, legacyArgs: legacySessionEndSessionHookArgs},
 }
 
 // matches reports whether command runs glab, by any path, with the hook's
@@ -436,11 +460,12 @@ func GlabHookPresent(hooks map[string][]HookGroup, event string) bool {
 	return false
 }
 
-// AnyGlabHookPresent reports whether hooks has any of glab's hooks, current or
-// legacy, and whether one of them is a tool-call policy hook.
+// AnyGlabHookPresent reports whether hooks has any hook that RemoveGlabHooks
+// removes, current or legacy, and whether one of them is a tool-call policy
+// hook.
 func AnyGlabHookPresent(hooks map[string][]HookGroup) (bool, bool) {
 	present, policies := false, false
-	for _, h := range slices.Concat(glabHooks, policyHooks) {
+	for _, h := range slices.Concat(glabHooks, policyHooks, sessionHooks) {
 		if hookPresentFunc(hooks, h.event, h.matches) {
 			present = true
 			policies = policies || slices.Contains(policyHooks, h)
@@ -519,7 +544,7 @@ func countHooks(hooks map[string][]HookGroup, event string, match func(command s
 // changed.
 func RemoveGlabHooks(hooks map[string][]HookGroup) bool {
 	changed := false
-	for _, h := range slices.Concat(glabHooks, policyHooks) {
+	for _, h := range slices.Concat(glabHooks, policyHooks, sessionHooks) {
 		changed = removeHookFunc(hooks, h.event, h.matches) || changed
 	}
 	return changed

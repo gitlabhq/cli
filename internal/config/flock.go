@@ -24,19 +24,16 @@ const (
 // It is a var so tests can shorten it.
 var lockTimeout = 3 * time.Second
 
-// errLockTimeout signals that the lock could not be acquired within lockTimeout.
-var errLockTimeout = errors.New("timed out waiting for config lock")
-
 // fileLock is a cross-process advisory lock scoped to a config directory. The OS
 // releases it automatically when the process exits, so a crashed holder never
 // leaves a stale lock behind (no manual staleness detection required).
 type fileLock struct {
-	f *os.File
+	unlock func()
 }
 
 // acquireLock takes an exclusive cross-process lock for the config directory,
 // polling up to lockTimeout. An empty dir (in-memory config) returns a nil lock
-// and no error. On timeout it returns errLockTimeout so the caller can decide to
+// and no error. On timeout it returns ErrLockTimeout so the caller can decide to
 // proceed unlocked rather than fail.
 func acquireLock(dir string) (*fileLock, error) {
 	if dir == "" {
@@ -45,36 +42,52 @@ func acquireLock(dir string) (*fileLock, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
+	unlock, err := LockFile(filepath.Join(dir, lockFilename), lockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return &fileLock{unlock: unlock}, nil
+}
 
-	f, err := os.OpenFile(filepath.Join(dir, lockFilename), os.O_CREATE|os.O_RDWR, 0o600)
+// release unlocks and closes the lock file. A nil lock (in-memory config) is a
+// no-op.
+func (l *fileLock) release() {
+	if l == nil || l.unlock == nil {
+		return
+	}
+	l.unlock()
+}
+
+// ErrLockTimeout signals that LockFile could not take the lock in time.
+var ErrLockTimeout = errors.New("timed out waiting for lock")
+
+// LockFile takes an exclusive cross-process lock on the file at path,
+// creating it with mode 0600 if needed, and polls for up to timeout. A zero
+// or negative timeout tries once. The returned function releases the lock;
+// the OS also releases it when the process exits.
+func LockFile(path string, timeout time.Duration) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
 
-	deadline := time.Now().Add(lockTimeout)
+	deadline := time.Now().Add(timeout)
 	for {
 		locked, err := tryFlock(f)
 		if err != nil {
 			return nil, errors.Join(err, f.Close())
 		}
 		if locked {
-			return &fileLock{f: f}, nil
+			return func() {
+				funlock(f)
+				_ = f.Close()
+			}, nil
 		}
-		if time.Now().After(deadline) {
-			return nil, errors.Join(errLockTimeout, f.Close())
+		if !time.Now().Before(deadline) {
+			return nil, errors.Join(ErrLockTimeout, f.Close())
 		}
-		time.Sleep(lockPollInterval)
+		time.Sleep(min(lockPollInterval, time.Until(deadline)))
 	}
-}
-
-// release unlocks and closes the lock file. A nil lock (in-memory config) is a
-// no-op.
-func (l *fileLock) release() {
-	if l == nil || l.f == nil {
-		return
-	}
-	funlock(l.f)
-	_ = l.f.Close()
 }
 
 // withLock runs fn while holding the config-directory lock. If the lock cannot
