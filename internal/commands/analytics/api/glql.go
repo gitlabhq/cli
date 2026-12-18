@@ -19,6 +19,9 @@ var ErrUnavailable = errors.New("the GLQL API is not available on this GitLab in
 type Field struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
+	// Field is the underlying name of an aliased field, such as
+	// durationQuantile for a metric with the key p50.
+	Field string `json:"field"`
 }
 
 // Response is one page of results. Raw is the API's response as sent, for
