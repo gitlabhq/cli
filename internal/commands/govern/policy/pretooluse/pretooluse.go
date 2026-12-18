@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -22,7 +23,9 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/gaig"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policydecisions"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/policysnapshot"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/redact"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/toolcallmatcher"
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
@@ -43,6 +46,15 @@ const (
 
 	agentClaudeCode = "claude-code"
 	agentOpenCode   = "opencode"
+
+	// maxInputBytes keeps the command or file path recorded with a match
+	// short, because the audit event of the tool call itself carries its
+	// arguments.
+	maxInputBytes = 1024
+	// maxRedactedBytes bounds the text the hook redacts, so that a long
+	// command does not slow the call. It is far enough past maxInputBytes
+	// that a secret it cuts in half stays out of the record.
+	maxRedactedBytes = 32 * 1024
 )
 
 var fileOperations = map[string]string{
@@ -63,19 +75,48 @@ type options struct {
 }
 
 // request is a tool call read from an agent's hook event. toolName is the
-// agent's own name for the tool, for the messages.
+// agent's own name for the tool, for the messages. Only a Claude Code
+// request has event and input, which the hook records with each match.
 type request struct {
 	cwd        string
 	projectDir string
 	toolName   string
 	calls      []toolcallmatcher.Call
+	event      *hookEvent
+	input      string
+}
+
+// gitlabProject is the project whose policy snapshot the hook matched a call
+// against.
+type gitlabProject struct {
+	host string
+	path string
+}
+
+func (p gitlabProject) String() string {
+	return p.path
+}
+
+type decision struct {
+	req     *request
+	project gitlabProject
+	verdict toolcallmatcher.Verdict
 }
 
 type hookEvent struct {
+	SessionID     string          `json:"session_id"`
+	ToolUseID     string          `json:"tool_use_id"`
 	CWD           string          `json:"cwd"`
 	HookEventName string          `json:"hook_event_name"`
 	ToolName      string          `json:"tool_name"`
 	ToolInput     json.RawMessage `json:"tool_input"`
+}
+
+// toolCall is a call as the matcher reads it, with the command or file path
+// that the agent sent, which glab records with each match.
+type toolCall struct {
+	toolcallmatcher.Call
+	input string
 }
 
 type toolInput struct {
@@ -110,6 +151,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Long: heredoc.Docf(`
 			Read a Claude Code %[1]sPreToolUse%[1]s hook event from standard input, match the tool call against the AI tool-call policies in the snapshot that glab stores for the GitLab project, and print the decision in the format Claude Code reads. It makes no network call. The project is that of the folder the Claude Code session started in, so changing into another repository does not change the policies. When that folder has no GitLab project, or none of its remotes is on the host set by an environment variable such as %[1]sGITLAB_HOST%[1]s, the project is that of the event's working directory.
 
+			It records each policy that matches a Claude Code tool call, with the command or file path, secrets redacted and cut to 1 KB, in glab's configuration directory. %[1]sglab minder audit sync%[1]s uploads the records to GitLab as audit events.
+
 			- %[1]sPowerShell%[1]s calls are matched on the command as sent.
 			- %[1]sBash%[1]s and %[1]sMonitor%[1]s calls are matched on the command and on each simple command in it, with shell wrappers such as %[1]ssudo%[1]s, %[1]senv%[1]s, and %[1]sbash -c%[1]s removed.
 			- %[1]sRead%[1]s, %[1]sWrite%[1]s, %[1]sEdit%[1]s, %[1]sMultiEdit%[1]s, %[1]sNotebookEdit%[1]s, and %[1]sGrep%[1]s calls with a path are matched on the file path, made absolute, and with symbolic links resolved.
@@ -123,7 +166,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- %[1]sread%[1]s, %[1]swrite%[1]s, %[1]sedit%[1]s, and %[1]sgrep%[1]s calls with a path are matched like the Claude Code file tools.
 			- %[1]spatch%[1]s calls are matched on each file the patch adds (a write), updates (an edit), or deletes. A file it moves is also checked as a delete, and its new path as a write. The strictest decision applies.
 
-			OpenCode cannot ask you from this hook, so a policy that asks blocks the call in OpenCode, and the message says that it needs your confirmation.
+			OpenCode cannot ask you from this hook, so a policy that asks blocks the call in OpenCode, and the message says that it needs your confirmation. The command does not record the policies that match an OpenCode call.
 		`, "`") + text.ExperimentalString,
 		Example: heredoc.Doc(`
 			# Match a Bash command the way Claude Code calls the hook
@@ -168,25 +211,113 @@ func (o *options) run(ctx context.Context) error {
 		}
 	}()
 
-	output, err := o.decide(ctx)
+	d, err := o.decide(ctx)
 	if err != nil {
 		o.failOpen(err)
 		return nil
 	}
-	if output == nil {
+	if d == nil {
 		return nil
 	}
-	if err := o.io.PrintJSON(output); err != nil {
-		o.failOpen(fmt.Errorf("could not print the decision: %w", err))
+	if output := o.outputFor(d); output != nil {
+		if err := o.io.PrintJSON(output); err != nil {
+			o.failOpen(fmt.Errorf("could not print the decision: %w", err))
+		}
+	}
+	if d.req.event != nil {
+		record(d, time.Now())
 	}
 	return nil
 }
 
-// decide returns nil, and no error, when glab has no decision to report: for
-// another hook event, a call no rule reads, a folder without a GitLab project,
-// a project without a snapshot, or a call no policy decides.
+// outputFor returns nil when no policy decides the call. The outputs are
+// pointers, and a nil one in an interface is not nil.
+func (o *options) outputFor(d *decision) any {
+	if o.agent == agentOpenCode {
+		if output := openCodeOutputFor(d.req.toolName, d.verdict); output != nil {
+			return output
+		}
+		return nil
+	}
+	if output := outputFor(d.req.toolName, d.verdict); output != nil {
+		return output
+	}
+	return nil
+}
+
+// record runs after the decision is printed, and only logs its failures, so
+// that recording cannot change the decision.
+func record(d *decision, now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			dbg.Debugf("%s: could not record the policy matches: %v", logPrefix, r)
+		}
+	}()
+	if len(d.verdict.Matches) == 0 || len(d.req.calls) != 1 {
+		return
+	}
+	if err := policydecisions.Append(gaig.StateDir(), d.req.event.SessionID, recordsFor(d, now)); err != nil {
+		dbg.Debugf("%s: could not record the policy matches: %v", logPrefix, err)
+	}
+}
+
+func recordsFor(d *decision, now time.Time) []policydecisions.Record {
+	event, call := d.req.event, d.req.calls[0]
+	input, truncated := recordedInput(d.req.input)
+	// Without a tool use ID, the time tells calls apart, so that GitLab does
+	// not drop a match as a copy of another.
+	callID := cmp.Or(event.ToolUseID, strconv.FormatInt(now.UnixNano(), 10))
+	records := make([]policydecisions.Record, 0, len(d.verdict.Matches))
+	for _, match := range d.verdict.Matches {
+		records = append(records, policydecisions.Record{
+			EventID:           gaig.DeterministicUUID(fmt.Sprintf("policy-match:%s:%s:%d:%d", event.SessionID, callID, match.PolicyID, match.PolicyVersion)),
+			Time:              now.UTC(),
+			ToolUseID:         event.ToolUseID,
+			ToolName:          event.ToolName,
+			Target:            call.Target,
+			FileOperation:     call.FileOperation,
+			MCPServer:         call.MCPServer,
+			MCPTool:           call.MCPTool,
+			PolicyID:          match.PolicyID,
+			PolicyVersion:     match.PolicyVersion,
+			PolicyName:        match.PolicyName,
+			Mode:              match.Mode,
+			Action:            match.Action,
+			Decision:          match.Decision,
+			RuleIndex:         match.RuleIndex,
+			Input:             input,
+			InputTruncated:    truncated,
+			Host:              d.project.host,
+			PathWithNamespace: d.project.path,
+		})
+	}
+	return records
+}
+
+// recordedInput redacts before it cuts to maxInputBytes, because a secret
+// cut in half no longer matches the patterns that find it.
+func recordedInput(input string) (string, bool) {
+	input, cut := truncateBytes(input, maxRedactedBytes)
+	input, shortened := truncateBytes(redact.Secrets(input), maxInputBytes)
+	return input, cut || shortened
+}
+
+// truncateBytes cuts s to at most limit bytes without splitting a character.
+func truncateBytes(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
+}
+
+// decide returns nil, and no error, for another hook event, a call no rule
+// reads, a folder without a GitLab project, or a project without a snapshot.
 // That leaves the call to the agent's own permission rules.
-func (o *options) decide(ctx context.Context) (any, error) {
+func (o *options) decide(ctx context.Context) (*decision, error) {
 	var req *request
 	var err error
 	if o.agent == agentOpenCode {
@@ -209,18 +340,7 @@ func (o *options) decide(ctx context.Context) (any, error) {
 	for _, err := range skipped {
 		o.io.LogErrorf("%s: not enforcing part of the policy snapshot of %s: %s\n", logPrefix, project, text.SanitizeInline(err.Error()))
 	}
-	verdict := matcher.DecideAll(req.calls)
-	// The outputs are pointers, and a nil one in an interface is not nil.
-	if o.agent == agentOpenCode {
-		if output := openCodeOutputFor(req.toolName, verdict); output != nil {
-			return output, nil
-		}
-		return nil, nil
-	}
-	if output := outputFor(req.toolName, verdict); output != nil {
-		return output, nil
-	}
-	return nil, nil
+	return &decision{req: req, project: project, verdict: matcher.DecideAll(req.calls)}, nil
 }
 
 // readClaudeCodeRequest returns nil, and no error, for another hook event or
@@ -242,7 +362,7 @@ func (o *options) readClaudeCodeRequest() (*request, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	return &request{cwd: cwd, projectDir: o.projectDir, toolName: event.ToolName, calls: []toolcallmatcher.Call{call}}, nil
+	return &request{cwd: cwd, projectDir: o.projectDir, toolName: event.ToolName, calls: []toolcallmatcher.Call{call.Call}, event: &event, input: call.input}, nil
 }
 
 func workingDir(dir string) (string, error) {
@@ -261,35 +381,36 @@ func workingDir(dir string) (string, error) {
 // project glab has credentials for, or when glab stores no snapshot for the
 // project, which are the usual cases. It checks for any snapshot first, so
 // that without one the hook does not wait for git.
-func (o *options) snapshotFor(ctx context.Context, req *request) (*policysnapshot.Snapshot, string, error) {
+func (o *options) snapshotFor(ctx context.Context, req *request) (*policysnapshot.Snapshot, gitlabProject, error) {
 	stateDir := gaig.StateDir()
 	_, err := os.Stat(policysnapshot.Dir(stateDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		dbg.Debugf("%s: no policy snapshots: %v", logPrefix, err)
-		return nil, "", nil
+		return nil, gitlabProject{}, nil
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("could not read the policy snapshots: %w", err)
+		return nil, gitlabProject{}, fmt.Errorf("could not read the policy snapshots: %w", err)
 	}
-	host, project, err := o.projectFor(ctx, req.projectDir, req.cwd)
+	host, path, err := o.projectFor(ctx, req.projectDir, req.cwd)
 	if errors.Is(err, errNoProject) {
 		dbg.Debugf("%s: %v", logPrefix, err)
-		return nil, "", nil
+		return nil, gitlabProject{}, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, gitlabProject{}, err
 	}
-	path, err := policysnapshot.PathFor(stateDir, host, project)
+	project := gitlabProject{host: host, path: path}
+	snapshotPath, err := policysnapshot.PathFor(stateDir, host, path)
 	if err != nil {
 		return nil, project, err
 	}
-	snapshot, err := policysnapshot.Read(path)
+	snapshot, err := policysnapshot.Read(snapshotPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		dbg.Debugf("%s: no policy snapshot for %s on %s", logPrefix, project, host)
+		dbg.Debugf("%s: no policy snapshot for %s on %s", logPrefix, path, host)
 		return nil, project, nil
 	}
 	if err != nil {
-		return nil, project, fmt.Errorf("%s: %w", path, err)
+		return nil, project, fmt.Errorf("%s: %w", snapshotPath, err)
 	}
 	return snapshot, project, nil
 }
@@ -348,28 +469,29 @@ func readEvent(r io.Reader) (hookEvent, error) {
 }
 
 // callFor reports false for a call no rule reads, so the agent's own
-// permission rules decide it.
-func callFor(event hookEvent, cwd string) (toolcallmatcher.Call, bool, error) {
+// permission rules decide it. glab records no MCP tool input, which can hold
+// anything the agent passes to the server.
+func callFor(event hookEvent, cwd string) (toolCall, bool, error) {
 	if server, tool, ok := mcpTool(event.ToolName); ok {
 		input, err := compactJSON(event.ToolInput)
 		if err != nil {
-			return toolcallmatcher.Call{}, false, err
+			return toolCall{}, false, err
 		}
-		return toolcallmatcher.Call{Target: toolcallmatcher.TargetMCP, MCPServer: server, MCPTool: tool, MCPInput: input}, true, nil
+		return toolCall{Call: toolcallmatcher.Call{Target: toolcallmatcher.TargetMCP, MCPServer: server, MCPTool: tool, MCPInput: input}}, true, nil
 	}
 
 	operation, isFileTool := fileOperations[event.ToolName]
 	if (!isCommandTool(event.ToolName) && !isFileTool) || len(event.ToolInput) == 0 {
-		return toolcallmatcher.Call{}, false, nil
+		return toolCall{}, false, nil
 	}
 	var fields toolInput
 	if err := json.Unmarshal(event.ToolInput, &fields); err != nil {
-		return toolcallmatcher.Call{}, false, fmt.Errorf("could not parse the %s tool input: %w", event.ToolName, err)
+		return toolCall{}, false, fmt.Errorf("could not parse the %s tool input: %w", event.ToolName, err)
 	}
 
 	if isCommandTool(event.ToolName) {
 		if fields.Command == "" {
-			return toolcallmatcher.Call{}, false, nil
+			return toolCall{}, false, nil
 		}
 		// The forms follow POSIX shell syntax, which would read a PowerShell
 		// escape as a command substitution and deny a harmless command.
@@ -377,16 +499,22 @@ func callFor(event hookEvent, cwd string) (toolcallmatcher.Call, bool, error) {
 		if event.ToolName != powerShellTool {
 			commands = toolcallmatcher.CommandForms(fields.Command)
 		}
-		return toolcallmatcher.Call{Target: toolcallmatcher.TargetCommand, Commands: commands}, true, nil
+		return toolCall{
+			Call:  toolcallmatcher.Call{Target: toolcallmatcher.TargetCommand, Commands: commands},
+			input: fields.Command,
+		}, true, nil
 	}
 	filePath := cmp.Or(fields.FilePath, fields.NotebookPath, fields.Path)
 	if filePath == "" {
-		return toolcallmatcher.Call{}, false, nil
+		return toolCall{}, false, nil
 	}
-	return toolcallmatcher.Call{
-		Target:        toolcallmatcher.TargetFile,
-		FileOperation: operation,
-		FilePaths:     toolcallmatcher.FilePathForms(filePath, cwd),
+	return toolCall{
+		Call: toolcallmatcher.Call{
+			Target:        toolcallmatcher.TargetFile,
+			FileOperation: operation,
+			FilePaths:     toolcallmatcher.FilePathForms(filePath, cwd),
+		},
+		input: filePath,
 	}, true, nil
 }
 
