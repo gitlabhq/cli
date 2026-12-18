@@ -84,7 +84,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			Safe to run multiple times: existing hooks are not duplicated, and an existing fallback periodic sync job is replaced. Run %[1]sglab minder doctor%[1]s afterwards to verify the setup.
 
-			Run %[1]sglab minder setup --uninstall%[1]s to remove everything setup installed: the hooks, the OpenCode plugin, the fallback periodic sync job, and Codex and Cursor session syncing. It also removes glab's local records of your agent sessions and forgets the agents you set up and when, so the next setup starts with Claude Code again. Other hooks and settings in Claude Code's %[1]ssettings.json%[1]s, and other OpenCode plugins, are left unchanged.
+			Run %[1]sglab minder setup --uninstall%[1]s to remove everything setup installed: the hooks, the OpenCode plugin, the fallback periodic sync job, and Codex and Cursor session syncing. It also removes glab's local records of your agent sessions and forgets the agents you set up and when, so the next setup starts with Claude Code again. Other hooks and settings in Claude Code's %[1]ssettings.json%[1]s, and other OpenCode plugins, are left unchanged. Uninstall removes glab's hooks from the Claude Code settings file in use and from every one that setup recorded writing them to, including those under other %[1]s$CLAUDE_CONFIG_DIR%[1]s values. An earlier glab version did not record the files, so hooks it wrote under another %[1]s$CLAUDE_CONFIG_DIR%[1]s are found only when you run uninstall with that value set.
 
 			Setup and uninstall are for a person to confirm. When glab detects that a coding agent runs glab, setup and uninstall refuse to run, with or without %[1]s--yes%[1]s, and the user must run them in their own terminal. glab detects agents from the environment variables they set, so glab does not detect an agent that sets no variables.
 
@@ -212,6 +212,17 @@ func (s uploadScope) setups(recorded fallbacksync.AgentSetups, now time.Time) fa
 	return setups
 }
 
+func withClaudeSettings(setups fallbacksync.AgentSetups, path string) fallbacksync.AgentSetups {
+	setup := setups["claude-code"]
+	path = filepath.Clean(path)
+	if slices.ContainsFunc(setup.ClaudeSettings, func(recorded string) bool { return sameFile(recorded, path) }) {
+		return setups
+	}
+	setup.ClaudeSettings = append(slices.Clone(setup.ClaudeSettings), path)
+	setups["claude-code"] = setup
+	return setups
+}
+
 // isNew reports whether a setup recording s sets up agent for the first time.
 func (s uploadScope) isNew(recorded fallbacksync.AgentSetups, agent string) bool {
 	_, earlier := recorded[agent]
@@ -288,10 +299,10 @@ func setupPrompt(goos, settings string, noFallbackSync bool, p plan) string {
 	return prompt + ".\n\nDo you wish to continue?"
 }
 
-// uninstallPrompt describes what uninstall removes. settings is the
-// settings file that holds glab's hooks, or "" if it holds none, policyHooks
-// is whether they include the tool-call policy hooks, and openCodePlugin is
-// the OpenCode plugin glab installed, or "".
+// uninstallPrompt describes what uninstall removes. settings names the files
+// that hold glab's hooks, or is "" if none do, policyHooks is whether they
+// include the tool-call policy hooks, and openCodePlugin is the OpenCode
+// plugin glab installed, or "".
 func uninstallPrompt(settings string, policyHooks bool, openCodePlugin string, job bool, agents []string, sessionState bool) string {
 	var items []string
 	switch {
@@ -408,9 +419,17 @@ func runSetup(ctx context.Context, opts *options) error {
 			return fmt.Errorf("failed to record how far your Cursor sessions go: %w", err)
 		}
 	}
+	setups := p.uploads.setups(p.recorded, time.Now())
+	if p.claudeHooks {
+		path, err := settingsPath(opts)
+		if err != nil {
+			return err
+		}
+		setups = withClaudeSettings(setups, path)
+	}
 	// Recorded before anything is installed, so that no hook uploads more
 	// than the user just agreed to.
-	if err := fallbacksync.SetAgentSetups(p.uploads.setups(p.recorded, time.Now())); err != nil {
+	if err := fallbacksync.SetAgentSetups(setups); err != nil {
 		return fmt.Errorf("failed to record when the agents were set up: %w", err)
 	}
 
@@ -582,6 +601,44 @@ func setupPlan(opts *options, hookAgents, discovered []string) (plan, error) {
 	return p, nil
 }
 
+type claudeSettingsFile struct {
+	path        string
+	present     bool
+	policyHooks bool
+	err         error
+}
+
+func (f claudeSettingsFile) display() string {
+	if f.path == "" {
+		return "~/" + claudehooks.SettingsFile
+	}
+	return claudehooks.DisplayPath(f.path)
+}
+
+// claudeSettingsFiles also returns the error from reading the recorded files,
+// in which case only the settings file in use is listed.
+func claudeSettingsFiles(opts *options) ([]claudeSettingsFile, error) {
+	path, pathErr := settingsPath(opts)
+	if pathErr != nil {
+		path = ""
+	}
+	present, policyHooks, err := claudeHooksInstalled(opts)
+	files := []claudeSettingsFile{{path: path, present: present, policyHooks: policyHooks, err: err}}
+
+	recorded, err := fallbacksync.ReadAgentSetups()
+	if err != nil {
+		return files, err
+	}
+	for _, path := range recorded["claude-code"].ClaudeSettings {
+		if slices.ContainsFunc(files, func(file claudeSettingsFile) bool { return sameFile(file.path, path) }) {
+			continue
+		}
+		present, policyHooks, err := glabHooksIn(path)
+		files = append(files, claudeSettingsFile{path: path, present: present, policyHooks: policyHooks, err: err})
+	}
+	return files, nil
+}
+
 func runUninstall(ctx context.Context, opts *options) error {
 	io := opts.io
 	c := io.Color()
@@ -604,25 +661,34 @@ func runUninstall(ctx context.Context, opts *options) error {
 	if jobPresent {
 		jobConfigDir, jobConfigKnown = installedJobConfigDir(ctx, opts, home)
 	}
-	// An unreadable settings file must not block removing the rest, but the
-	// user is told before confirming that its hooks will stay.
-	hooksPresent, policyHooks, hooksErr := claudeHooksInstalled(opts)
+	// Unreadable settings files must not block removing the rest, but the
+	// user is told before confirming which hooks will stay.
+	files, recordedErr := claudeSettingsFiles(opts)
+	hooksPresent := slices.ContainsFunc(files, func(file claudeSettingsFile) bool { return file.present })
+	policyHooks := slices.ContainsFunc(files, func(file claudeSettingsFile) bool { return file.policyHooks })
+	hooksUnreadable := slices.ContainsFunc(files, func(file claudeSettingsFile) bool { return file.err != nil })
 	openCodePlugin, pluginErr := installedOpenCodePlugin()
 	statePresent, stateErr := sessionStatePresent()
 	// Hooks or a plugin that could not be read stay installed and would write
 	// new records, so the records are kept for a later uninstall to remove.
-	removeState := statePresent && hooksErr == nil && pluginErr == nil
+	removeState := statePresent && !hooksUnreadable && pluginErr == nil
 	if !jobPresent && !hooksPresent && openCodePlugin == "" && len(agents) == 0 && !unreadable && !removeState {
-		if hooksErr != nil || pluginErr != nil || stateErr != nil {
-			return errors.Join(uninstallReadErrors(opts, hooksErr, pluginErr, stateErr)...)
+		if hooksUnreadable || pluginErr != nil || stateErr != nil {
+			return errors.Join(uninstallReadErrors(files, pluginErr, stateErr)...)
 		}
 		forgetHookAgents()
 		snoozeOffer(opts)
 		io.LogInfo("Nothing to uninstall: no hooks, OpenCode plugin, or fallback periodic sync job found.")
 		return nil
 	}
-	if hooksErr != nil {
-		io.LogErrorf("warning: could not read %s, so its hooks will not be removed: %v\n", settingsDisplay(opts), hooksErr)
+	if recordedErr != nil {
+		// The records are removed with the rest, so this is the last chance to say so.
+		io.LogErrorf("warning: could not read which Claude Code settings files setup wrote hooks to, so only %s is cleaned. Hooks in settings files under other $CLAUDE_CONFIG_DIR values may stay installed; run uninstall with each value set to remove them: %v\n", files[0].display(), recordedErr)
+	}
+	for _, file := range files {
+		if file.err != nil {
+			io.LogErrorf("warning: could not read %s, so its hooks will not be removed: %v\n", file.display(), file.err)
+		}
 	}
 	if pluginErr != nil {
 		io.LogErrorf("warning: could not check for the OpenCode plugin, so it will not be removed: %v\n", pluginErr)
@@ -631,7 +697,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		io.LogErrorf("warning: could not check glab's local records of your agent sessions, so they will not be removed: %v\n", stateErr)
 	}
 
-	confirmed, err := confirm(ctx, opts, uninstallPrompt(hooksSettings(hooksPresent, opts), policyHooks, openCodePlugin, jobPresent, agents, removeState))
+	confirmed, err := confirm(ctx, opts, uninstallPrompt(hooksSettings(files), policyHooks, openCodePlugin, jobPresent, agents, removeState))
 	if err != nil {
 		return err
 	}
@@ -673,20 +739,25 @@ func runUninstall(ctx context.Context, opts *options) error {
 		case removed:
 			io.LogInfof("%s Fallback periodic sync removed.\n", c.GreenCheck())
 			if jobConfigKnown {
-				warnJobConfigHooks(opts, home, jobConfigDir)
+				warnJobConfigHooks(opts, home, jobConfigDir, files)
 			}
 		default:
 			io.LogInfo("No fallback periodic sync job found.")
 		}
 	}
 
-	if hooksPresent {
-		removed, err := removeClaudeHooks(opts)
+	var removeErrs []error
+	for _, file := range files {
+		if !file.present {
+			continue
+		}
+		removed, err := removeClaudeHooksAt(file.path)
 		switch {
 		case err != nil:
-			return fmt.Errorf("failed to remove agent session hooks: %w", err)
+			removeErrs = append(removeErrs, fmt.Errorf("failed to remove agent session hooks: %s: %w", file.display(), err))
+			removeState = false
 		case removed:
-			io.LogInfof("%s Hooks removed from %s\n", c.GreenCheck(), settingsDisplay(opts))
+			io.LogInfof("%s Hooks removed from %s\n", c.GreenCheck(), file.display())
 		default:
 			io.LogInfo("No agent session hooks found.")
 		}
@@ -699,7 +770,7 @@ func runUninstall(ctx context.Context, opts *options) error {
 		}
 		io.LogInfof("%s Local records of your agent sessions removed.\n", c.GreenCheck())
 	}
-	return errors.Join(uninstallReadErrors(opts, hooksErr, pluginErr, stateErr)...)
+	return errors.Join(errors.Join(removeErrs...), errors.Join(uninstallReadErrors(files, pluginErr, stateErr)...))
 }
 
 func sessionStatePresent() (bool, error) {
@@ -715,10 +786,12 @@ func sessionStatePresent() (bool, error) {
 
 // uninstallReadErrors reports what uninstall left in place because it could
 // not be read.
-func uninstallReadErrors(opts *options, hooksErr, pluginErr, stateErr error) []error {
+func uninstallReadErrors(files []claudeSettingsFile, pluginErr, stateErr error) []error {
 	var errs []error
-	if hooksErr != nil {
-		errs = append(errs, fmt.Errorf("the agent session hooks were not removed; fix %s and run 'glab minder setup --uninstall' again: %w", settingsDisplay(opts), hooksErr))
+	for _, file := range files {
+		if file.err != nil {
+			errs = append(errs, fmt.Errorf("the agent session hooks were not removed; fix %s and run 'glab minder setup --uninstall' again: %w", file.display(), file.err))
+		}
 	}
 	if pluginErr != nil {
 		errs = append(errs, fmt.Errorf("the OpenCode plugin may still be installed; fix it and run 'glab minder setup --uninstall' again: %w", pluginErr))
@@ -776,15 +849,12 @@ func installedJobConfigDir(ctx context.Context, opts *options, home string) (str
 
 // warnJobConfigHooks warns, after the fallback job is removed, that glab's
 // hooks are still in the Claude Code configuration the job was set up for,
-// when that is not the one this command changed.
-func warnJobConfigHooks(opts *options, home, jobConfigDir string) {
-	current, err := settingsPath(opts)
-	if err != nil {
-		dbg.Debugf("could not tell which Claude Code settings this command changed: %v", err)
-		return
-	}
+// when that is not one of the files this command removes.
+func warnJobConfigHooks(opts *options, home, jobConfigDir string, files []claudeSettingsFile) {
 	jobSettings := configSettings(home, jobConfigDir)
-	if sameFile(current, jobSettings) {
+	if slices.ContainsFunc(files, func(file claudeSettingsFile) bool {
+		return file.present && file.err == nil && sameFile(file.path, jobSettings)
+	}) {
 		return
 	}
 	present, _, err := glabHooksIn(jobSettings)
@@ -878,11 +948,14 @@ func jobMayBePresent(ctx context.Context, opts *options, home string) bool {
 	return state.Loaded
 }
 
-func hooksSettings(present bool, opts *options) string {
-	if !present {
-		return ""
+func hooksSettings(files []claudeSettingsFile) string {
+	var settings []string
+	for _, file := range files {
+		if file.present {
+			settings = append(settings, file.display())
+		}
 	}
-	return settingsDisplay(opts)
+	return gaig.JoinAnd(settings)
 }
 
 func settingsPath(opts *options) (string, error) {
@@ -935,12 +1008,7 @@ func installClaudeHooks(opts *options) error {
 	return claudehooks.WriteSettings(path, raw)
 }
 
-func removeClaudeHooks(opts *options) (bool, error) {
-	path, err := settingsPath(opts)
-	if err != nil {
-		return false, err
-	}
-
+func removeClaudeHooksAt(path string) (bool, error) {
 	raw, err := claudehooks.LoadRawSettings(path)
 	if err != nil {
 		return false, err
