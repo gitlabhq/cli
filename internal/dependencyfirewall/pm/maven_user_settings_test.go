@@ -584,7 +584,26 @@ func TestRunWarnsWhenTheCallersSettingsAreDropped(t *testing.T) {
 		Args:      []string{"-s", userPath, "verify"},
 	}))
 
-	assert.Contains(t, stderr.String(), fmt.Sprintf("warning: could not merge the Dependency Firewall proxy into the Maven settings at %q,", userPath))
+	assert.Equal(t, 1, strings.Count(stderr.String(), fmt.Sprintf("warning: could not merge the Dependency Firewall proxy into the Maven settings at %q,", userPath)))
+}
+
+func TestRunStopsAtAMissingSettingsFileWithoutWarning(t *testing.T) {
+	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	t.Setenv("MAVEN_ARGS", "")
+	missing := filepath.Join(t.TempDir(), "missing.xml")
+	ios, _, _, stderr := cmdtest.TestIOStreams()
+
+	err := Run(t.Context(), mavenWithoutInstall(t), RunOptions{
+		IO:        ios,
+		Executor:  &fakeExecutor{},
+		BaseDir:   t.TempDir(),
+		ProjectID: "group/proj",
+		Args:      []string{"-s", missing, "verify"},
+	})
+
+	require.ErrorContains(t, err, "doesn't exist")
+	assert.NotContains(t, stderr.String(), missingSettingsWarning(missing), "mvn doesn't run, so it doesn't run with the firewall's settings either")
 }
 
 // TestMavenProjectBaseDirectory pins that .mvn/maven.config is read from the

@@ -34,13 +34,15 @@ func TestBuildJobEnvPointsGroupVariablesAtTheirListeners(t *testing.T) {
 
 	want := map[string]string{
 		"HTTPS_PROXY": def, "HTTP_PROXY": def, "https_proxy": def, "http_proxy": def,
-		// npm, pnpm and Yarn Classic read npm_config_* in any case, so the
+		// npm, pnpm 10 and Yarn Classic read npm_config_* in any case, so the
 		// lowercase ones Yarn's routing sets share npm's listener.
 		"NPM_CONFIG_PROXY": groups["npm"], "NPM_CONFIG_HTTPS_PROXY": groups["npm"],
 		"npm_config_proxy": groups["npm"], "npm_config_https_proxy": groups["npm"],
 		"YARN_HTTPS_PROXY": groups["yarn"], "YARN_HTTP_PROXY": groups["yarn"],
 		"PIP_PROXY":        groups["pip"],
 		"CARGO_HTTP_PROXY": groups["cargo"],
+		// pnpm 11 reads only PNPM_CONFIG_*, which no group owns.
+		"PNPM_CONFIG_HTTPS_PROXY": def,
 	}
 	for k, v := range want {
 		assert.Equal(t, v, m[k], k)
@@ -48,7 +50,7 @@ func TestBuildJobEnvPointsGroupVariablesAtTheirListeners(t *testing.T) {
 	// Routing variables that aren't proxy URLs, such as npm's noproxy pin,
 	// keep the value they have without group listeners.
 	ungrouped := envMap(t, BuildJobEnv(def, nil, "/state/ca-bundle.pem", "", nil))
-	for _, k := range []string{"NPM_CONFIG_NOPROXY", "npm_config_noproxy"} {
+	for _, k := range []string{"NPM_CONFIG_NOPROXY", "npm_config_noproxy", "PNPM_CONFIG_NOPROXY", "PNPM_CONFIG_NO_PROXY"} {
 		assert.Equal(t, ungrouped[k], m[k], k)
 		assert.NotEmpty(t, m[k], k)
 	}

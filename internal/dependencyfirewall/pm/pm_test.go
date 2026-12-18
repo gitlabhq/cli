@@ -319,18 +319,22 @@ func TestRunPassesRunInputsToSetup(t *testing.T) {
 	exec := &fakeExecutor{}
 	m := &sidecarManager{PackageManager: NPM()}
 
+	dir := t.TempDir()
 	err := Run(t.Context(), m, RunOptions{
-		IO: ios, Executor: exec, BaseDir: t.TempDir(), ProjectID: "group/proj", Args: []string{"install"},
+		IO: ios, Executor: exec, BaseDir: dir, ProjectID: "group/proj", Args: []string{"install"},
 	})
 	require.NoError(t, err)
 
 	assert.Equal(t, "/bin/npm", m.in.bin)
 	assert.Equal(t, "group/proj", m.in.projectID)
+	assert.Equal(t, dir, m.in.dir)
+	assert.Equal(t, []string{"install"}, m.in.args)
 	assert.Same(t, exec, m.in.exec)
 	assert.Same(t, ios, m.in.io)
 	assert.NotNil(t, m.in.checker)
 	assert.Equal(t, "inherited", lookupEnv(m.in.parent, "GLAB_DF_TEST_PARENT"))
 	assert.Equal(t, lookupEnv(exec.env, "NODE_EXTRA_CA_CERTS"), m.in.caPath)
+	assert.Equal(t, exec.env, m.in.childEnv(), "Setup sees the child's environment when it adds nothing")
 }
 
 func TestRunRecordsSetupVerdicts(t *testing.T) {

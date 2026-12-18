@@ -15,13 +15,6 @@ func NPM() PackageManager { return npmManager{name: "npm", binary: "npm", npm: t
 // Npx returns npm run as npx, which is npm exec.
 func Npx() PackageManager { return npmManager{name: "npm", binary: "npx", npm: true} }
 
-// Pnpm returns the pnpm package manager. pnpm honors HTTPS_PROXY and
-// NODE_EXTRA_CA_CERTS the same as npm.
-func Pnpm() PackageManager { return npmManager{name: "pnpm", binary: "pnpm"} }
-
-// Pnpx returns pnpm run as pnpx, which is pnpm dlx.
-func Pnpx() PackageManager { return npmManager{name: "pnpm", binary: "pnpx"} }
-
 func (m npmManager) Name() string   { return m.name }
 func (m npmManager) Binary() string { return m.binary }
 

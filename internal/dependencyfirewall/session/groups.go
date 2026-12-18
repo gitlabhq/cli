@@ -40,9 +40,11 @@ type proxyGroup struct {
 
 const mavenGroup = "maven"
 
-// proxyGroups lists the families. npm, pnpm, node-gyp under npm and Yarn
+// proxyGroups lists the families. npm, pnpm 10, node-gyp under npm and Yarn
 // Classic's fallback all read npm_config_* in any case, so those variables
-// share one listener whichever manager's routing sets them.
+// share one listener whichever manager's routing sets them. pnpm 11 and later
+// read only PNPM_CONFIG_*, which no group owns, so they use the default
+// listener.
 func proxyGroups() []proxyGroup {
 	return []proxyGroup{
 		{name: "npm", manager: pm.NPM(), owns: func(k string) bool { return hasPrefixFold(k, "npm_config_") }},

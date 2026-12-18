@@ -94,8 +94,11 @@ func OwnProxyHelpNote(manager PackageManager) string {
 // PlainHTTPUsesHTTPSProxy reports whether manager sends plain-HTTP requests
 // through HTTPS_PROXY ahead of HTTP_PROXY, as npm and pnpm do.
 func PlainHTTPUsesHTTPSProxy(manager PackageManager) bool {
-	_, ok := manager.(npmManager)
-	return ok
+	switch manager.(type) {
+	case npmManager, pnpmManager:
+		return true
+	}
+	return false
 }
 
 // upstreamProxyOptions returns the proxy options that send the inspection

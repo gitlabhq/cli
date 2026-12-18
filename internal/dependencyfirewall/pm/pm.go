@@ -119,7 +119,13 @@ type warnManager interface {
 }
 
 type setupInput struct {
-	parent      []string // the environment the child would otherwise inherit
+	parent []string // the environment the child would otherwise inherit
+	// childEnv builds the child's environment without Setup's additions, for
+	// commands Setup runs. It is built on demand because CATrustEnviron can
+	// write files and warn.
+	childEnv    func() []string
+	dir         string   // the working directory the child runs in
+	args        []string // the arguments the child receives, after any argsRewriter
 	caPath      string
 	bin         string // the manager binary's path from LookPath
 	exec        Executor
@@ -194,8 +200,25 @@ func proxyEnviron(parent []string, proxyURL string, managerKeys ...string) []str
 	// on a green job. Through the proxy, a plaintext fetch is checked against
 	// policy like any other.
 	// Manager-specific routing variables are re-added by the manager's
-	// Environment, appended by Run after this call.
+	// Environment, appended by childEnviron after this call.
 	return append(env, "HTTP_PROXY="+proxyURL, "HTTPS_PROXY="+proxyURL)
+}
+
+// childEnviron builds the package manager's environment from parent: the
+// inspection proxy, the manager's Environment plus extra, and its CA trust.
+func childEnviron(parent []string, manager PackageManager, proxyURL, caPath string, extra []string) []string {
+	managerEnv := append(manager.Environment(proxyURL), extra...)
+	trustEnv := manager.CATrustEnviron(caPath)
+	// Strip the manager's routing and CA keys from the inherited env in any
+	// case, so an old value or another spelling can't outrank the manager's
+	// values, which are re-appended immediately below.
+	env := proxyEnviron(parent, proxyURL, append(envKeys(managerEnv), envKeys(trustEnv)...)...)
+	env = append(env, managerEnv...)
+	env = append(env, trustEnv...)
+	// Collapse duplicate keys (last wins) so the proxy/CA-trust values we
+	// append override any conflicting entry inherited from the parent
+	// environment, regardless of how the child runtime parses envp.
+	return dedupEnv(env)
 }
 
 // envKeys returns the KEY names from a "KEY=value" environment slice.
@@ -502,6 +525,9 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 	if s, ok := manager.(setupManager); ok {
 		setup, err = s.Setup(ctx, setupInput{
 			parent:      os.Environ(),
+			childEnv:    func() []string { return childEnviron(os.Environ(), manager, proxyURL, caPath, nil) },
+			dir:         opts.BaseDir,
+			args:        args,
 			caPath:      caPath,
 			bin:         binPath,
 			exec:        opts.Executor,
@@ -516,19 +542,7 @@ func Run(ctx context.Context, manager PackageManager, opts RunOptions) error {
 		stopSetup = sync.OnceFunc(setup.stop)
 		defer stopSetup()
 	}
-
-	managerEnv := append(manager.Environment(proxyURL), setup.env...)
-	trustEnv := manager.CATrustEnviron(caPath)
-	// Strip the manager's routing and CA keys from the inherited env in any
-	// case, so an old value or another spelling can't outrank the manager's
-	// values, which are re-appended immediately below.
-	env := proxyEnviron(os.Environ(), proxyURL, append(envKeys(managerEnv), envKeys(trustEnv)...)...)
-	env = append(env, managerEnv...)
-	env = append(env, trustEnv...)
-	// Collapse duplicate keys (last wins) so the proxy/CA-trust values we
-	// append override any conflicting entry inherited from the parent
-	// environment, regardless of how the child runtime parses envp.
-	env = dedupEnv(env)
+	env := childEnviron(os.Environ(), manager, proxyURL, caPath, setup.env)
 
 	var pinned []string
 	if pinner, ok := manager.(argsPinner); ok {
