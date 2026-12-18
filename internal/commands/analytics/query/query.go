@@ -1,13 +1,16 @@
 package query
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -24,6 +27,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 	"gitlab.com/gitlab-org/cli/internal/tableprinter"
 	"gitlab.com/gitlab-org/cli/internal/text"
+	"gitlab.com/gitlab-org/cli/internal/utils"
 )
 
 type options struct {
@@ -57,7 +61,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 			The query runs in the group from %[1]s--group%[1]s, the project from %[1]s--repo%[1]s, or the current project, unless the block sets %[1]sproject%[1]s or %[1]sgroup%[1]s. A project or group named in the query itself takes precedence.
 
-			Prints the first page of results, up to 100 rows. %[1]s--output json%[1]s prints the API response unchanged.
+			Prints the first page of results, up to 100 rows. %[1]s--output json%[1]s prints the API response unchanged. In a terminal, rates, durations and nested values are formatted for reading; piped output keeps the raw values.
 
 			For the query syntax, see https://docs.gitlab.com/user/glql/.
 		`, "`") + text.ExperimentalString,
@@ -202,14 +206,14 @@ func (o *options) run(ctx context.Context) error {
 		return o.io.PrintJSON(result.Raw)
 	}
 
-	o.io.LogInfo(renderTable(result))
+	o.io.LogInfo(renderTable(result, o.io.IsOutputTTY()))
 	if int(result.Count) > len(result.Nodes) && o.io.IsOutputTTY() {
 		o.io.LogErrorf("Showing %d of %d rows.\n", len(result.Nodes), result.Count)
 	}
 	return nil
 }
 
-func renderTable(result *analyticsapi.Response) string {
+func renderTable(result *analyticsapi.Response, isTTY bool) string {
 	if len(result.Nodes) == 0 {
 		return "No results."
 	}
@@ -224,14 +228,17 @@ func renderTable(result *analyticsapi.Response) string {
 	for _, node := range result.Nodes {
 		row := make([]any, len(result.Fields))
 		for i, f := range result.Fields {
-			row[i] = formatValue(node[f.Key])
+			row[i] = formatValue(f, node[f.Key], isTTY)
 		}
 		table.AddRow(row...)
 	}
 	return strings.TrimSuffix(table.String(), "\n")
 }
 
-func formatValue(v any) string {
+// formatValue renders one table cell. In a terminal, rates, durations and
+// nested objects read better formatted; piped output keeps the raw values.
+func formatValue(f analyticsapi.Field, v any, isTTY bool) string {
+	name := cmp.Or(f.Field, f.Key)
 	switch v := v.(type) {
 	case nil:
 		return ""
@@ -240,12 +247,66 @@ func formatValue(v any) string {
 	case bool:
 		return strconv.FormatBool(v)
 	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	default:
-		b, err := json.Marshal(v) //nolint:forbidigo // renders one table cell, not stdout
-		if err != nil {
-			return fmt.Sprint(v)
+		switch {
+		case isTTY && strings.HasSuffix(name, "Rate"):
+			return strconv.FormatFloat(v*100, 'f', 1, 64) + "%"
+		case isTTY && isDuration(name) && v < maxDurationSeconds:
+			return formatDuration(time.Duration(v * float64(time.Second)))
 		}
-		return string(b)
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case map[string]any:
+		if isTTY {
+			if s, ok := summarize(f, v); ok {
+				return s
+			}
+		}
 	}
+	b, err := json.Marshal(v) //nolint:forbidigo // renders one table cell, not stdout
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+// maxDurationSeconds is the largest number of seconds a time.Duration holds.
+// Larger sums print as raw seconds.
+const maxDurationSeconds = float64(math.MaxInt64 / int64(time.Second))
+
+func isDuration(name string) bool {
+	return strings.HasPrefix(name, "duration") || strings.HasSuffix(name, "Duration") || strings.HasPrefix(name, "timeToMerge")
+}
+
+// formatDuration keeps the two largest units, so a time to merge of days
+// reads as "3d 4h" rather than thousands of minutes.
+func formatDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d >= 24*time.Hour:
+		return fmt.Sprintf("%dd %dh", d/(24*time.Hour), d%(24*time.Hour)/time.Hour)
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh %02dm", d/time.Hour, d%time.Hour/time.Minute)
+	default:
+		return utils.FmtDuration(d)
+	}
+}
+
+// summarize picks the label people recognize from a nested object: a user's
+// username, a label or work item's title, or the items of a connection.
+func summarize(f analyticsapi.Field, v map[string]any) (string, bool) {
+	if username, ok := v["username"].(string); ok {
+		return "@" + username, true
+	}
+	for _, key := range []string{"reference", "title", "name"} {
+		if s, ok := v[key].(string); ok {
+			return s, true
+		}
+	}
+	if nodes, ok := v["nodes"].([]any); ok {
+		items := make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			items = append(items, formatValue(f, node, true))
+		}
+		return strings.Join(items, ", "), true
+	}
+	return "", false
 }

@@ -323,6 +323,70 @@ func TestTableFormatsNestedAndScalarValues(t *testing.T) {
 	assert.Equal(t, "Title\tAuthor\tConfidential\tWeight\nAdd charts\t{\"username\":\"alice\"}\tfalse\t3\n", out.String())
 }
 
+const formattedPage = `{"data": {"count": 1, "nodes": [{
+	"author": {"username": "alice", "avatarUrl": "/a.png"},
+	"labels": {"nodes": [{"title": "frontend"}, {"title": "analytics"}]},
+	"assignees": {"nodes": []},
+	"milestone": {"title": "19.8", "id": "gid://gitlab/Milestone/1"},
+	"workItem": {"reference": "#8782", "title": "Format cells"},
+	"extra": {"foo": "bar"},
+	"successRate": 0.7679,
+	"p50": 872.5,
+	"p95": 7500,
+	"timeToMerge": 273600,
+	"queuedDuration": 90,
+	"timeToMergeSum": 1e12
+}], "pageInfo": {}}, "fields": [
+	{"key": "author", "label": "Author", "field": "author"},
+	{"key": "labels", "label": "Labels", "field": "labels"},
+	{"key": "assignees", "label": "Assignees", "field": "assignees"},
+	{"key": "milestone", "label": "Milestone", "field": "milestone"},
+	{"key": "workItem", "label": "Work item", "field": "workItem"},
+	{"key": "extra", "label": "Extra", "field": "extra"},
+	{"key": "successRate", "label": "Success rate"},
+	{"key": "p50", "label": "p50", "field": "durationQuantile"},
+	{"key": "p95", "label": "p95", "field": "durationQuantile"},
+	{"key": "timeToMerge", "label": "Time to merge"},
+	{"key": "queuedDuration", "label": "Queued duration"},
+	{"key": "timeToMergeSum", "label": "Time to merge sum"}
+]}`
+
+func TestTTYTableFormatsRatesDurationsAndNestedValues(t *testing.T) {
+	client, _ := newClient(t, stubResponse{body: formattedPage})
+
+	out, err := setupCmd(t, client, true)(`'type = MergeRequest'`)
+	require.NoError(t, err)
+
+	got := out.String()
+	assert.Contains(t, got, "@alice")
+	assert.Contains(t, got, "frontend, analytics")
+	assert.Contains(t, got, "19.8")
+	assert.Contains(t, got, "#8782")
+	assert.Contains(t, got, "76.8%")
+	assert.Contains(t, got, "14m 33s")
+	assert.Contains(t, got, "2h 05m")
+	assert.Contains(t, got, "3d 4h", "a time to merge of days shows days and hours")
+	assert.Contains(t, got, "01m 30s", "a field ending in Duration is a duration")
+	assert.Contains(t, got, "1000000000000", "a sum too large for a duration stays in seconds")
+	assert.Contains(t, got, `{"foo":"bar"}`, "an object with no known label falls back to JSON")
+	assert.NotContains(t, got, "avatarUrl")
+	assert.NotContains(t, got, `{"nodes":[]}`, "an empty connection is an empty cell")
+}
+
+func TestPipedTableKeepsRawValues(t *testing.T) {
+	client, _ := newClient(t, stubResponse{body: formattedPage})
+
+	out, err := setupCmd(t, client, false)(`'type = MergeRequest'`)
+	require.NoError(t, err)
+
+	got := out.String()
+	assert.Contains(t, got, `{"avatarUrl":"/a.png","username":"alice"}`)
+	assert.Contains(t, got, "0.7679")
+	assert.Contains(t, got, "872.5")
+	assert.NotContains(t, got, "76.8%")
+	assert.NotContains(t, got, "@alice")
+}
+
 func TestNullValuesPrintAsEmptyCells(t *testing.T) {
 	client, _ := newClient(t, stubResponse{body: `{"data": {"count": 1, "nodes": [{"title": "Draft", "milestone": null}], "pageInfo": {}}, "fields": [
 		{"key": "title", "label": "Title"}, {"key": "milestone", "label": "Milestone"}

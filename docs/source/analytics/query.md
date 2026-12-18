@@ -24,7 +24,7 @@ Pass the query as the argument, or `-` to read it from standard input. The query
 
 The query runs in the group from `--group`, the project from `--repo`, or the current project, unless the block sets `project` or `group`. A project or group named in the query itself takes precedence.
 
-Prints the first page of results, up to 100 rows. `--output json` prints the API response unchanged.
+Prints the first page of results, up to 100 rows. `--output json` prints the API response unchanged. In a terminal, rates, durations and nested values are formatted for reading; piped output keeps the raw values.
 
 For the query syntax, see <https://docs.gitlab.com/user/glql/>.
 
