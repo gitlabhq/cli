@@ -8,8 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
 type osProcs struct{}
@@ -43,27 +41,4 @@ func (osProcs) parent(pid int) (int, int64, string, error) {
 		return 0, 0, "", err
 	}
 	return ppid, start, strings.TrimSpace(string(comm)), nil
-}
-
-// processBootSession returns the kernel's random boot ID, which also
-// differs between hosts.
-func processBootSession() string {
-	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		dbg.Debugf("could not read the boot ID: %v", err)
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// processPIDNamespace returns the PID namespace of this process, such as
-// pid:[4026531836]. Containers on one host share the boot ID and the clock
-// that start times count from, and their PIDs repeat.
-func processPIDNamespace() string {
-	ns, err := os.Readlink("/proc/self/ns/pid")
-	if err != nil {
-		dbg.Debugf("could not read the PID namespace: %v", err)
-		return ""
-	}
-	return ns
 }
