@@ -30,24 +30,27 @@ import (
 	governAuditCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/audit"
 	governDoctorCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/doctor"
 	governPolicyCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/policy"
+	governSessionCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/session"
 	governSetupCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setup"
 	setupPromptCheckCmd "gitlab.com/gitlab-org/cli/internal/commands/govern/setupprompt/check"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
 )
 
-// AddSubcommands adds the audit, doctor, policy and setup subcommands of glab
-// minder to cmd, and the hidden setup-prompt-check.
+// AddSubcommands adds the audit, doctor, policy, session and setup subcommands
+// of glab minder to cmd, and the hidden setup-prompt-check.
 func AddSubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	addLegacySubcommands(cmd, f)
 	cmd.AddCommand(governPolicyCmd.NewCmd(f))
 	cmd.AddCommand(setupPromptCheckCmd.NewCmd(f))
 }
 
-// addLegacySubcommands adds the subcommands that glab govern had, which the
-// hooks and jobs earlier glab versions installed still run.
+// addLegacySubcommands adds the subcommands that glab govern keeps, so that
+// hooks and jobs run under either name, including those that earlier glab
+// versions installed.
 func addLegacySubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	cmd.AddCommand(governAuditCmd.NewCmd(f))
 	cmd.AddCommand(governDoctorCmd.NewCmd(f))
+	cmd.AddCommand(governSessionCmd.NewCmd(f))
 	cmd.AddCommand(governSetupCmd.NewCmd(f))
 }
 

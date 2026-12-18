@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands"
 	"gitlab.com/gitlab-org/cli/internal/commands/alias/expand"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/session/attributionheaders"
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/setupprompt"
 	"gitlab.com/gitlab-org/cli/internal/commands/help"
 	"gitlab.com/gitlab-org/cli/internal/commands/update"
@@ -57,11 +59,7 @@ func gitLabColorScheme(lightDarkFunc lipgloss.LightDarkFunc) fang.ColorScheme {
 func main() {
 	cfg, err := config.Init()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to read configuration:  %s\n", err)
-		// Claude Code blocks the tool call when a PreToolUse hook exits 2, so a
-		// configuration glab cannot read exits 1, and the policy hook lets
-		// every tool call proceed rather than block them all.
-		os.Exit(1)
+		os.Exit(configError(os.Args[1:], os.Stdout, os.Stderr, err))
 	}
 
 	// Set Debug mode from config if not previously set by debugMode
@@ -249,6 +247,21 @@ func machineInvoked(rootCmd *cobra.Command, args []string) bool {
 	_, _, fullCommand := parseCommand(strings.Split(cmd.CommandPath(), " "))
 	_, skip := telemetrySkippedCommands[fullCommand]
 	return skip
+}
+
+// configError reports a configuration glab cannot read. The MCP attribution
+// headers helper still prints its empty headers, because Claude Code expects
+// a JSON object from it.
+func configError(args []string, stdout, stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "failed to read configuration:  %s\n", err)
+	if len(args) == 3 && (args[0] == "minder" || args[0] == "govern") && args[1] == "session" && args[2] == "attribution-headers" &&
+		attributionheaders.WriteEmpty(stdout) == nil {
+		return 0
+	}
+	// Claude Code blocks the tool call when a PreToolUse hook exits 2, so a
+	// configuration glab cannot read exits 1, and the policy hook lets
+	// every tool call proceed rather than block them all.
+	return 1
 }
 
 func setupTelemetryHook(cfg config.Config, f cmdutils.Factory, rootCmd *cobra.Command, args []string) {

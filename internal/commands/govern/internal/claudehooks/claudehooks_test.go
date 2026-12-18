@@ -175,6 +175,60 @@ func TestRemoveGlabHooks_RemovesCurrentAndLegacyHooks(t *testing.T) {
 	assert.True(t, HookPresent(hooks, "Stop", "echo user-hook"))
 }
 
+func TestRemoveGlabHooks_RemovesTheSessionHooks(t *testing.T) {
+	t.Parallel()
+
+	hooks := map[string][]HookGroup{}
+	AddHook(hooks, "SessionStart", "/usr/local/bin/glab "+sessionStartHookArgs)
+	AddHook(hooks, "SessionEnd", "glab "+sessionEndSessionHookArgs)
+	AddHook(hooks, "SessionStart", "glab "+legacySessionStartHookArgs)
+	AddHook(hooks, "SessionEnd", "glab "+legacySessionEndSessionHookArgs)
+	AddHook(hooks, "SessionStart", "echo user-hook")
+	AddHook(hooks, "SessionStart", "/opt/other "+sessionStartHookArgs)
+
+	assert.True(t, RemoveGlabHooks(hooks))
+	assert.False(t, RemoveGlabHooks(hooks), "removing twice changes nothing")
+
+	assert.NotContains(t, hooks, "SessionEnd")
+	require.Len(t, hooks["SessionStart"], 2)
+	assert.True(t, HookPresent(hooks, "SessionStart", "echo user-hook"))
+	assert.True(t, HookPresent(hooks, "SessionStart", "/opt/other "+sessionStartHookArgs), "another program run with the same arguments is not glab's")
+}
+
+func TestInstallGlabHooks_DoesNotAddTheSessionHooks(t *testing.T) {
+	t.Parallel()
+
+	hooks := map[string][]HookGroup{}
+	assert.True(t, InstallGlabHooks(hooks, false))
+
+	assert.NotContains(t, hooks, "SessionStart", "only an MCP setup needs the session record")
+	assert.False(t, HookPresent(hooks, "SessionEnd", "glab "+sessionEndSessionHookArgs))
+
+	assert.True(t, InstallGlabHooks(hooks, true))
+	assert.True(t, HookPresent(hooks, "SessionStart", "glab "+PolicyFetchHookArgs))
+	assert.False(t, HookPresent(hooks, "SessionStart", "glab "+sessionStartHookArgs), "the policy hooks do not bring the session hooks")
+}
+
+func TestInstallGlabHooks_KeepsTheSessionHooksBesideThePolicyHooks(t *testing.T) {
+	t.Parallel()
+
+	hooks := map[string][]HookGroup{}
+	AddHook(hooks, "SessionStart", "glab "+sessionStartHookArgs)
+	AddHook(hooks, "SessionEnd", "glab "+sessionEndSessionHookArgs)
+
+	assert.True(t, InstallGlabHooks(hooks, true))
+	assert.False(t, InstallGlabHooks(hooks, true), "installing again changes nothing")
+
+	require.Len(t, hooks["SessionStart"], 2)
+	assert.True(t, HookPresent(hooks, "SessionStart", "glab "+sessionStartHookArgs))
+	assert.True(t, HookPresent(hooks, "SessionStart", "glab "+PolicyFetchHookArgs))
+	assert.True(t, HookPresent(hooks, "SessionEnd", "glab "+sessionEndSessionHookArgs))
+	assert.True(t, HookPresent(hooks, "SessionEnd", SessionEndHookCommand))
+
+	assert.True(t, RemoveGlabHooks(hooks))
+	assert.Empty(t, hooks, "uninstall removes the session and policy SessionStart hooks together")
+}
+
 func TestGlabHookPresent_MatchesAnyGlabPath(t *testing.T) {
 	t.Parallel()
 
@@ -204,6 +258,12 @@ func TestAnyGlabHookPresent(t *testing.T) {
 		{name: "a session hook", event: "SessionEnd", command: "glab " + SessionEndHookArgs, present: true},
 		{name: "a legacy session hook", event: "Stop", command: "glab " + legacyStopHookArgs, present: true},
 		{name: "only a policy hook", event: "PreToolUse", command: "/opt/glab " + PolicyPreToolUseHookArgs, present: true, policyHook: true},
+		{name: "only the policy SessionStart hook", event: "SessionStart", command: "glab " + PolicyFetchHookArgs, present: true, policyHook: true},
+		{name: "only the session record SessionStart hook", event: "SessionStart", command: "glab " + sessionStartHookArgs, present: true},
+		{name: "only the session record SessionEnd hook", event: "SessionEnd", command: "/usr/local/bin/glab " + sessionEndSessionHookArgs, present: true},
+		{name: "a legacy session record hook", event: "SessionStart", command: "glab " + legacySessionStartHookArgs, present: true},
+		{name: "another program with the session record arguments", event: "SessionStart", command: "/opt/other " + sessionStartHookArgs},
+		{name: "a user SessionStart hook", event: "SessionStart", command: "echo user-hook"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

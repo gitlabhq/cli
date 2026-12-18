@@ -18,7 +18,7 @@ func TestAddSubcommands_AttachesGovernanceCommands(t *testing.T) {
 	cmd := &cobra.Command{Use: "minder <command>"}
 	AddSubcommands(cmd, f)
 
-	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"policy", "pre-tool-use"}, {"setup"}, {"setup-prompt-check"}} {
+	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"policy", "pre-tool-use"}, {"session", "attribution-headers"}, {"session", "start"}, {"session", "end"}, {"setup"}, {"setup-prompt-check"}} {
 		found, _, err := cmd.Find(args)
 		if assert.NoError(t, err) {
 			assert.Equal(t, args[len(args)-1], found.Name())
@@ -37,7 +37,7 @@ func TestNewLegacyCmd_RunsTheGovernanceCommands(t *testing.T) {
 	assert.Equal(t, "govern", legacy.Name())
 	assert.True(t, legacy.Hidden, "glab govern is not listed, but the hooks earlier glab versions installed still run it")
 
-	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"setup"}} {
+	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"session", "attribution-headers"}, {"session", "start"}, {"session", "end"}, {"setup"}} {
 		cmd, _, err := legacy.Find(args)
 		if assert.NoError(t, err) {
 			assert.Equal(t, args[len(args)-1], cmd.Name())
@@ -76,5 +76,21 @@ func TestAddSubcommands_HidesThePolicyHookFromHelpAndMCP(t *testing.T) {
 	hook, _, err := cmd.Find([]string{"policy", "pre-tool-use"})
 	if assert.NoError(t, err) {
 		assert.Equal(t, "true", hook.Annotations[mcpannotations.Exclude], "an agent hook is not a tool for an agent")
+	}
+}
+
+func TestAddSubcommands_HidesTheSessionHooksFromHelpAndMCP(t *testing.T) {
+	f := cmdtest.NewTestFactory(nil)
+	cmd := &cobra.Command{Use: "minder <command>"}
+	AddSubcommands(cmd, f)
+
+	session, _, err := cmd.Find([]string{"session"})
+	require.NoError(t, err)
+	assert.Equal(t, "true", session.Annotations[mcpannotations.Exclude])
+	assert.True(t, session.Hidden, "Claude Code runs its subcommands, not a person")
+	assert.Len(t, session.Commands(), 3)
+	for _, sub := range session.Commands() {
+		assert.True(t, sub.Hidden, sub.CommandPath())
+		assert.Equal(t, "true", sub.Annotations[mcpannotations.Exclude], "an agent hook or headers helper is not a tool for an agent: "+sub.CommandPath())
 	}
 }

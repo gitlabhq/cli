@@ -50,6 +50,13 @@ var telemetrySkippedCommands = map[string]struct{}{
 	"artifact-central go-auth":  {},
 	"artifact-registry go-auth": {},
 	"minder setup-prompt-check": {},
+	// Claude Code runs these within its hook and headers helper timeouts.
+	"minder session attribution-headers": {},
+	"minder session start":               {},
+	"minder session end":                 {},
+	"govern session attribution-headers": {},
+	"govern session start":               {},
+	"govern session end":                 {},
 }
 
 // agentHookFlags are flags with which a command runs from an agent's hook that

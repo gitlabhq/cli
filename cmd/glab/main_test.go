@@ -652,3 +652,32 @@ func Test_machineInvoked_goAuth(t *testing.T) {
 		})
 	}
 }
+
+// Test_machineInvoked_sessionHooks mounts the real command tree, so that the
+// session hooks and headers helper skip the update check under either name.
+func Test_machineInvoked_sessionHooks(t *testing.T) {
+	ios, _, _, _ := cmdtest.TestIOStreams()
+	root := commands.NewCmdRoot(cmdtest.NewTestFactory(ios))
+
+	for _, path := range []string{"minder session attribution-headers", "minder session start", "minder session end", "govern session attribution-headers", "govern session start", "govern session end"} {
+		t.Run(path, func(t *testing.T) {
+			assert.True(t, machineInvoked(root, strings.Fields(path)), "Claude Code waits for its hooks")
+		})
+	}
+}
+
+func TestMain_configError(t *testing.T) {
+	for _, name := range []string{"minder", "govern"} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			code := configError([]string{name, "session", "attribution-headers"}, &stdout, &stderr, errors.New("config.yml requires 600"))
+			assert.Equal(t, 0, code, "Claude Code reads the headers, not an exit code")
+			assert.Equal(t, "{}\n", stdout.String())
+			assert.Contains(t, stderr.String(), "config.yml requires 600")
+
+			stdout.Reset()
+			assert.Equal(t, 1, configError([]string{name, "session", "start"}, &stdout, &stderr, errors.New("bad")))
+			assert.Empty(t, stdout.String())
+		})
+	}
+}
