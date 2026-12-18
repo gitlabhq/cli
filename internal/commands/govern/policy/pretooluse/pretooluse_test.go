@@ -38,6 +38,7 @@ var projectCount atomic.Int64
 type hookEnv struct {
 	t       *testing.T
 	project string
+	session string
 	cwd     string
 	// projectDir is the session's folder, with its own remote.
 	projectDir    string
@@ -50,10 +51,12 @@ type hookEnv struct {
 
 func newHookEnv(t *testing.T) *hookEnv {
 	t.Helper()
-	project := fmt.Sprintf("my-group/project-%d", projectCount.Add(1))
+	n := projectCount.Add(1)
+	project := fmt.Sprintf("my-group/project-%d", n)
 	return &hookEnv{
 		t:       t,
 		project: project,
+		session: fmt.Sprintf("session-%d", n),
 		cwd:     t.TempDir(),
 		remote:  "git@" + testHost + ":" + project + ".git",
 	}
@@ -153,8 +156,8 @@ func (failingHosts) Hosts() ([]string, error) {
 func (e *hookEnv) event(toolName string, toolInput any) string {
 	e.t.Helper()
 	encoded, err := json.Marshal(map[string]any{
-		"session_id":      "session-1",
-		"transcript_path": "/home/dev/.claude/projects/session-1.jsonl",
+		"session_id":      e.session,
+		"transcript_path": "/home/dev/.claude/projects/" + e.session + ".jsonl",
 		"cwd":             e.cwd,
 		"hook_event_name": "PreToolUse",
 		"tool_name":       toolName,
