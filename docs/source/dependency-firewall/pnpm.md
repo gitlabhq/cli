@@ -18,6 +18,8 @@ Run the pnpm binary through the GitLab Dependency Firewall. The command checks e
 
 The command uses your package manager's registry or index configuration, and does not modify it.
 
+pnpm 10 applies the `httpsProxy`, `httpProxy`, and `noProxy` settings in `pnpm-workspace.yaml` ahead of the proxy settings the Dependency Firewall sets, so its traffic would not be checked. The command refuses to run pnpm 10 or earlier when the workspace manifest sets any of them. pnpm 11 and later are not affected.
+
 All arguments are forwarded to `pnpm` verbatim.
 
 To run `pnpx`, which is `pnpm dlx`, use `glab dependency-firewall pnpx <pnpx args>`. It checks the packages `pnpx` downloads before running them.
