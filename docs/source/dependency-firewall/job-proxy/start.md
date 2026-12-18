@@ -34,6 +34,8 @@ The wrappers are on `PATH` even for tools the image doesn't have, so `command -v
 
 Node.js code that sends requests with axios still goes through the proxy in the default scope, because axios reads the `npm_config_proxy` and `npm_config_https_proxy` variables that npm keeps.
 
+If the shell already evaluated the output of an earlier `job-proxy start` and that proxy is still running, the command prints that proxy's exports again and starts no second proxy. It fails instead when `--scope` or `GLAB_DF_JOB_PROXY_SCOPE` asks for a different scope than that proxy has, because it can't change that proxy's scope. If that proxy has stopped, the command fails. Run it in a new shell instead.
+
 ```plaintext
 glab dependency-firewall job-proxy start [flags]
 ```

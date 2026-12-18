@@ -4,7 +4,9 @@ package start
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,6 +119,105 @@ func TestWrapManagersMovesTheGenericVariablesIntoWrappers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(script), "export HTTPS_PROXY='http://127.0.0.1:1'")
 	assert.Contains(t, stderr.String(), "--scope job")
+}
+
+// Not parallel: it sets the variables a previous start exported.
+func TestStartAgainReusesTheLiveProxy(t *testing.T) {
+	stateDir := t.TempDir()
+	writeDaemonState(t, stateDir, os.Getpid())
+	saved := []string{"HTTPS_PROXY=http://127.0.0.1:4321", "NODE_EXTRA_CA_CERTS=" + filepath.Join(stateDir, "bundle.pem"), session.StateDirEnv + "=" + stateDir}
+	require.NoError(t, session.SaveExports(stateDir, session.Exports{Scope: scopeJob, Env: saved}))
+	t.Setenv(session.StateDirEnv, stateDir)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:4321")
+	t.Setenv(scopeEnv, "")
+
+	for range 2 {
+		run := cmdtest.SetupCmdForTest(t, NewCmd, false)
+		out, err := run("")
+
+		require.NoError(t, err)
+		assert.Equal(t, session.ShellExports(saved), out.OutBuf.String())
+	}
+	addr, err := os.ReadFile(filepath.Join(stateDir, session.AddrFile))
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:4321", string(addr), "start must not replace the running proxy")
+}
+
+// Not parallel: it sets the variables a previous start exported.
+func TestStartAgainReusesTheLiveProxyThroughItsWrappers(t *testing.T) {
+	stateDir := t.TempDir()
+	writeDaemonState(t, stateDir, os.Getpid())
+	wrappers := filepath.Join(stateDir, session.WrappersDir)
+	saved := []string{"PIP_PROXY=http://127.0.0.1:4322", session.StateDirEnv + "=" + stateDir, "PATH=" + wrappers + string(os.PathListSeparator) + "/usr/bin"}
+	require.NoError(t, session.SaveExports(stateDir, session.Exports{Scope: scopePackageManagers, Env: saved}))
+	t.Setenv(session.StateDirEnv, stateDir)
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv(scopeEnv, "")
+	t.Setenv("PATH", "/job/bin"+string(os.PathListSeparator)+wrappers+string(os.PathListSeparator)+"/usr/bin")
+
+	run := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	out, err := run("")
+
+	require.NoError(t, err)
+	assert.Equal(t, session.ShellExports(saved[:2]), out.OutBuf.String(), "the shell keeps the PATH it has, with the directories the job added")
+}
+
+// Not parallel: it sets the variables a previous start exported.
+func TestStartAgainRefusesToChangeTheScope(t *testing.T) {
+	stateDir := t.TempDir()
+	writeDaemonState(t, stateDir, os.Getpid())
+	saved := []string{"PIP_PROXY=http://127.0.0.1:4322", session.StateDirEnv + "=" + stateDir}
+	require.NoError(t, session.SaveExports(stateDir, session.Exports{Scope: scopePackageManagers, Env: saved}))
+	t.Setenv(session.StateDirEnv, stateDir)
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("PATH", filepath.Join(stateDir, session.WrappersDir)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, c := range []struct {
+		args, envScope string
+		refused        bool
+	}{
+		{args: "--scope job", refused: true},
+		{envScope: scopeJob, refused: true},
+		{args: "--scope package-managers"},
+		{envScope: scopePackageManagers},
+	} {
+		t.Setenv(scopeEnv, c.envScope)
+		run := cmdtest.SetupCmdForTest(t, NewCmd, false)
+		out, err := run(c.args)
+
+		if c.refused {
+			require.ErrorContainsf(t, err, "--scope package-managers", "%+v", c)
+			assert.Equalf(t, "false\n", out.OutBuf.String(), "%+v: the eval must fail rather than leave the job believing every process is routed", c)
+			continue
+		}
+		require.NoErrorf(t, err, "%+v", c)
+		assert.Equalf(t, session.ShellExports(saved), out.OutBuf.String(), "%+v", c)
+	}
+}
+
+// Not parallel: it sets the variables a previous start exported.
+func TestStartAgainFailsWhenTheEarlierProxyIsGone(t *testing.T) {
+	stateDir := t.TempDir()
+	exited := exec.Command(os.Args[0], "-test.run=^$")
+	require.NoError(t, exited.Run())
+	writeDaemonState(t, stateDir, exited.Process.Pid)
+	t.Setenv(session.StateDirEnv, stateDir)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:4321")
+
+	run := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	out, err := run("")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), stateDir)
+	assert.Equal(t, "false\n", out.OutBuf.String())
+}
+
+func writeDaemonState(t *testing.T, dir string, pid int) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, session.AddrFile), []byte("127.0.0.1:4321"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, session.PIDFile), []byte(strconv.Itoa(pid)), 0o600))
 }
 
 func TestStartRejectsArguments(t *testing.T) {
