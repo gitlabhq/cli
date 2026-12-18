@@ -538,3 +538,40 @@ func TestResolveBackgroundColor(t *testing.T) {
 		assert.Contains(t, []string{"dark", "light"}, got)
 	})
 }
+
+func TestIOStreams_HyperlinkOrURL(t *testing.T) {
+	t.Parallel()
+
+	const (
+		url       = "https://example.com"
+		hyperlink = "\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\"
+		fallback  = "docs (https://example.com)"
+	)
+
+	tests := []struct {
+		name              string
+		displayHyperlinks string
+		isTTY             bool
+		displayText       string
+		expected          string
+	}{
+		{name: "always, not a TTY", displayHyperlinks: "always", displayText: "docs", expected: hyperlink},
+		{name: "auto, TTY", displayHyperlinks: "auto", isTTY: true, displayText: "docs", expected: hyperlink},
+		{name: "auto, not a TTY", displayHyperlinks: "auto", displayText: "docs", expected: fallback},
+		{name: "never, TTY", displayHyperlinks: "never", isTTY: true, displayText: "docs", expected: fallback},
+		{name: "never, text is the URL", displayHyperlinks: "never", displayText: url, expected: url},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ios := New(
+				WithStdout(&bytes.Buffer{}, tt.isTTY),
+				WithDisplayHyperLinks(tt.displayHyperlinks),
+			)
+
+			assert.Equal(t, tt.expected, ios.HyperlinkOrURL(tt.displayText, url))
+		})
+	}
+}

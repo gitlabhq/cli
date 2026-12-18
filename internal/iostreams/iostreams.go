@@ -485,6 +485,15 @@ func (s *IOStreams) Hyperlink(displayText, targetURL string) string {
 	return openSequence + displayText + closeSequence
 }
 
+// HyperlinkOrURL is like Hyperlink, but keeps the target reachable when
+// hyperlinks are off. Use it for prose; in tables the URL is clutter.
+func (s *IOStreams) HyperlinkOrURL(displayText, targetURL string) string {
+	if s.shouldDisplayHyperlinks() || displayText == targetURL {
+		return s.Hyperlink(displayText, targetURL)
+	}
+	return fmt.Sprintf("%s (%s)", displayText, targetURL)
+}
+
 func (s *IOStreams) Confirm(ctx context.Context, result *bool, title string) error {
 	return s.Run(ctx,
 		huh.NewConfirm().

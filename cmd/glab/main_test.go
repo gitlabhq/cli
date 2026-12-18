@@ -352,6 +352,64 @@ func TestMain_configureHyperlinks(t *testing.T) {
 	}
 }
 
+func TestPreprocessCommandLinks(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name              string
+		displayHyperlinks string
+		isTTY             bool
+		input             string
+		expected          string
+	}{
+		{
+			name:              "shows the URL when output is not a terminal",
+			displayHyperlinks: "auto",
+			input:             "See [docs](https://example.com).",
+			expected:          "See docs (https://example.com).",
+		},
+		{
+			name:              "shows the URL when hyperlinks are turned off",
+			displayHyperlinks: "never",
+			isTTY:             true,
+			input:             "See [docs](https://example.com).",
+			expected:          "See docs (https://example.com).",
+		},
+		{
+			name:              "does not repeat a URL used as the link text",
+			displayHyperlinks: "never",
+			input:             "See [https://example.com](https://example.com).",
+			expected:          "See https://example.com.",
+		},
+		{
+			name:              "emits a hyperlink in a terminal",
+			displayHyperlinks: "auto",
+			isTTY:             true,
+			input:             "See [docs](https://example.com).",
+			expected:          "See \x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			io := iostreams.New(
+				iostreams.WithStdout(&bytes.Buffer{}, tt.isTTY),
+				iostreams.WithDisplayHyperLinks(tt.displayHyperlinks),
+			)
+			sub := &cobra.Command{Use: "sub", Long: tt.input, Example: tt.input}
+			root := &cobra.Command{Use: "root"}
+			root.AddCommand(sub)
+
+			preprocessCommandLinks(root, io)
+
+			assert.Equal(t, tt.expected, sub.Long)
+			assert.Equal(t, tt.expected, sub.Example)
+		})
+	}
+}
+
 func TestMain_configureColorMode(t *testing.T) {
 	tests := []struct {
 		name        string
