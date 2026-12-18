@@ -1058,11 +1058,27 @@ func TestAgentSetups_RoundTrip(t *testing.T) {
 	assert.Empty(t, setups, "nothing is recorded before setup")
 
 	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	want := AgentSetups{"claude-code": {SetUpAt: at}, "codex": {SetUpAt: at, History: true}}
+	want := AgentSetups{
+		"claude-code": {SetUpAt: at, ClaudeSettings: []string{"/home/me/claude-a/settings.json", "/home/me/claude-b/settings.json"}},
+		"codex":       {SetUpAt: at, History: true},
+	}
 	require.NoError(t, SetAgentSetups(want))
 	setups, err = ReadAgentSetups()
 	require.NoError(t, err)
 	assert.Equal(t, want, setups)
+}
+
+func TestAgentSetups_ReadsRecordsWithoutClaudeSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GLAB_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "gaig", "agent-setups.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"claude-code":{"set_up_at":"2026-11-20T10:00:00Z","history":true}}`), 0o600))
+
+	setups, err := ReadAgentSetups()
+	require.NoError(t, err)
+	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	assert.Equal(t, AgentSetup{SetUpAt: at, History: true}, setups["claude-code"])
 }
 
 func TestAgentSetups_Unreadable(t *testing.T) {

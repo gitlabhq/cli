@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/claudehooks"
+	"gitlab.com/gitlab-org/cli/internal/commands/govern/internal/fallbacksync"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -28,6 +29,7 @@ func TestRunUninstall_WarnsAboutHooksInTheJobsConfiguration(t *testing.T) {
 	ios, _, _, stderr := cmdtest.TestIOStreams()
 	setupExec := expectLinuxInstall(t, "/usr/bin/glab")
 	require.NoError(t, runSetup(t.Context(), &options{io: ios, executor: setupExec, buildInfo: testBuild, goos: "linux", yes: true}))
+	clearRecordedClaudeSettings(t)
 	present, _, err := glabHooksIn(filepath.Join(configDir, "settings.json"))
 	require.NoError(t, err)
 	require.True(t, present)
@@ -58,6 +60,7 @@ func TestRunUninstall_WarnsAboutHooksInTheLoadedJobsConfiguration(t *testing.T) 
 	require.NoError(t, runSetup(t.Context(), &options{io: ios, buildInfo: testBuild, goos: "linux", yes: true, noFallbackSync: true}))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	require.NoError(t, runSetup(t.Context(), &options{io: ios, executor: expectLinuxInstall(t, "/usr/bin/glab"), buildInfo: testBuild, goos: "linux", yes: true}))
+	clearRecordedClaudeSettings(t)
 
 	mExec := cmdtest.NewMockExecutor(gomock.NewController(t))
 	expectSystemdShow(mExec).Return([]byte("LoadState=loaded\nEnvironment=GLAB_CONFIG_DIR="+filepath.Join(dir, "glab")+" CLAUDE_CONFIG_DIR="+configDir+"\nEnvironmentFiles=\nUnsetEnvironment=\nPassEnvironment=\n"), nil)
@@ -85,6 +88,18 @@ func TestRunSetup_JobGetsNoRelativeClaudeConfigDir(t *testing.T) {
 	unit, err := os.ReadFile(filepath.Join(dir, ".config", "systemd", "user", "glab-govern-audit-sync.service"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(unit), "CLAUDE_CONFIG_DIR")
+}
+
+// clearRecordedClaudeSettings simulates an install by an older glab, which
+// did not record the settings files it wrote.
+func clearRecordedClaudeSettings(t *testing.T) {
+	t.Helper()
+	setups, err := fallbacksync.ReadAgentSetups()
+	require.NoError(t, err)
+	setup := setups["claude-code"]
+	setup.ClaudeSettings = nil
+	setups["claude-code"] = setup
+	require.NoError(t, fallbacksync.SetAgentSetups(setups))
 }
 
 // expectNoSystemdShow expects systemctl show once, and lets it fail, as it

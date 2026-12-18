@@ -823,6 +823,10 @@ type AgentSetup struct {
 	// History reports that the user agreed to upload the agent's activity
 	// from before SetUpAt too.
 	History bool `json:"history,omitempty"`
+	// ClaudeSettings are the absolute settings files setup wrote glab's
+	// Claude Code hooks to. Uninstall reads them; records from older glab
+	// versions do not have them.
+	ClaudeSettings []string `json:"claude_settings,omitempty"`
 }
 
 // AgentSetups are the recorded setups, by agent. Agents set up by glab
