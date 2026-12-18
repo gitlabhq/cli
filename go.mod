@@ -51,7 +51,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.17
 	github.com/zalando/go-keyring v0.2.8
 	gitlab.com/gitlab-org/api/client-go/v3 v3.63.0
-	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.22
+	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.23
 	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10
 	go.uber.org/goleak v1.3.0
 	go.uber.org/mock v0.6.0
@@ -148,7 +148,7 @@ require (
 	github.com/xo/terminfo v1.3.1 // indirect
 	github.com/yuin/goldmark v1.8.5 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
-	gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.1 // indirect
+	gitlab.com/gitlab-org/protos/gen/go/gitlab/constraint v0.1.3 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	golang.org/x/exp v0.0.0-20260727155853-b88d891fe743 // indirect
 	golang.org/x/image v0.45.0 // indirect
