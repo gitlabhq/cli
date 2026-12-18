@@ -197,6 +197,75 @@ func TestQueryOutsideARepositoryHasNoScope(t *testing.T) {
 	}
 }
 
+func TestFailedQueryOutsideARepositorySuggestsAScope(t *testing.T) {
+	scopeErr := stubResponse{status: http.StatusBadRequest, body: `{"error": "Error: ` + "`project or group`" + ` is required for merge requests."}`}
+
+	t.Run("outside a repository", func(t *testing.T) {
+		client, _ := newClient(t, scopeErr)
+
+		_, err := setupCmd(t, client, false, cmdtest.WithBaseRepoError(git.ErrNotAGitRepository))(`'type = MergeRequest'`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `project or group` is required for merge requests. No project or group was found: use --repo or --group to choose one")
+	})
+
+	t.Run("outside a repository, for a source that needs a project", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusBadRequest, body: `{"error": "Error: ` + "`project`" + ` is required for pipelines."}`})
+
+		_, err := setupCmd(t, client, false, cmdtest.WithBaseRepoError(git.ErrNotAGitRepository))(`'type = Pipeline'`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `project` is required for pipelines. No project was found: use --repo to choose one")
+	})
+
+	t.Run("outside a repository, for a source that needs a group", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusBadRequest, body: `{"error": "Error: ` + "`namespace`" + ` is required for projects."}`})
+
+		_, err := setupCmd(t, client, false, cmdtest.WithBaseRepoError(git.ErrNotAGitRepository))(`'type = Project'`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `namespace` is required for projects. This query needs a group: use --group to choose one")
+	})
+
+	t.Run("for a block that names a project, for a source that needs a group", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusBadRequest, body: `{"error": "Error: ` + "`namespace`" + ` is required for projects."}`})
+
+		_, err := setupCmd(t, client, false, cmdtest.WithStdin("project: gitlab-org/cli\nquery: type = Project"))(`- --group gitlab-org`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `namespace` is required for projects. This query needs a group: set group in the GLQL block")
+	})
+
+	t.Run("in a repository, for a source that needs a group", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusBadRequest, body: `{"error": "Error: ` + "`namespace`" + ` is required for projects."}`})
+
+		_, err := setupCmd(t, client, false)(`'type = Project'`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `namespace` is required for projects. This query needs a group: use --group to choose one")
+	})
+
+	t.Run("in a repository", func(t *testing.T) {
+		client, _ := newClient(t, scopeErr)
+
+		_, err := setupCmd(t, client, false)(`'type = MergeRequest'`)
+
+		require.EqualError(t, err, "GLQL query failed: Error: `project or group` is required for merge requests")
+	})
+
+	t.Run("outside a repository, when the query fails for another reason", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusServiceUnavailable, body: `{"error": "Query timed out"}`})
+
+		_, err := setupCmd(t, client, false, cmdtest.WithBaseRepoError(git.ErrNotAGitRepository))(`'type = MergeRequest'`)
+
+		require.EqualError(t, err, "GLQL query failed: Query timed out")
+	})
+
+	t.Run("outside a repository, when the request fails", func(t *testing.T) {
+		client, _ := newClient(t, stubResponse{status: http.StatusUnauthorized, body: `{"message": "401 Unauthorized"}`})
+
+		_, err := setupCmd(t, client, false, cmdtest.WithBaseRepoError(git.ErrNotAGitRepository))(`'type = MergeRequest'`)
+
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "--repo")
+	})
+}
+
 func TestOtherRepositoryErrorsAreReturned(t *testing.T) {
 	client, rec := newClient(t)
 
@@ -499,4 +568,122 @@ func TestInvalidOutputFormatIsRejected(t *testing.T) {
 	_, err := setupCmd(t, client, false)(`'type = Issue' --output yaml`)
 
 	require.ErrorContains(t, err, "yaml")
+}
+
+func TestFlagsFillInABareQuery(t *testing.T) {
+	tests := []struct {
+		flags string
+		want  map[string]any
+	}{
+		{`--mode standard`, map[string]any{"mode": "standard"}},
+		{`--fields title,author`, map[string]any{"fields": "title,author"}},
+		{`--sort 'created desc'`, map[string]any{"sort": "created desc"}},
+		{`--limit 10`, map[string]any{"limit": 10}},
+		{`--mode analytics --dimensions ref`, map[string]any{"mode": "analytics", "dimensions": "ref"}},
+		{`--mode analytics --metrics totalCount`, map[string]any{"mode": "analytics", "metrics": "totalCount"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.flags, func(t *testing.T) {
+			client, rec := newClient(t, stubResponse{body: lastPage})
+
+			_, err := setupCmd(t, client, false)(`'type = Issue' ` + tc.flags)
+			require.NoError(t, err)
+
+			tc.want["query"] = "type = Issue"
+			tc.want["project"] = "OWNER/REPO"
+			assert.Equal(t, tc.want, sent(t, rec))
+		})
+	}
+}
+
+func TestFlagsOverrideTheBlockAndKeepItsOtherOptions(t *testing.T) {
+	blocks := map[string]string{
+		"yaml":         "query: type = Issue\nfields: title\nsort: created asc\nlimit: 50\nproject: gitlab-org/cli",
+		"front matter": "---\nfields: title\nsort: created asc\nlimit: 50\nproject: gitlab-org/cli\n---\ntype = Issue",
+	}
+	for name, block := range blocks {
+		t.Run(name, func(t *testing.T) {
+			client, rec := newClient(t, stubResponse{body: lastPage})
+
+			_, err := setupCmd(t, client, false, cmdtest.WithStdin(block))(`- --fields title,author --limit 5`)
+			require.NoError(t, err)
+
+			assert.Equal(t, map[string]any{
+				"query":   "type = Issue",
+				"fields":  "title,author",
+				"sort":    "created asc",
+				"limit":   5,
+				"project": "gitlab-org/cli",
+			}, sent(t, rec))
+		})
+	}
+}
+
+func TestDimensionsOrMetricsSelectAnalyticsMode(t *testing.T) {
+	for _, flag := range []string{"--dimensions ref", "--metrics totalCount"} {
+		t.Run(flag, func(t *testing.T) {
+			client, rec := newClient(t, stubResponse{body: lastPage})
+
+			_, err := setupCmd(t, client, false)(`'type = Pipeline' ` + flag)
+			require.NoError(t, err)
+
+			assert.Equal(t, "analytics", sent(t, rec)["mode"])
+		})
+	}
+}
+
+func TestAnalyticsModeIsNotForcedOverAnExplicitMode(t *testing.T) {
+	tests := map[string]struct {
+		stdin string
+		args  string
+		want  string
+	}{
+		"mode flag":     {args: `'type = Pipeline' --mode standard --dimensions ref`, want: "standard"},
+		"mode in block": {stdin: "query: type = Pipeline\nmode: standard", args: `- --dimensions ref`, want: "standard"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			client, rec := newClient(t, stubResponse{body: lastPage})
+
+			_, err := setupCmd(t, client, false, cmdtest.WithStdin(tc.stdin))(tc.args)
+			require.NoError(t, err)
+
+			block := sent(t, rec)
+			assert.Equal(t, tc.want, block["mode"])
+			assert.Equal(t, "ref", block["dimensions"])
+		})
+	}
+}
+
+func TestLimitOutOfRangeIsRejectedBeforeAnyRequest(t *testing.T) {
+	for _, limit := range []string{"0", "101"} {
+		t.Run(limit, func(t *testing.T) {
+			client, rec := newClient(t)
+
+			_, err := setupCmd(t, client, false)(`'type = Issue' --limit ` + limit)
+
+			var flagErr cmdutils.FlagError
+			require.ErrorAs(t, err, &flagErr)
+			require.EqualError(t, err, "invalid --limit "+limit+": use a number from 1 to 100")
+			assert.Empty(t, rec.all())
+		})
+	}
+}
+
+func TestLimitIsCheckedBeforeTheBlock(t *testing.T) {
+	client, rec := newClient(t)
+
+	_, err := setupCmd(t, client, false, cmdtest.WithStdin("---\n[not yaml\n---\ntype = Issue"))(`- --limit 0`)
+
+	require.EqualError(t, err, "invalid --limit 0: use a number from 1 to 100")
+	assert.Empty(t, rec.all())
+}
+
+func TestInvalidModeIsRejected(t *testing.T) {
+	client, rec := newClient(t)
+
+	_, err := setupCmd(t, client, false)(`'type = Issue' --mode chart`)
+
+	require.ErrorContains(t, err, "chart")
+	assert.Empty(t, rec.all())
 }

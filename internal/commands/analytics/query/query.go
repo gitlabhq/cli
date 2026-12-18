@@ -36,8 +36,18 @@ type options struct {
 	gitlabClient func() (*gitlab.Client, error)
 
 	outputFormat string
+	mode         string
+	fields       string
+	dimensions   string
+	metrics      string
+	sort         string
+	limit        int
 
 	glqlYAML string
+	unscoped bool
+	// blockScoped is set when the block names its own project or group, which
+	// --repo and --group don't override.
+	blockScoped bool
 }
 
 func NewCmd(f cmdutils.Factory) *cobra.Command {
@@ -59,6 +69,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			- A GLQL block in YAML, with a %[1]squery%[1]s key and options such as %[1]sfields%[1]s, %[1]slimit%[1]s, %[1]smode%[1]s, %[1]sdimensions%[1]s and %[1]smetrics%[1]s.
 			- A GLQL block with its options in %[1]s---%[1]s front matter above the query, as in GitLab Markdown.
 
+			The flags %[1]s--mode%[1]s, %[1]s--fields%[1]s, %[1]s--dimensions%[1]s, %[1]s--metrics%[1]s, %[1]s--sort%[1]s and %[1]s--limit%[1]s set the GLQL option of the same name. They fill in a bare query, and override the same option in a block, so a saved block can be adjusted from the command line. A flag takes precedence over the block, and the block over the API's defaults. %[1]s--dimensions%[1]s or %[1]s--metrics%[1]s without a mode in the flags or the block selects analytics mode.
+
 			The query runs in the group from %[1]s--group%[1]s, the project from %[1]s--repo%[1]s, or the current project, unless the block sets %[1]sproject%[1]s or %[1]sgroup%[1]s. A project or group named in the query itself takes precedence.
 
 			Prints the first page of results, up to 100 rows. %[1]s--output json%[1]s prints the API response unchanged. In a terminal, rates, durations and nested values are formatted for reading; piped output keeps the raw values.
@@ -72,8 +84,14 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			# List merge requests merged this week in another project, as JSON
 			$ glab analytics query 'type = MergeRequest AND merged >= -7d' -R gitlab-org/cli --output json
 
+			# Count pipelines and their success rate per branch over the last 30 days
+			$ glab analytics query 'type = Pipeline AND finished >= -30d' --dimensions ref --metrics 'totalCount, successRate'
+
 			# Run a GLQL block from a file
 			$ glab analytics query - < merged.glql
+
+			# Run a saved block, overriding its fields and limit
+			$ glab analytics query - --fields title,author --limit 10 < open-issues.glql
 		`),
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: cobra.NoFileCompletions,
@@ -84,6 +102,11 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			`, "`"),
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// validate checks flags only, so it runs before complete reads stdin
+			// or resolves the repository.
+			if err := opts.validate(cmd); err != nil {
+				return err
+			}
 			if err := opts.complete(cmd, args); err != nil {
 				return err
 			}
@@ -96,6 +119,12 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 
 	fl := cmd.Flags()
 	fl.StringP("group", "g", "", "Run the query in this group.")
+	fl.Var(cmdutils.NewEnumValue([]string{"standard", "analytics"}, "", &opts.mode), "mode", "Query mode: standard, or analytics for dimensions and metrics.")
+	fl.StringVar(&opts.fields, "fields", "", "Comma-separated fields to return in standard mode, such as title,author,labels.")
+	fl.StringVar(&opts.dimensions, "dimensions", "", "Comma-separated dimensions to group by in analytics mode, such as ref or merged(weekly).")
+	fl.StringVar(&opts.metrics, "metrics", "", "Comma-separated metrics to compute in analytics mode, such as totalCount or successRate.")
+	fl.StringVar(&opts.sort, "sort", "", "Sort by <field> and an optional asc or desc, such as \"created desc\".")
+	fl.IntVar(&opts.limit, "limit", 0, "Number of rows to return, from 1 to 100.")
 	cmd.MarkFlagsMutuallyExclusive("group", "repo")
 
 	return cmd
@@ -119,7 +148,27 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if block["project"] == nil && block["group"] == nil {
+	fl := cmd.Flags()
+	for _, opt := range []struct {
+		name  string
+		value any
+	}{
+		{"mode", o.mode},
+		{"fields", o.fields},
+		{"dimensions", o.dimensions},
+		{"metrics", o.metrics},
+		{"sort", o.sort},
+		{"limit", o.limit},
+	} {
+		if fl.Changed(opt.name) {
+			block[opt.name] = opt.value
+		}
+	}
+	if block["mode"] == nil && (fl.Changed("dimensions") || fl.Changed("metrics")) {
+		block["mode"] = "analytics"
+	}
+	o.blockScoped = block["project"] != nil || block["group"] != nil
+	if !o.blockScoped {
 		key, scope, err := o.scope(cmd)
 		if err != nil {
 			return err
@@ -127,6 +176,7 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 		if scope != "" {
 			block[key] = scope
 		}
+		o.unscoped = scope == ""
 	}
 
 	out, err := yaml.Marshal(block)
@@ -134,6 +184,13 @@ func (o *options) complete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	o.glqlYAML = string(out)
+	return nil
+}
+
+func (o *options) validate(cmd *cobra.Command) error {
+	if cmd.Flags().Changed("limit") && (o.limit < 1 || o.limit > 100) {
+		return cmdutils.FlagError{Err: fmt.Errorf("invalid --limit %d: use a number from 1 to 100", o.limit)}
+	}
 	return nil
 }
 
@@ -199,6 +256,21 @@ func (o *options) run(ctx context.Context) error {
 
 	result, err := analyticsapi.Run(ctx, client, o.glqlYAML)
 	if err != nil {
+		// The API names no error code, so match its message for a query that needs a scope.
+		if msg := err.Error(); errors.Is(err, analyticsapi.ErrQueryFailed) {
+			switch {
+			case o.unscoped && strings.Contains(msg, "`project or group` is required"):
+				return fmt.Errorf("%w. No project or group was found: use --repo or --group to choose one", err)
+			case o.unscoped && strings.Contains(msg, "`project` is required"):
+				return fmt.Errorf("%w. No project was found: use --repo to choose one", err)
+			// glab sends the current project when there is one, which a
+			// group-only source rejects too.
+			case o.blockScoped && strings.Contains(msg, "`namespace` is required"):
+				return fmt.Errorf("%w. This query needs a group: set group in the GLQL block", err)
+			case strings.Contains(msg, "`namespace` is required"):
+				return fmt.Errorf("%w. This query needs a group: use --group to choose one", err)
+			}
+		}
 		return err
 	}
 
