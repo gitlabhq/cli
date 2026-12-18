@@ -425,7 +425,10 @@ instructions:
          `Editor`, `DirectEditor`. Do not hand-roll `fmt.Scanln` confirmation
          loops. Check `io.PromptEnabled()` / `io.IsInteractive()` before
          prompting so `NO_PROMPT` and non-TTY users are respected.
-      6. For terminal hyperlinks, use `io.Hyperlink(displayText, targetURL)`.
+      6. For terminal hyperlinks in tables and lists, use
+         `io.Hyperlink(displayText, targetURL)`. In prose, where the URL must
+         stay reachable when hyperlinks are off, use
+         `io.HyperlinkOrURL(displayText, targetURL)`.
 
   - name: API client and pagination
     fileFilters:

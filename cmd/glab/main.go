@@ -181,7 +181,8 @@ func main() {
 	setupTelemetryHook(cfg, cmdFactory, rootCmd, expandedArgs)
 
 	// Convert markdown [text](url) links in command Long and Example fields to
-	// OSC 8 terminal hyperlinks before Fang renders help text.
+	// OSC 8 terminal hyperlinks, or "text (url)" when hyperlinks are off, before
+	// Fang renders help text.
 	preprocessCommandLinks(rootCmd, cmdFactory.IO())
 
 	colorEnv := newFangColorEnv(cmdFactory.IO().ColorMode())
@@ -300,10 +301,10 @@ func isUpdateCheckEnabled(f cmdutils.Factory) bool {
 
 func preprocessCommandLinks(cmd *cobra.Command, io *iostreams.IOStreams) {
 	if cmd.Long != "" {
-		cmd.Long = text.ConvertMarkdownLinks(cmd.Long, io.Hyperlink)
+		cmd.Long = text.ConvertMarkdownLinks(cmd.Long, io.HyperlinkOrURL)
 	}
 	if cmd.Example != "" {
-		cmd.Example = text.ConvertMarkdownLinks(cmd.Example, io.Hyperlink)
+		cmd.Example = text.ConvertMarkdownLinks(cmd.Example, io.HyperlinkOrURL)
 	}
 	for _, sub := range cmd.Commands() {
 		preprocessCommandLinks(sub, io)
