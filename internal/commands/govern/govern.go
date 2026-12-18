@@ -41,6 +41,7 @@ import (
 func AddSubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	addLegacySubcommands(cmd, f)
 	cmd.AddCommand(governPolicyCmd.NewCmd(f))
+	cmd.AddCommand(governSessionCmd.NewCmd(f))
 	cmd.AddCommand(setupPromptCheckCmd.NewCmd(f))
 }
 
@@ -50,7 +51,6 @@ func AddSubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 func addLegacySubcommands(cmd *cobra.Command, f cmdutils.Factory) {
 	cmd.AddCommand(governAuditCmd.NewCmd(f))
 	cmd.AddCommand(governDoctorCmd.NewCmd(f))
-	cmd.AddCommand(governSessionCmd.NewCmd(f))
 	cmd.AddCommand(governSetupCmd.NewCmd(f))
 }
 

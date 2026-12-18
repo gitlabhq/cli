@@ -37,7 +37,7 @@ func TestNewLegacyCmd_RunsTheGovernanceCommands(t *testing.T) {
 	assert.Equal(t, "govern", legacy.Name())
 	assert.True(t, legacy.Hidden, "glab govern is not listed, but the hooks earlier glab versions installed still run it")
 
-	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"session", "attribution-headers"}, {"session", "start"}, {"session", "end"}, {"setup"}} {
+	for _, args := range [][]string{{"audit", "sync"}, {"doctor"}, {"setup"}} {
 		cmd, _, err := legacy.Find(args)
 		if assert.NoError(t, err) {
 			assert.Equal(t, args[len(args)-1], cmd.Name())
@@ -45,6 +45,9 @@ func TestNewLegacyCmd_RunsTheGovernanceCommands(t *testing.T) {
 	}
 	_, _, err := legacy.Find([]string{"setup-prompt-check"})
 	require.Error(t, err, "only this glab starts the check, and it runs glab minder")
+
+	_, _, err = legacy.Find([]string{"session", "start"})
+	require.ErrorContains(t, err, `unknown command "session"`, "no released glab installed a hook that runs glab govern session")
 
 	_, _, err = legacy.Find([]string{"policy", "pre-tool-use"})
 	assert.ErrorContains(t, err, `unknown command "policy"`, "glab govern has only the commands that earlier glab versions installed")
