@@ -6,7 +6,9 @@
 
 # Base image — lightweight Debian base; all tooling (including Go) is
 # installed by mise from .tool-versions, so we don't need the golang image.
-image: debian:bookworm-slim
+# Must include curl: coding_environment: none flows skip setup_script but still
+# use curl to install duo-cli.
+image: buildpack-deps:bookworm-curl
 
 # Bootstrap the development environment before the flow executes.
 setup_script:
