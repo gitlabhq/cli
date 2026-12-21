@@ -266,7 +266,7 @@ func machineInvoked(rootCmd *cobra.Command, args []string) bool {
 // a JSON object from it.
 func configError(args []string, stdout, stderr io.Writer, err error) int {
 	fmt.Fprintf(stderr, "failed to read configuration:  %s\n", err)
-	if len(args) == 3 && (args[0] == "minder" || args[0] == "govern") && args[1] == "session" && args[2] == "attribution-headers" &&
+	if len(args) == 3 && args[0] == "minder" && args[1] == "session" && args[2] == "attribution-headers" &&
 		attributionheaders.WriteEmpty(stdout) == nil {
 		return 0
 	}

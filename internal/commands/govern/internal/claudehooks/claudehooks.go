@@ -69,11 +69,6 @@ const (
 	// SessionEnd entry from SessionEndHookCommand, which runs in the
 	// background.
 	sessionEndSessionHookArgs = "minder session end"
-
-	// legacySessionStartHookArgs and legacySessionEndSessionHookArgs are the
-	// session hooks' arguments under glab govern.
-	legacySessionStartHookArgs      = "govern session start"
-	legacySessionEndSessionHookArgs = "govern session end"
 )
 
 // glabHook is a hook that setup installs: glab with args, for event, in a
@@ -100,8 +95,8 @@ var policyHooks = []glabHook{
 // sessionHooks are the hooks that record the session for the MCP headers
 // helper. Uninstall removes them with glabHooks.
 var sessionHooks = []glabHook{
-	{event: "SessionStart", args: sessionStartHookArgs, legacyArgs: legacySessionStartHookArgs},
-	{event: "SessionEnd", args: sessionEndSessionHookArgs, legacyArgs: legacySessionEndSessionHookArgs},
+	{event: "SessionStart", args: sessionStartHookArgs},
+	{event: "SessionEnd", args: sessionEndSessionHookArgs},
 }
 
 // matches reports whether command runs glab, by any path, with the hook's

@@ -54,9 +54,6 @@ var telemetrySkippedCommands = map[string]struct{}{
 	"minder session attribution-headers": {},
 	"minder session start":               {},
 	"minder session end":                 {},
-	"govern session attribution-headers": {},
-	"govern session start":               {},
-	"govern session end":                 {},
 }
 
 // agentHookFlags are flags with which a command runs from an agent's hook that

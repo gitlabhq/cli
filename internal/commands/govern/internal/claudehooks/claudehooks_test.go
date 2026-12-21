@@ -181,8 +181,6 @@ func TestRemoveGlabHooks_RemovesTheSessionHooks(t *testing.T) {
 	hooks := map[string][]HookGroup{}
 	AddHook(hooks, "SessionStart", "/usr/local/bin/glab "+sessionStartHookArgs)
 	AddHook(hooks, "SessionEnd", "glab "+sessionEndSessionHookArgs)
-	AddHook(hooks, "SessionStart", "glab "+legacySessionStartHookArgs)
-	AddHook(hooks, "SessionEnd", "glab "+legacySessionEndSessionHookArgs)
 	AddHook(hooks, "SessionStart", "echo user-hook")
 	AddHook(hooks, "SessionStart", "/opt/other "+sessionStartHookArgs)
 
@@ -261,7 +259,7 @@ func TestAnyGlabHookPresent(t *testing.T) {
 		{name: "only the policy SessionStart hook", event: "SessionStart", command: "glab " + PolicyFetchHookArgs, present: true, policyHook: true},
 		{name: "only the session record SessionStart hook", event: "SessionStart", command: "glab " + sessionStartHookArgs, present: true},
 		{name: "only the session record SessionEnd hook", event: "SessionEnd", command: "/usr/local/bin/glab " + sessionEndSessionHookArgs, present: true},
-		{name: "a legacy session record hook", event: "SessionStart", command: "glab " + legacySessionStartHookArgs, present: true},
+		{name: "the session record arguments under glab govern", event: "SessionStart", command: "glab govern session start"},
 		{name: "another program with the session record arguments", event: "SessionStart", command: "/opt/other " + sessionStartHookArgs},
 		{name: "a user SessionStart hook", event: "SessionStart", command: "echo user-hook"},
 	}
