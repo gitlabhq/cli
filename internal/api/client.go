@@ -546,6 +546,7 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 	isOAuth2 := isOAuth2Cfg == "true"
 	isEnvironmentPAT := tokenSource == "GITLAB_TOKEN" || tokenSource == "GITLAB_ACCESS_TOKEN"
 	isEnvironmentOAuth2 := isOAuth2Source == "GLAB_IS_OAUTH2"
+	isEnvironmentToken := slices.Contains(config.EnvKeyEquivalence("token"), tokenSource)
 	if isEnvironmentPAT && !isEnvironmentOAuth2 {
 		isOAuth2 = false
 	}
@@ -624,27 +625,25 @@ func NewClientFromConfig(repoHost string, cfg config.Config, isGraphQL bool, use
 		newAuthSource = func(*http.Client) (gitlab.AuthSource, error) {
 			return gitlab.Unauthenticated{}, nil
 		}
-	case isOAuth2:
-		isEnvironmentToken := slices.Contains(config.EnvKeyEquivalence("token"), tokenSource)
-
+	case isOAuth2 && isEnvironmentToken && isEnvironmentOAuth2:
 		// GLAB_IS_OAUTH2 marks an environment token that a tool owns and uses
 		// without a refresh flow, so the stored login's refresh token is not
 		// paired with it. OAUTH_TOKEN alone still keeps the stored session.
-		var refreshToken string
-		if !isEnvironmentToken || !isEnvironmentOAuth2 {
-			var refreshErr error
-			// If the refresh token can't be read but a usable access token is still
-			// present, fall through to access-token-only auth rather than failing
-			// the whole client build. Log the read failure (surfaced with DEBUG) so
-			// it is not lost; a hard error still occurs at refresh time when renewal
-			// is actually attempted.
-			refreshToken, refreshErr = cfg.Get(repoHost, "oauth2_refresh_token")
-			if refreshErr != nil {
-				if token == "" {
-					return nil, fmt.Errorf("failed to read the OAuth2 refresh token for %q: %w", repoHost, refreshErr)
-				}
-				dbg.Debugf("failed to read oauth2_refresh_token for %q: %v", repoHost, refreshErr)
+		newAuthSource = func(*http.Client) (gitlab.AuthSource, error) {
+			return oauth2AccessTokenOnlyAuthSource{token: token, host: repoHost}, nil
+		}
+	case isOAuth2:
+		// If the refresh token can't be read but a usable access token is still
+		// present, fall through to access-token-only auth rather than failing
+		// the whole client build. Log the read failure (surfaced with DEBUG) so
+		// it is not lost; a hard error still occurs at refresh time when renewal
+		// is actually attempted.
+		refreshToken, refreshErr := cfg.Get(repoHost, "oauth2_refresh_token")
+		if refreshErr != nil {
+			if token == "" {
+				return nil, fmt.Errorf("failed to read the OAuth2 refresh token for %q: %w", repoHost, refreshErr)
 			}
+			dbg.Debugf("failed to read oauth2_refresh_token for %q: %v", repoHost, refreshErr)
 		}
 		if refreshToken == "" {
 			if token == "" {
