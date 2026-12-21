@@ -14,7 +14,7 @@ Stop the job-level proxy started by `job-proxy start`.
 
 ## Synopsis
 
-Stop the job-level Dependency Firewall proxy that `job-proxy start` started in this shell. You do not usually need it in a CI/CD job, because the proxy stops when the job's container stops.
+Stop the job-level Dependency Firewall proxy that `job-proxy start` started in this shell, and remove the proxy certificate it added to the system trust store and the Gradle init script it wrote. You do not usually need it in a CI/CD job, because the proxy stops when the job's container stops.
 
 ```plaintext
 glab dependency-firewall job-proxy stop [flags]

@@ -70,23 +70,7 @@ func gradleUpstreamProxyFor(environ []string, dir string, args []string, wrapper
 // home and installation, highest precedence first. With wrapper set, the
 // installation is the distribution the wrapper in dir pins.
 func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps map[string]configSetting, wrapper bool) []string {
-	userHome := gradleUserHomeArg(args)
-	if userHome == "" {
-		var set bool
-		if s, ok := cliProps["gradle.user.home"]; ok {
-			userHome, set = s.value, true
-		} else {
-			userHome, set = envValue(environ, "GRADLE_USER_HOME")
-		}
-		switch {
-		case !set:
-			userHome = jvmJoin(javaUserHome(environ, nil), ".gradle")
-		case userHome == "":
-			// Gradle takes an empty user home as the working directory
-			// (verified against Gradle 9.4).
-			userHome = dir
-		}
-	}
+	userHome := gradleUserHome(environ, dir, args, cliProps)
 	files := []string{jvmJoin(userHome, "gradle.properties")}
 	if wrapper {
 		install, err := gradleWrapperInstall(userHome, dir)
@@ -107,6 +91,33 @@ func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps
 		return files
 	}
 	return append(files, filepath.Join(filepath.Dir(filepath.Dir(resolved)), "gradle.properties"))
+}
+
+// gradleUserHome returns the Gradle user home of a gradle run from dir: -g in
+// args, else -Dgradle.user.home in args, then in the client JVM's options,
+// else GRADLE_USER_HOME, else .gradle in user.home (verified against Gradle
+// 9.9.1).
+func gradleUserHome(environ []string, dir string, args []string, cliProps map[string]configSetting) string {
+	if userHome := gradleUserHomeArg(args); userHome != "" {
+		return userHome
+	}
+	jvm := jvmProps([]string{"gradle.user.home", "user.home"}, gradleJVMOptions(environ)...)
+	var userHome string
+	var set bool
+	if s, ok := cliProps["gradle.user.home"]; ok {
+		userHome, set = s.value, true
+	} else if userHome, set = jvm["gradle.user.home"]; !set {
+		userHome, set = envValue(environ, "GRADLE_USER_HOME")
+	}
+	switch {
+	case !set:
+		return jvmJoin(javaUserHome(environ, jvm), ".gradle")
+	case userHome == "":
+		// Gradle takes an empty user home as the working directory
+		// (verified against Gradle 9.4).
+		return dir
+	}
+	return userHome
 }
 
 // gradleUserHomeArg returns the value of the last -g in args, as "-g dir",

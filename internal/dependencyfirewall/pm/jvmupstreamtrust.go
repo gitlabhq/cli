@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -34,24 +35,31 @@ var (
 var trustStoreProperties = []string{trustStoreProperty, trustStorePasswordProperty, trustStoreTypeProperty}
 
 // jvmTrustProps returns the truststore properties a JVM started with the -D
-// options in sources has, over those in defaults. Later sources override
-// earlier ones, as later options do on the java command line.
+// options in sources has, over those in defaults.
 func jvmTrustProps(defaults map[string]string, sources ...string) map[string]string {
-	props := make(map[string]string, len(trustStoreProperties))
+	props := jvmProps(trustStoreProperties, sources...)
 	for _, name := range trustStoreProperties {
 		if value, ok := defaults[name]; ok {
-			props[name] = value
+			if _, set := props[name]; !set {
+				props[name] = value
+			}
 		}
 	}
+	return props
+}
+
+// jvmProps returns the properties in names that a JVM started with the -D
+// options in sources has. Later sources override earlier ones, as later
+// options do on the java command line.
+func jvmProps(names []string, sources ...string) map[string]string {
+	props := make(map[string]string, len(names))
 	for _, src := range sources {
 		for _, arg := range splitJVMArgs(src) {
 			rest, ok := strings.CutPrefix(arg, "-D")
 			if !ok {
 				continue
 			}
-			name, value, _ := strings.Cut(rest, "=")
-			switch name {
-			case trustStoreProperty, trustStorePasswordProperty, trustStoreTypeProperty:
+			if name, value, _ := strings.Cut(rest, "="); slices.Contains(names, name) {
 				props[name] = value
 			}
 		}

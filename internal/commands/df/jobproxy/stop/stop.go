@@ -29,7 +29,7 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the job-level proxy started by `job-proxy start`.",
 		Long: heredoc.Docf(`
-			Stop the job-level Dependency Firewall proxy that %[1]sjob-proxy start%[1]s started in this shell. You do not usually need it in a CI/CD job, because the proxy stops when the job's container stops.
+			Stop the job-level Dependency Firewall proxy that %[1]sjob-proxy start%[1]s started in this shell, and remove the proxy certificate it added to the system trust store and the Gradle init script it wrote. You do not usually need it in a CI/CD job, because the proxy stops when the job's container stops.
 		`, "`"),
 		Example: heredoc.Doc(`
 			# Stop the proxy before the job ends
@@ -60,10 +60,11 @@ func (o *options) complete() error {
 }
 
 func (o *options) run(_ context.Context) error {
-	// Remove the per-run proxy CA from the host trust store on the way out, even
-	// when the daemon is already gone, so a shell executor's trust store is not
-	// left polluted. Best-effort.
+	// Remove the per-run proxy CA from the host trust store and the Gradle init
+	// script on the way out, even when the daemon is already gone, so a shell
+	// executor is not left polluted. Best-effort.
 	defer session.RemoveSystemTrust(o.stateDir, o.io.LogErrorf)
+	defer session.RemoveGradleInitScript(o.stateDir, o.io.LogErrorf)
 
 	pidBytes, err := os.ReadFile(filepath.Join(o.stateDir, session.PIDFile))
 	if err != nil {

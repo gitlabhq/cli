@@ -56,6 +56,7 @@ glab dependency-firewall ci-summary
 
 ```plaintext
 DOCKER_HOST: when it is a tcp:// address or has no scheme, start adds the Docker daemon host to NO_PROXY, so the Docker CLI reaches a Docker-in-Docker service directly.
+GRADLE_USER_HOME: Gradle user home whose init.d directory start writes the Gradle init script into, unless -Dgradle.user.home in GRADLE_OPTS or JAVA_OPTS sets another. Defaults to ~/.gradle. The proxy refreshes its script every minute until CI_JOB_TIMEOUT has passed, and start removes the scripts earlier runs left there once no proxy has refreshed them for 10 minutes.
 GLAB_DF_JOB_PROXY_STATE_DIR: directory for the proxy's runtime state (address, pid, CA). Set it to pin a known location; otherwise start creates a fresh per-user directory and exports this variable so `job-proxy stop` finds the same proxy.
 GLAB_DF_JOB_PROXY_SCOPE: the scope to use when --scope isn't given. Set it in a CI/CD variable to choose the scope without changing the job script.
 ```

@@ -142,6 +142,12 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	defer signal.Stop(sigs)
 	tick := time.NewTicker(flushInterval)
 	defer tick.Stop()
+	heartbeat := time.NewTicker(gradleInitScriptHeartbeat)
+	defer heartbeat.Stop()
+	refreshUntil, err := gradleInitScriptRefreshDeadline(os.Getenv("CI_JOB_TIMEOUT"), time.Now())
+	if err != nil {
+		cfg.IO.LogErrorf("dependency firewall: %v\n", err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -152,6 +158,8 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 			return nil
 		case <-tick.C:
 			flush()
+		case now := <-heartbeat.C:
+			refreshGradleInitScript(cfg.StateDir, now, refreshUntil, cfg.IO.LogErrorf)
 		}
 	}
 }

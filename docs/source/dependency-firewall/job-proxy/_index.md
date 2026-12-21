@@ -32,6 +32,10 @@ Maven prefers a `<proxy>` in its user settings, such as `~/.m2/settings.xml`, to
 
 It adds the proxy certificate to your trust rather than replacing it: it installs the certificate into the system trust store and, for tools that read a CA bundle instead, writes a bundle that is your existing trust plus the proxy certificate. Maven and Gradle get a truststore of their own instead, so the proxy's connections to registries trust the JVM truststore they would have loaded, as `glab dependency-firewall maven` and `glab dependency-firewall gradle` do. Like those commands, it warns when a truststore option that Maven or Gradle applies later, such as one in `_JAVA_OPTIONS`, would replace the truststore it gives them.
 
+Gradle applies proxy settings from `gradle.properties` over its environment, so for Gradle the command also writes an init script into the `init.d` directory of the Gradle user home, which `job-proxy stop` removes. The script routes Gradle through the proxy whatever `gradle.properties` or `-D` on the command line sets for `http.proxyHost`, `http.proxyPort`, `https.proxyHost`, `https.proxyPort` and `http.nonProxyHosts`, and applies only to builds run with the variables the command exports. The proxy does not use Gradle's own proxy settings for its outbound connections.
+
+The Gradle user home is the one `-Dgradle.user.home` in `GRADLE_OPTS` or `JAVA_OPTS` sets, else `GRADLE_USER_HOME`, else `~/.gradle`. Set it before you run `job-proxy start`. A build that sets another user home with `-g` doesn't run the script.
+
 This feature is an experiment and is not ready for production use.
 It might be unstable or removed at any time.
 For more information, see

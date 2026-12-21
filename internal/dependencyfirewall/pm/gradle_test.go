@@ -94,6 +94,52 @@ func TestGradlePinsProxyOnCommandLine(t *testing.T) {
 	}, pinner.pinnedArgs("http://127.0.0.1:52999"))
 }
 
+// The job init script pins what pinnedArgs pins, and only for the job whose
+// variable matches, quoted so a path can't break out of the Groovy string.
+func TestGradleJobInitScriptPinsProxyForItsJob(t *testing.T) {
+	t.Parallel()
+	script, ok := GradleJobInitScript("http://127.0.0.1:52999", "STATE", `C:\it's`)
+	require.True(t, ok)
+	assert.Equal(t, `// Written by glab dependency-firewall job-proxy start. job-proxy stop removes it.
+if (System.getenv('STATE') == 'C:\\it\'s') {
+    System.setProperty('http.proxyHost', '127.0.0.1')
+    System.setProperty('http.proxyPort', '52999')
+    System.setProperty('https.proxyHost', '127.0.0.1')
+    System.setProperty('https.proxyPort', '52999')
+    System.setProperty('http.nonProxyHosts', '')
+}
+`, string(script))
+
+	_, ok = GradleJobInitScript("http://127.0.0.1", "STATE", "/x")
+	assert.False(t, ok, "a proxy URL without a port must not yield a script")
+}
+
+// job-proxy start can't see gradle's command line, but the client JVM's
+// options choose the user home too. Each row is what Gradle 9.9.1 does.
+func TestGradleInitDirFollowsTheClientJVMOptions(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{name: "GRADLE_USER_HOME", env: []string{"GRADLE_USER_HOME=/env"}, want: "/env"},
+		{name: "GRADLE_OPTS wins over GRADLE_USER_HOME", env: []string{"GRADLE_USER_HOME=/env", "GRADLE_OPTS=-Xmx1g -Dgradle.user.home=/opts"}, want: "/opts"},
+		{name: "JAVA_OPTS wins over GRADLE_USER_HOME", env: []string{"GRADLE_USER_HOME=/env", "JAVA_OPTS=-Dgradle.user.home=/java"}, want: "/java"},
+		{name: "GRADLE_OPTS comes after JAVA_OPTS", env: []string{"JAVA_OPTS=-Dgradle.user.home=/java", "GRADLE_OPTS=-Dgradle.user.home=/opts"}, want: "/opts"},
+		{name: "_JAVA_OPTIONS comes last", env: []string{"GRADLE_OPTS=-Dgradle.user.home=/opts", "_JAVA_OPTIONS=-Dgradle.user.home=/underscore"}, want: "/underscore"},
+		{name: "user.home moves the default", env: []string{"GRADLE_OPTS=-Duser.home=/uh"}, want: "/uh/.gradle"},
+		{name: "an empty gradle.user.home is the working directory", env: []string{"GRADLE_USER_HOME=/env", "GRADLE_OPTS=-Dgradle.user.home="}, want: dir},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, filepath.Join(filepath.FromSlash(tt.want), "init.d"), GradleInitDir(tt.env, dir))
+		})
+	}
+}
+
 func TestRunGradleLogsTheCommandTheUserRan(t *testing.T) {
 	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")

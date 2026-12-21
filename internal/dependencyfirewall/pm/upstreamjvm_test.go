@@ -299,6 +299,13 @@ func TestGradleUpstreamProxyFromProperties(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "-Dgradle.user.home in GRADLE_OPTS chooses the Gradle user home over GRADLE_USER_HOME",
+			files:  map[string]string{"other/gradle.properties": "systemProp.https.proxyHost=corp\n", "guh/gradle.properties": "systemProp.https.proxyHost=user\n"},
+			env:    []string{"GRADLE_OPTS=-Dgradle.user.home=$ROOT/other"},
+			want:   upstreamProxy{Source: "$ROOT/other/gradle.properties (systemProp.https.proxyHost)", URL: "http://corp:443"},
+			wantOK: true,
+		},
+		{
 			name:   "an empty -g counts as unset",
 			files:  map[string]string{"guh/gradle.properties": "systemProp.https.proxyHost=user\n"},
 			args:   []string{"-g", ""},
