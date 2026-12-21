@@ -3,8 +3,10 @@ package pm
 import (
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -63,6 +65,43 @@ func (m *gradleManager) pinnedArgs(proxyURL string) []string {
 		return nil
 	}
 	return append(args, "-Dhttp.nonProxyHosts=")
+}
+
+// GradleInitDir returns the init.d directory of the Gradle user home that a
+// gradle run from dir with environ uses. Gradle runs every init script there
+// in each build.
+func GradleInitDir(environ []string, dir string) string {
+	return filepath.Join(gradleUserHome(environ, dir, nil, nil), "init.d")
+}
+
+// GradleJobInitScript returns a Gradle init script that sets the properties
+// pinnedArgs sets, for a job whose gradle command lines glab can't change.
+// Gradle runs init scripts after it applies systemProp.* from gradle.properties
+// and -D from the command line, so the script outranks both. It applies only
+// while the environment variable key is value. It returns false if proxyURL
+// has no host and port.
+func GradleJobInitScript(proxyURL, key, value string) ([]byte, bool) {
+	args := new(gradleManager).pinnedArgs(proxyURL)
+	if args == nil {
+		return nil, false
+	}
+	var b strings.Builder
+	b.WriteString("// Written by glab dependency-firewall job-proxy start. job-proxy stop removes it.\n")
+	fmt.Fprintf(&b, "if (System.getenv(%s) == %s) {\n", groovyString(key), groovyString(value))
+	for _, a := range args {
+		k, v, _ := strings.Cut(strings.TrimPrefix(a, "-D"), "=")
+		fmt.Fprintf(&b, "    System.setProperty(%s, %s)\n", groovyString(k), groovyString(v))
+	}
+	b.WriteString("}\n")
+	return []byte(b.String()), true
+}
+
+var groovyEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`)
+
+// groovyString quotes s as a Groovy single-quoted string, which does not
+// interpolate.
+func groovyString(s string) string {
+	return "'" + groovyEscaper.Replace(s) + "'"
 }
 
 // rewriteArgs takes out the caller's -D for the properties pinnedArgs sets;
@@ -177,12 +216,9 @@ func (m *gradleManager) CleanupCAFiles(caPath string) {
 
 // upstreamTrustAnchors returns the certificates in the truststore gradle's
 // JVM would load. glab replaces that truststore for the child, so the user's
-// anchors move to the registry side. The gradle launcher passes JAVA_OPTS
-// before GRADLE_OPTS. The JVM reads JAVA_TOOL_OPTIONS first, the java
-// launcher puts JDK_JAVA_OPTIONS before the command line, and _JAVA_OPTIONS
-// comes last. The error also reports a truststore option in _JAVA_OPTIONS or
-// on the gradle command line, which gradle applies over GRADLE_OPTS, so it
-// replaces glab's in the child.
+// anchors move to the registry side. The error also reports a truststore
+// option in _JAVA_OPTIONS or on the gradle command line, which gradle applies
+// over GRADLE_OPTS, so it replaces glab's in the child.
 func (m *gradleManager) upstreamTrustAnchors(env []string, dir string, args []string) ([]*x509.Certificate, error) {
 	certs, err := jvmTrustAnchors(env, dir, gradleTrustProps(env))
 	return certs, errors.Join(err,
@@ -191,9 +227,19 @@ func (m *gradleManager) upstreamTrustAnchors(env []string, dir string, args []st
 }
 
 func gradleTrustProps(env []string) map[string]string {
-	return jvmTrustProps(nil,
+	return jvmTrustProps(nil, gradleJVMOptions(env)...)
+}
+
+// gradleJVMOptions returns the variables whose options the gradle client JVM
+// starts with, in the order it applies them. The JVM reads JAVA_TOOL_OPTIONS
+// first, the java launcher puts JDK_JAVA_OPTIONS before the command line, the
+// gradle launcher passes JAVA_OPTS before GRADLE_OPTS, and _JAVA_OPTIONS
+// comes last.
+func gradleJVMOptions(env []string) []string {
+	return []string{
 		lookupEnv(env, "JAVA_TOOL_OPTIONS"), lookupEnv(env, "JDK_JAVA_OPTIONS"), lookupEnv(env, "JAVA_OPTS"),
-		lookupEnv(env, "GRADLE_OPTS"), lookupEnv(env, "_JAVA_OPTIONS"))
+		lookupEnv(env, "GRADLE_OPTS"), lookupEnv(env, "_JAVA_OPTIONS"),
+	}
 }
 
 // gradleArgProperties returns the system properties the gradle command line
