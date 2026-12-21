@@ -49,7 +49,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/pretty v1.3.1
 	github.com/yuin/goldmark/v2 v2.1.17
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	gitlab.com/gitlab-org/api/client-go/v3 v3.63.0
 	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow v0.1.24
 	gitlab.com/gitlab-org/protos/gen/go/gitlab/autoflow/rpc v0.1.10
