@@ -863,8 +863,8 @@ func TestNewClientFromConfig_EnvOAuth2TokenIgnoresStoredRefreshToken(t *testing.
 		t.Setenv(k, "")
 	}
 
-	// A stored expiry keeps the old code on the refresh path, so pairing shows up
-	// as a stored refresh token rather than as an expiry parse error.
+	// The stored expiry keeps a paired login on the refresh path, so pairing shows
+	// up as a stored refresh token rather than as an expiry parse error.
 	storedLogin := func(host string) config.Config {
 		return config.NewFromString("hosts:\n  " + host + ":\n    is_oauth2: \"true\"\n    oauth2_refresh_token: stored-refresh-token\n    oauth2_expiry_date: \"2099-01-02T03:04:05Z\"\n")
 	}
