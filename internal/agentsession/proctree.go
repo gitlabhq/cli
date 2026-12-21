@@ -22,14 +22,8 @@ type procTable interface {
 // system is what the package reads from the operating system. Tests build
 // their own.
 type system struct {
-	procs   procTable
-	selfPID func() int
-	// pidNamespace identifies the PID namespace, where PIDs repeat between
-	// containers on one host.
-	pidNamespace func() string
-	// bootSession identifies this boot of this host, on every platform that
-	// has such an ID. It names the session files.
-	bootSession   func() string
+	procs         procTable
+	selfPID       func() int
 	dirIsPrivate  func(dir string) bool
 	fileIsPrivate func(path string) bool
 	// The helper polls for the session file because Claude Code can run it
@@ -42,8 +36,6 @@ func osSystem() *system {
 	return &system{
 		procs:         osProcs{},
 		selfPID:       os.Getpid,
-		pidNamespace:  processPIDNamespace,
-		bootSession:   processBootSession,
 		dirIsPrivate:  isPrivateDir,
 		fileIsPrivate: isPrivateFile,
 		pollInterval:  25 * time.Millisecond,
@@ -87,12 +79,6 @@ func (s *system) agentParent() (agentProcess, error) {
 		pid = ppid
 	}
 	return agentProcess{}, fmt.Errorf("no ancestor within %d levels is not a shell", maxShellWalk)
-}
-
-// alive reports whether p is still running, and not a reused PID.
-func (s *system) alive(p agentProcess) bool {
-	_, start, _, err := s.procs.parent(p.pid)
-	return err == nil && start == p.start
 }
 
 var shells = map[string]struct{}{

@@ -2,11 +2,7 @@
 
 package agentsession
 
-import (
-	"golang.org/x/sys/unix"
-
-	"gitlab.com/gitlab-org/cli/internal/dbg"
-)
+import "golang.org/x/sys/unix"
 
 type osProcs struct{}
 
@@ -18,20 +14,4 @@ func (osProcs) parent(pid int) (int, int64, string, error) {
 	}
 	start := kp.Proc.P_starttime.Sec*1_000_000 + int64(kp.Proc.P_starttime.Usec)
 	return int(kp.Eproc.Ppid), start, unix.ByteSliceToString(kp.Proc.P_comm[:]), nil
-}
-
-// processBootSession returns the UUID that macOS gives each boot, which
-// also differs between hosts.
-func processBootSession() string {
-	id, err := unix.Sysctl("kern.bootsessionuuid")
-	if err != nil {
-		dbg.Debugf("could not read the boot session UUID: %v", err)
-		return ""
-	}
-	return id
-}
-
-// processPIDNamespace is empty on macOS, which has no PID namespaces.
-func processPIDNamespace() string {
-	return ""
 }
