@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,17 +26,13 @@ type fakeProc struct {
 	comm  string
 }
 
-// fakeProcs is a process table, safe for concurrent use. A nil procs map
-// fails every lookup with err.
+// fakeProcs is a process table. A nil procs map fails every lookup with err.
 type fakeProcs struct {
-	mu    sync.Mutex
 	procs map[int]fakeProc
 	err   error
 }
 
 func (f *fakeProcs) parent(pid int) (int, int64, string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.err != nil {
 		return 0, 0, "", f.err
 	}
@@ -49,15 +44,14 @@ func (f *fakeProcs) parent(pid int) (int, int64, string, error) {
 }
 
 func (f *fakeProcs) set(pid int, p fakeProc) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.procs[pid] = p
 }
 
 // testSystem is a system for the test: glab (pid 500) runs directly under
 // claude (200, started at 1234), as the probe saw, which runs under a login
 // shell (100). Another claude (300) runs too. Start times count from boot,
-// as on Linux.
+// as on Linux. It never waits for a session file; the tests of the wait set
+// pollTimeout.
 func testSystem(t *testing.T) (*system, *fakeProcs) {
 	t.Helper()
 	f := &fakeProcs{procs: map[int]fakeProc{
@@ -68,19 +62,21 @@ func testSystem(t *testing.T) (*system, *fakeProcs) {
 	}}
 	s := osSystem()
 	s.procs, s.selfPID = f, func() int { return 500 }
-	s.bootID = func() string { return "boot-1" }
 	s.pidNamespace = func() string { return "" }
 	s.bootSession = func() string { return "host-1" }
+	s.pollTimeout = 0
 	return s, f
 }
 
 var claudeProc = agentProcess{pid: 200, start: 1234}
 
-func sessionKey(t *testing.T, s *system, o KeyOptions) Key {
+const noSession = "the SessionStart hook recorded no session: "
+
+func sessionID(t *testing.T, s *system, stateDir string) string {
 	t.Helper()
-	key, err := s.sessionKey(t.Context(), o)
+	id, err := s.sessionID(t.Context(), stateDir)
 	require.NoError(t, err)
-	return key
+	return id
 }
 
 func TestAgentParent(t *testing.T) {
@@ -141,15 +137,15 @@ func writeSession(t *testing.T, s *system, stateDir string, pid int, f sessionFi
 	require.NoError(t, writePrivateFile(s.sessionPath(stateDir, pid), data))
 }
 
-func TestSessionKey(t *testing.T) {
+func TestSessionID(t *testing.T) {
 	sessionUUID := "0f4c2d6a-8a1e-4b7f-9c3d-1e2f3a4b5c6d"
 
-	t.Run("the file for the parent gives the hook key", func(t *testing.T) {
+	t.Run("the file for the parent gives the session ID", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
 
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}))
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 	})
 
 	t.Run("another PID's file is never read", func(t *testing.T) {
@@ -158,49 +154,44 @@ func TestSessionKey(t *testing.T) {
 		state := t.TempDir()
 		writeSession(t, s, state, 300, sessionFile{SessionID: sessionUUID, ParentStart: 2000})
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.NotEqual(t, sessionUUID, key.Value)
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook")
 	})
 
-	t.Run("a missing session directory falls back and says so", func(t *testing.T) {
+	t.Run("a missing session directory gives no session and says so", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.Equal(t, "no session file from the SessionStart hook", key.Reason)
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook")
 	})
 
-	t.Run("a missing session file falls back and says so", func(t *testing.T) {
+	t.Run("a missing session file gives no session and says so", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		require.NoError(t, ensurePrivateDir(sessionDir(state)))
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.Equal(t, "no session file from the SessionStart hook", key.Reason)
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook")
 	})
 
-	t.Run("a reused PID falls back and says why", func(t *testing.T) {
+	t.Run("a reused PID gives no session and says why", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 999})
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.Equal(t, "the session file was rejected: the session file belongs to an earlier process with the same PID", key.Reason)
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"the session file was rejected: the session file belongs to an earlier process with the same PID")
 	})
 
-	t.Run("a file another user may have written falls back and says why", func(t *testing.T) {
+	t.Run("a file another user may have written gives no session and says why", func(t *testing.T) {
 		s, _ := testSystem(t)
 		s.fileIsPrivate = func(string) bool { return false }
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.Equal(t, "the session file was rejected: the session file is not a regular 0600 file of this user", key.Reason)
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"the session file was rejected: the session file is not a regular 0600 file of this user")
 	})
 
 	for _, tc := range []struct {
@@ -210,16 +201,15 @@ func TestSessionKey(t *testing.T) {
 		{"another version", `{"v":99}`, fmt.Sprintf("the session file was rejected: the session file has version 99, not %d", sessionFileVersion)},
 		{"an invalid session ID", fmt.Sprintf(`{"v":%d,"session_id":"secret.id"}`, sessionFileVersion), "the session file was rejected: the session file has an invalid session ID"},
 	} {
-		t.Run("a session file with "+tc.name+" falls back and says why", func(t *testing.T) {
+		t.Run("a session file with "+tc.name+" gives no session and says why", func(t *testing.T) {
 			s, _ := testSystem(t)
 			state := t.TempDir()
 			require.NoError(t, ensurePrivateDir(sessionDir(state)))
 			require.NoError(t, writePrivateFile(s.sessionPath(state, 200), []byte(tc.data)))
 
-			key := sessionKey(t, s, KeyOptions{StateDir: state})
-			assert.Equal(t, SourceFallback, key.Source)
-			assert.Equal(t, tc.reason, key.Reason)
-			assert.NotContains(t, key.Reason, "secret")
+			_, err := s.sessionID(t.Context(), state)
+			require.EqualError(t, err, noSession+tc.reason)
+			assert.NotContains(t, err.Error(), "secret")
 		})
 	}
 
@@ -232,7 +222,8 @@ func TestSessionKey(t *testing.T) {
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
 		require.NoError(t, os.Chmod(sessionDir(state), 0o777))
 
-		assert.Equal(t, SourceFallback, sessionKey(t, s, KeyOptions{StateDir: state}).Source)
+		_, err := s.sessionFor(state, claudeProc)
+		require.ErrorIs(t, err, errSessionDirNotPrivate)
 	})
 
 	t.Run("a file that another user may have written is ignored, even by a waiting run", func(t *testing.T) {
@@ -242,8 +233,8 @@ func TestSessionKey(t *testing.T) {
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.Equal(t, SourceFallback, key.Source, "tightening the directory does not make a planted file trustworthy")
+		_, err := s.sessionID(t.Context(), state)
+		require.ErrorContains(t, err, "is not a regular 0600 file of this user", "tightening the directory does not make a planted file trustworthy")
 	})
 
 	t.Run("a file readable by others is ignored", func(t *testing.T) {
@@ -255,84 +246,13 @@ func TestSessionKey(t *testing.T) {
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
 		require.NoError(t, os.Chmod(s.sessionPath(state, 200), 0o644))
 
-		assert.Equal(t, SourceFallback, sessionKey(t, s, KeyOptions{StateDir: state}).Source)
+		_, err := s.sessionID(t.Context(), state)
+		require.ErrorContains(t, err, "is not a regular 0600 file of this user")
 	})
 
-	t.Run("a run cut short records no wait", func(t *testing.T) {
+	t.Run("a file written while polling gives the session ID", func(t *testing.T) {
 		s, _ := testSystem(t)
-		state := t.TempDir()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-
-		key, err := s.sessionKey(ctx, KeyOptions{StateDir: state, Wait: true})
-		require.NoError(t, err)
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.NoFileExists(t, s.fallbackPath(state, 200), "a signal during the poll must not stop later runs from waiting")
-	})
-
-	t.Run("a run that does not wait records no wait", func(t *testing.T) {
-		s, _ := testSystem(t)
-		state := t.TempDir()
-
-		assert.Equal(t, SourceFallback, sessionKey(t, s, KeyOptions{StateDir: state}).Source)
-		assert.NoFileExists(t, s.fallbackPath(state, 200), "a run that does not wait must not stop the helper from waiting")
-	})
-
-	t.Run("a marker of another version is not honoured", func(t *testing.T) {
-		s, _ := testSystem(t)
-		s.pollTimeout = 100 * time.Millisecond
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		require.NoError(t, writePrivateFile(s.fallbackPath(state, 200), []byte(`{"v":2,"parent_start":1234}`)))
-
-		start := time.Now()
-		sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.GreaterOrEqual(t, time.Since(start), s.pollTimeout)
-	})
-
-	t.Run("recording a wait sweeps the files of exited processes", func(t *testing.T) {
-		s, _ := testSystem(t)
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		require.NoError(t, writePrivateFile(s.fallbackPath(state, 999), []byte(`{"v":1,"parent_start":1}`)))
-
-		s.markFallback(state, claudeProc)
-		assert.NoFileExists(t, s.fallbackPath(state, 999), "markers pile up when the SessionStart hook never runs")
-		assert.FileExists(t, s.fallbackPath(state, 200))
-	})
-
-	t.Run("recording a wait sweeps only while holding the session lock", func(t *testing.T) {
-		s, _ := testSystem(t)
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		require.NoError(t, writePrivateFile(s.sessionPath(state, 999), []byte(`{"v":1,"parent_start":1}`)))
-		unlock, err := config.LockFile(filepath.Join(sessionDir(state), ".lock"), 0)
-		require.NoError(t, err)
-
-		s.markFallback(state, claudeProc)
-		assert.FileExists(t, s.sessionPath(state, 999), "a SessionStart hook holding the lock may be writing this file for a reused PID")
-		assert.FileExists(t, s.fallbackPath(state, 200), "the marker is written without the lock")
-
-		unlock()
-		s.markFallback(state, claudeProc)
-		assert.NoFileExists(t, s.sessionPath(state, 999))
-	})
-
-	t.Run("a marker that another user may have written is not honoured", func(t *testing.T) {
-		s, _ := testSystem(t)
-		s.pollTimeout = 100 * time.Millisecond
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		require.NoError(t, os.WriteFile(s.fallbackPath(state, 200), []byte(`{"v":1,"parent_start":1234}`), 0o600))
-		require.NoError(t, os.Chmod(s.fallbackPath(state, 200), 0o644))
-
-		start := time.Now()
-		sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.GreaterOrEqual(t, time.Since(start), s.pollTimeout, "the first run still waits for the session file")
-	})
-
-	t.Run("a file written while polling gives the hook key", func(t *testing.T) {
-		s, _ := testSystem(t)
+		s.pollTimeout = 2 * time.Second
 		state := t.TempDir()
 		data, err := json.Marshal(sessionFile{V: 1, SessionID: sessionUUID, ParentStart: 1234})
 		require.NoError(t, err)
@@ -344,9 +264,9 @@ func TestSessionKey(t *testing.T) {
 		}()
 
 		start := time.Now()
-		key := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
+		id := sessionID(t, s, state)
 		require.NoError(t, <-written)
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, key)
+		assert.Equal(t, sessionUUID, id)
 		assert.Less(t, time.Since(start), s.pollTimeout)
 	})
 
@@ -361,199 +281,106 @@ func TestSessionKey(t *testing.T) {
 			written <- writePrivateFile(s.sessionPath(state, 200), []byte("{"))
 		}()
 
-		key := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
+		_, err := s.sessionID(t.Context(), state)
 		require.NoError(t, <-written)
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.Equal(t, "the session file was rejected: parse the session file: unexpected end of JSON input", key.Reason)
+		require.EqualError(t, err, noSession+"the session file was rejected: parse the session file: unexpected end of JSON input")
 	})
 
-	t.Run("no file after polling gives a fallback that is kept", func(t *testing.T) {
+	t.Run("no file after polling gives no session", func(t *testing.T) {
 		s, _ := testSystem(t)
 		s.pollTimeout = 400 * time.Millisecond
 		state := t.TempDir()
 
 		start := time.Now()
-		first := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook")
 		assert.GreaterOrEqual(t, time.Since(start), s.pollTimeout)
-		assert.Equal(t, SourceFallback, first.Source)
-		_, err := uuid.Parse(first.Value)
-		require.NoError(t, err)
-		assert.FileExists(t, s.fallbackPath(state, 200), "the first run records that it waited")
-
-		start = time.Now()
-		second := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.Less(t, time.Since(start), s.pollTimeout/2, "a reconnect or retry does not wait again")
-		assert.Equal(t, first.Value, second.Value, "the fallback key is the same for the same Claude Code process")
 
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}), "a later call switches to the hook key")
+		assert.Equal(t, sessionUUID, sessionID(t, s, state), "a later run finds the session")
 	})
 
-	t.Run("an existing fallback is not polled for", func(t *testing.T) {
+	t.Run("a directory that is not private is not waited for", func(t *testing.T) {
 		s, _ := testSystem(t)
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		s.markFallback(state, claudeProc)
-
-		start := time.Now()
-		key := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.Equal(t, s.fallbackKey(claudeProc), key.Value)
-		assert.Less(t, time.Since(start), s.pollTimeout/2, "a process that settled on the fallback does not wait again")
-
-		s.pollTimeout = 100 * time.Millisecond
-		s.markFallback(state, agentProcess{pid: 200, start: 999})
-		start = time.Now()
-		sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		assert.GreaterOrEqual(t, time.Since(start), s.pollTimeout, "the marker of an exited process whose PID was reused does not count")
-	})
-
-	t.Run("a directory that is not private gives one key per process", func(t *testing.T) {
-		s, _ := testSystem(t)
+		s.pollTimeout = 2 * time.Second
 		s.dirIsPrivate = func(string) bool { return false }
 		state := t.TempDir()
 
 		start := time.Now()
-		first := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
-		second := sessionKey(t, s, KeyOptions{StateDir: state, Wait: true})
+		_, err := s.sessionID(t.Context(), state)
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook; "+sessionDir(state)+" is not a directory that only you can write")
 		assert.Less(t, time.Since(start), s.pollTimeout/2, "no file there can be trusted, so nothing is waited for")
-		assert.Equal(t, SourceFallback, first.Source)
-		assert.Contains(t, first.Reason, "is not a directory that only you can write")
-		assert.Equal(t, first.Value, second.Value, "a bind mount or a filesystem that ignores chmod does not get a new session row on every run")
-		assert.NoFileExists(t, s.fallbackPath(state, 200))
 	})
 
 	t.Run("polling stops at the deadline", func(t *testing.T) {
 		s, _ := testSystem(t)
+		s.pollTimeout = 2 * time.Second
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 
 		start := time.Now()
-		key, err := s.sessionKey(ctx, KeyOptions{StateDir: t.TempDir(), Wait: true})
-		require.NoError(t, err)
-		assert.Equal(t, SourceFallback, key.Source)
+		_, err := s.sessionID(ctx, t.TempDir())
+		require.EqualError(t, err, noSession+"no session file from the SessionStart hook")
 		assert.Less(t, time.Since(start), s.pollTimeout/2)
 	})
 
-	t.Run("the fallback key of a reused PID is not reused", func(t *testing.T) {
-		s, f := testSystem(t)
-		state := t.TempDir()
-		first := sessionKey(t, s, KeyOptions{StateDir: state})
-		f.set(200, fakeProc{ppid: 100, start: 7777, comm: "claude"})
-
-		assert.NotEqual(t, first.Value, sessionKey(t, s, KeyOptions{StateDir: state}).Value)
-	})
-
-	t.Run("concurrent helpers agree on one fallback key", func(t *testing.T) {
-		s, _ := testSystem(t)
-		s.pollTimeout = 50 * time.Millisecond
-		state := t.TempDir()
-		const n = 8
-		keys := make([]string, n)
-		var wg sync.WaitGroup
-		for i := range n {
-			wg.Go(func() {
-				key, err := s.sessionKey(t.Context(), KeyOptions{StateDir: state, Wait: true})
-				assert.NoError(t, err)
-				keys[i] = key.Value
-			})
-		}
-		wg.Wait()
-		for i := range n {
-			assert.Equal(t, keys[0], keys[i])
-		}
-	})
-
-	t.Run("a rewritten file after /clear changes the key", func(t *testing.T) {
+	t.Run("a rewritten file after /clear changes the session ID", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
-		require.Equal(t, sessionUUID, sessionKey(t, s, KeyOptions{StateDir: state}).Value)
+		require.Equal(t, sessionUUID, sessionID(t, s, state))
 
 		cleared := uuid.NewString()
-		writeSession(t, s, state, 200, sessionFile{SessionID: cleared, Source: "clear", ParentStart: 1234})
-		assert.Equal(t, cleared, sessionKey(t, s, KeyOptions{StateDir: state}).Value)
+		writeSession(t, s, state, 200, sessionFile{SessionID: cleared, ParentStart: 1234})
+		assert.Equal(t, cleared, sessionID(t, s, state))
 	})
 
-	t.Run("CLAUDE_CODE_SESSION_ID never changes the key", func(t *testing.T) {
+	t.Run("CLAUDE_CODE_SESSION_ID never changes the session ID", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		inherited := uuid.NewString()
 		t.Setenv("CLAUDE_CODE_SESSION_ID", inherited)
 
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234})
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}))
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 
-		key := sessionKey(t, s, KeyOptions{StateDir: t.TempDir()})
-		assert.Equal(t, SourceFallback, key.Source)
-		assert.NotEqual(t, inherited, key.Value, "without a file, the variable is not used either")
+		_, err := s.sessionID(t.Context(), t.TempDir())
+		require.Error(t, err, "without a file, the variable is not used either")
 	})
 
-	t.Run("a non-UUID session ID gives a derived UUID", func(t *testing.T) {
+	t.Run("a session ID that is not a UUID is returned as recorded", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: "not-a-uuid", ParentStart: 1234})
 
-		want := uuid.NewSHA1(uuid.NameSpaceDNS, []byte("gaig.gitlab.com/claude-code/not-a-uuid")).String()
-		assert.Equal(t, Key{Value: want, Source: SourceHook, SessionID: "not-a-uuid"}, sessionKey(t, s, KeyOptions{StateDir: state}), "the mint needs a UUID; audit sync keys with the ID as recorded")
+		assert.Equal(t, "not-a-uuid", sessionID(t, s, state), "audit sync keys the GitLab session with the ID as recorded")
 	})
 
 	t.Run("a failed parent lookup fails closed", func(t *testing.T) {
 		s, f := testSystem(t)
 		f.set(500, fakeProc{ppid: 999, comm: "glab"})
-		_, err := s.sessionKey(t.Context(), KeyOptions{StateDir: t.TempDir()})
+		_, err := s.sessionID(t.Context(), t.TempDir())
 		require.ErrorContains(t, err, "could not find the Claude Code process")
 	})
 
 	t.Run("an unsupported platform fails closed", func(t *testing.T) {
 		s, f := testSystem(t)
 		f.err = errUnsupported
-		_, err := s.sessionKey(t.Context(), KeyOptions{StateDir: t.TempDir()})
+		_, err := s.sessionID(t.Context(), t.TempDir())
 		require.ErrorIs(t, err, errUnsupported)
 	})
 }
 
-func TestFallbackKey(t *testing.T) {
-	s, _ := testSystem(t)
-
-	key := s.fallbackKey(claudeProc)
-	_, err := uuid.Parse(key)
-	require.NoError(t, err)
-	assert.Equal(t, key, s.fallbackKey(claudeProc), "the same process always gets the same key")
-	assert.NotEqual(t, key, s.fallbackKey(agentProcess{pid: 300, start: 1234}), "another PID")
-	assert.NotEqual(t, key, s.fallbackKey(agentProcess{pid: 200, start: 1235}), "a reused PID")
-
-	s.bootID = func() string { return "boot-2" }
-	assert.NotEqual(t, key, s.fallbackKey(claudeProc), "the same PID and start time after a reboot on Linux")
-
-	s.bootID = func() string { return "boot-1" }
-	s.pidNamespace = func() string { return "pid:[4026532001]" }
-	inContainer := s.fallbackKey(claudeProc)
-	assert.NotEqual(t, key, inContainer, "the same PID and start time in another container on the host")
-	s.pidNamespace = func() string { return "pid:[4026532002]" }
-	assert.NotEqual(t, inContainer, s.fallbackKey(claudeProc), "another container")
-}
-
-// The derivation is pinned, because the C1 checks recompute fallback keys
-// independently. Without a PID namespace, as on macOS, it is unchanged.
-func TestFallbackKey_Derivation(t *testing.T) {
-	s, _ := testSystem(t)
-	assert.Equal(t, uuid.NewSHA1(uuid.NameSpaceDNS, []byte("gaig.gitlab.com/claude-code/fallback/boot-1/200/1234")).String(), s.fallbackKey(claudeProc))
-	s.pidNamespace = func() string { return "pid:[4026531836]" }
-	assert.Equal(t, uuid.NewSHA1(uuid.NameSpaceDNS, []byte("gaig.gitlab.com/claude-code/fallback/boot-1/pid:[4026531836]/200/1234")).String(), s.fallbackKey(claudeProc))
-}
-
 func TestRecordSessionStart(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-
 	t.Run("writes the file for the parent", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1", Source: "startup"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 
 		path := s.sessionPath(state, 200)
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"v":1,"session_id":"sess-1","source":"startup","written_at":"2026-10-20T12:00:00Z","parent_start":1234}`, string(data))
+		assert.JSONEq(t, `{"v":1,"session_id":"sess-1","parent_start":1234}`, string(data))
 		if runtime.GOOS != "windows" {
 			info, err := os.Stat(path)
 			require.NoError(t, err)
@@ -567,11 +394,11 @@ func TestRecordSessionStart(t *testing.T) {
 	t.Run("overwrites on clear and resume", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
-		for _, in := range []HookInput{{SessionID: "sess-1", Source: "startup"}, {SessionID: "sess-2", Source: "clear"}, {SessionID: "sess-3", Source: "resume"}} {
-			require.NoError(t, s.recordSessionStart(state, in, now))
+		for _, id := range []string{"sess-1", "sess-2", "sess-3"} {
+			require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: id}))
 			f, err := s.readSessionFile(s.sessionPath(state, 200))
 			require.NoError(t, err)
-			assert.Equal(t, in.SessionID, f.SessionID)
+			assert.Equal(t, id, f.SessionID)
 		}
 	})
 
@@ -581,15 +408,11 @@ func TestRecordSessionStart(t *testing.T) {
 		writeSession(t, s, state, 999, sessionFile{SessionID: "gone", ParentStart: 1})
 		writeSession(t, s, state, 100, sessionFile{SessionID: "reused", ParentStart: 1})
 		writeSession(t, s, state, 300, sessionFile{SessionID: "alive", ParentStart: 2000})
-		require.NoError(t, os.WriteFile(s.fallbackPath(state, 999), []byte(`{"v":1,"key":"x","parent_start":1}`), 0o600))
-		require.NoError(t, os.WriteFile(s.fallbackPath(state, 300), []byte(`{"v":1,"key":"x","parent_start":2000}`), 0o600))
 
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		assert.NoFileExists(t, s.sessionPath(state, 999))
 		assert.NoFileExists(t, s.sessionPath(state, 100))
-		assert.NoFileExists(t, s.fallbackPath(state, 999))
 		assert.FileExists(t, s.sessionPath(state, 300))
-		assert.FileExists(t, s.fallbackPath(state, 300))
 		assert.FileExists(t, s.sessionPath(state, 200))
 	})
 
@@ -602,7 +425,7 @@ func TestRecordSessionStart(t *testing.T) {
 		require.NoError(t, err)
 		defer unlock()
 
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		f, err := s.readSessionFile(s.sessionPath(state, 200))
 		require.NoError(t, err)
 		assert.Equal(t, "sess-1", f.SessionID)
@@ -614,7 +437,7 @@ func TestRecordSessionStart(t *testing.T) {
 		s.dirIsPrivate = func(string) bool { return false }
 		state := t.TempDir()
 
-		require.ErrorContains(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now), "is not a directory that only you can write")
+		require.ErrorContains(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}), "is not a directory that only you can write")
 		assert.NoFileExists(t, s.sessionPath(state, 200))
 	})
 
@@ -622,7 +445,7 @@ func TestRecordSessionStart(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		for _, id := range []string{"", "../x", "a/b", `a\b`, "a.b"} {
-			require.Error(t, s.recordSessionStart(state, HookInput{SessionID: id}, now), id)
+			require.Error(t, s.recordSessionStart(state, HookInput{SessionID: id}), id)
 		}
 		assert.NoDirExists(t, sessionDir(state))
 	})
@@ -632,7 +455,6 @@ func TestRecordSessionStart(t *testing.T) {
 // so a file from another PID namespace is not this namespace's to read,
 // remove or sweep.
 func TestSessionFiles_PIDNamespaces(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	sessionUUID := "0f4c2d6a-8a1e-4b7f-9c3d-1e2f3a4b5c6d"
 	const ours, theirs = "pid:[4026532002]", "pid:[4026532001]"
 
@@ -641,18 +463,19 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 		s.pidNamespace = func() string { return ours }
 		state := t.TempDir()
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234, PIDNamespace: theirs})
-		assert.Equal(t, SourceFallback, sessionKey(t, s, KeyOptions{StateDir: state}).Source, "the same PID and start time in another container")
+		_, err := s.sessionID(t.Context(), state)
+		require.ErrorContains(t, err, "the session file is from another PID namespace", "the same PID and start time in another container")
 
 		writeSession(t, s, state, 200, sessionFile{SessionID: sessionUUID, ParentStart: 1234, PIDNamespace: ours})
-		assert.Equal(t, SourceHook, sessionKey(t, s, KeyOptions{StateDir: state}).Source)
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 	})
 
 	t.Run("the hook writes the namespace", func(t *testing.T) {
 		s, _ := testSystem(t)
 		s.pidNamespace = func() string { return ours }
 		state := t.TempDir()
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}, now))
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}))
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 		data, err := os.ReadFile(s.sessionPath(state, 200))
 		require.NoError(t, err)
 		assert.Contains(t, string(data), `"pid_namespace":"pid:[4026532002]"`)
@@ -672,15 +495,15 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
 		s.pidNamespace = func() string { return theirs }
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "11111111-1111-4111-8111-111111111111"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "11111111-1111-4111-8111-111111111111"}))
 		theirFile := s.sessionPath(state, 200)
 		s.pidNamespace = func() string { return ours }
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}))
 
 		assert.NotEqual(t, theirFile, s.sessionPath(state, 200))
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}))
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 		s.pidNamespace = func() string { return theirs }
-		assert.Equal(t, Key{Value: "11111111-1111-4111-8111-111111111111", Source: SourceHook, SessionID: "11111111-1111-4111-8111-111111111111"}, sessionKey(t, s, KeyOptions{StateDir: state}), "the other container's file is still there")
+		assert.Equal(t, "11111111-1111-4111-8111-111111111111", sessionID(t, s, state), "the other container's file is still there")
 	})
 
 	t.Run("the same PID on two hosts keeps two files", func(t *testing.T) {
@@ -689,13 +512,13 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 		s.pidNamespace = func() string { return "pid:[4026531836]" }
 		state := t.TempDir()
 		s.bootSession = func() string { return "host-2" }
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "11111111-1111-4111-8111-111111111111"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "11111111-1111-4111-8111-111111111111"}))
 		s.bootSession = func() string { return "host-1" }
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}))
 
-		assert.Equal(t, Key{Value: sessionUUID, Source: SourceHook, SessionID: sessionUUID}, sessionKey(t, s, KeyOptions{StateDir: state}))
+		assert.Equal(t, sessionUUID, sessionID(t, s, state))
 		s.bootSession = func() string { return "host-2" }
-		assert.Equal(t, "11111111-1111-4111-8111-111111111111", sessionKey(t, s, KeyOptions{StateDir: state}).SessionID, "a sweep on host-1 leaves the files of host-2")
+		assert.Equal(t, "11111111-1111-4111-8111-111111111111", sessionID(t, s, state), "a sweep on host-1 leaves the files of host-2")
 	})
 
 	t.Run("a sweep leaves the recent files of another namespace or boot", func(t *testing.T) {
@@ -703,16 +526,14 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 		state := t.TempDir()
 		s.pidNamespace = func() string { return theirs }
 		writeSession(t, s, state, 999, sessionFile{SessionID: "theirs", ParentStart: 1, PIDNamespace: theirs})
-		require.NoError(t, writePrivateFile(s.fallbackPath(state, 996), []byte(`{"v":1,"parent_start":1,"pid_namespace":"`+theirs+`"}`)))
-		theirs999, theirs996 := s.sessionPath(state, 999), s.fallbackPath(state, 996)
+		theirs999 := s.sessionPath(state, 999)
 		require.NoError(t, writePrivateFile(filepath.Join(sessionDir(state), "995.json"), []byte(`{"v":1,"parent_start":1}`)))
 		s.pidNamespace = func() string { return ours }
 		writeSession(t, s, state, 998, sessionFile{SessionID: "ours", ParentStart: 1, PIDNamespace: ours})
 		writeSession(t, s, state, 997, sessionFile{SessionID: "unknown", ParentStart: 1})
 
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		assert.FileExists(t, theirs999, "its process may be alive in its own namespace")
-		assert.FileExists(t, theirs996)
 		assert.FileExists(t, filepath.Join(sessionDir(state), "995.json"), "a file named by PID alone may be another glab's")
 		assert.NoFileExists(t, s.sessionPath(state, 998))
 		assert.NoFileExists(t, s.sessionPath(state, 997), "a file without a namespace is swept as before")
@@ -725,16 +546,13 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 		writeSession(t, s, state, 999, sessionFile{SessionID: "old", ParentStart: 1, PIDNamespace: theirs})
 		writeSession(t, s, state, 998, sessionFile{SessionID: "recent", ParentStart: 1, PIDNamespace: theirs})
 		old, recent := s.sessionPath(state, 999), s.sessionPath(state, 998)
-		legacy := filepath.Join(sessionDir(state), "997.fallback.json")
-		require.NoError(t, writePrivateFile(legacy, []byte(`{"v":1,"parent_start":1}`)))
-		for path, age := range map[string]time.Duration{old: staleScopeAge + time.Hour, recent: staleScopeAge - time.Hour, legacy: staleScopeAge + time.Hour} {
+		for path, age := range map[string]time.Duration{old: staleScopeAge + time.Hour, recent: staleScopeAge - time.Hour} {
 			require.NoError(t, os.Chtimes(path, time.Now().Add(-age), time.Now().Add(-age)))
 		}
 		s.pidNamespace = func() string { return ours }
 
-		s.markFallback(state, claudeProc)
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		assert.NoFileExists(t, old, "a container that has gone leaves its files")
-		assert.NoFileExists(t, legacy)
 		assert.FileExists(t, recent)
 	})
 
@@ -757,57 +575,32 @@ func TestSessionFiles_PIDNamespaces(t *testing.T) {
 			return oldPrivate(p)
 		}
 
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: sessionUUID}))
 		require.True(t, replaced)
 		f, err := s.readSessionFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, ours, f.PIDNamespace)
-	})
-
-	t.Run("a marker from another namespace is not honoured", func(t *testing.T) {
-		s, _ := testSystem(t)
-		s.pidNamespace = func() string { return ours }
-		s.pollTimeout = 100 * time.Millisecond
-		state := t.TempDir()
-		require.NoError(t, ensurePrivateDir(sessionDir(state)))
-		require.NoError(t, writePrivateFile(s.fallbackPath(state, 200), []byte(`{"v":1,"parent_start":1234,"pid_namespace":"`+theirs+`"}`)))
-		assert.False(t, s.hasFallback(state, claudeProc))
-
-		s.markFallback(state, claudeProc)
-		assert.True(t, s.hasFallback(state, claudeProc), "the marker records this namespace")
 	})
 }
 
 // On a file system without locks, the session lock always fails, and the
 // files of exited processes are still swept.
 func TestSessionFiles_SweptWhereLocksFail(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	for name, record := range map[string]func(s *system, state string){
-		"by the SessionStart hook": func(s *system, state string) {
-			require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
-		},
-		"by a recorded wait": func(s *system, state string) { s.markFallback(state, claudeProc) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, _ := testSystem(t)
-			state := t.TempDir()
-			require.NoError(t, ensurePrivateDir(sessionDir(state)))
-			require.NoError(t, os.Mkdir(filepath.Join(sessionDir(state), ".lock"), 0o700), "opening the lock file then fails")
-			require.NoError(t, writePrivateFile(s.sessionPath(state, 999), []byte(`{"v":1,"parent_start":1}`)))
+	s, _ := testSystem(t)
+	state := t.TempDir()
+	require.NoError(t, ensurePrivateDir(sessionDir(state)))
+	require.NoError(t, os.Mkdir(filepath.Join(sessionDir(state), ".lock"), 0o700), "opening the lock file then fails")
+	require.NoError(t, writePrivateFile(s.sessionPath(state, 999), []byte(`{"v":1,"parent_start":1}`)))
 
-			record(s, state)
-			assert.NoFileExists(t, s.sessionPath(state, 999))
-		})
-	}
+	require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
+	assert.NoFileExists(t, s.sessionPath(state, 999))
 }
 
 func TestRecordSessionEnd(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-
 	t.Run("deletes the file of the ending session", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		require.NoError(t, s.recordSessionEnd(state, HookInput{SessionID: "sess-1"}))
 		assert.NoFileExists(t, s.sessionPath(state, 200))
 	})
@@ -815,8 +608,8 @@ func TestRecordSessionEnd(t *testing.T) {
 	t.Run("keeps the new session's file after /clear", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-2", Source: "clear"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-2"}))
 		require.NoError(t, s.recordSessionEnd(state, HookInput{SessionID: "sess-1"}))
 
 		f, err := s.readSessionFile(s.sessionPath(state, 200))
@@ -842,7 +635,7 @@ func TestRecordSessionEnd(t *testing.T) {
 	t.Run("waits for the lock", func(t *testing.T) {
 		s, _ := testSystem(t)
 		state := t.TempDir()
-		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}, now))
+		require.NoError(t, s.recordSessionStart(state, HookInput{SessionID: "sess-1"}))
 		unlock, err := config.LockFile(filepath.Join(sessionDir(state), ".lock"), 0)
 		require.NoError(t, err)
 		defer unlock()
@@ -879,17 +672,15 @@ func TestOSProcs(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, p.start)
 	if runtime.GOOS == "linux" {
-		// Some sandboxes hide these; the key then does without them.
+		// Some sandboxes hide these; the file names then do without them.
 		if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err == nil {
-			_, err := uuid.Parse(s.bootID())
+			_, err := uuid.Parse(processBootSession())
 			require.NoError(t, err, "the kernel's boot ID")
-			assert.Equal(t, s.bootID(), processBootSession())
 		}
 		if _, err := os.Lstat("/proc/self/ns/pid"); err == nil {
 			assert.Regexp(t, `^pid:\[[0-9]+\]$`, s.pidNamespace())
 		}
 	} else {
-		assert.Empty(t, s.bootID(), "start times on macOS are wall-clock times")
 		assert.Empty(t, s.pidNamespace())
 		_, err := uuid.Parse(processBootSession())
 		require.NoError(t, err, "the boot session UUID, which names the session files")

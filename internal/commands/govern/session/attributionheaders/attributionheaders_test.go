@@ -31,13 +31,13 @@ const (
 
 // env is a test's world: the recorded session and glab's configuration.
 type env struct {
-	cfg        config.Config
-	key        agentsession.Key
-	keyErr     error
-	asked      agentsession.KeyOptions
-	looked     bool
-	sessionKey func(context.Context, agentsession.KeyOptions) (agentsession.Key, error)
-	budget     time.Duration
+	cfg         config.Config
+	id          string
+	idErr       error
+	stateDir    string
+	looked      bool
+	findSession func(ctx context.Context, stateDir string) (string, error)
+	budget      time.Duration
 }
 
 func newEnv(t *testing.T) *env {
@@ -48,10 +48,10 @@ func newEnv(t *testing.T) *env {
 	t.Setenv(serverURLEnv, "http://gdk.test:3000/api/v4/mcp")
 
 	e := &env{budget: 2 * time.Second}
-	e.key = agentsession.Key{Value: sessionID, Source: agentsession.SourceHook, SessionID: sessionID}
-	e.sessionKey = func(_ context.Context, o agentsession.KeyOptions) (agentsession.Key, error) {
-		e.asked, e.looked = o, true
-		return e.key, e.keyErr
+	e.id = sessionID
+	e.findSession = func(_ context.Context, stateDir string) (string, error) {
+		e.stateDir, e.looked = stateDir, true
+		return e.id, e.idErr
 	}
 	e.cfg = config.NewFromString("hosts:\n  gdk.test:3000:\n    api_protocol: http\n    token: " + devToken + "\n")
 	return e
@@ -66,7 +66,7 @@ func headerLine(id string) string {
 func (e *env) run(t *testing.T) (string, string) {
 	t.Helper()
 	exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
-		return newCmd(f, e.sessionKey, e.budget)
+		return newCmd(f, e.findSession, e.budget)
 	}, false, cmdtest.WithConfig(e.cfg))
 	out, err := exec("")
 	require.NoError(t, err, "the helper always succeeds, so that Claude Code still connects")
@@ -93,8 +93,7 @@ func TestAttributionHeaders_PrintsTheSessionHeader(t *testing.T) {
 	stdout, stderr := e.run(t)
 	assert.Equal(t, headerLine(sessionID), stdout, "one JSON line with only the session ID")
 	assert.Empty(t, stderr)
-	assert.True(t, e.asked.Wait, "the helper waits for the SessionStart hook, which can run after it")
-	assert.Equal(t, gaig.StateDir(), e.asked.StateDir)
+	assert.Equal(t, gaig.StateDir(), e.stateDir)
 }
 
 // The real lookup, with the session file written as the SessionStart hook
@@ -114,25 +113,16 @@ func TestAttributionHeaders_UsesTheRecordedSession(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
-			e.sessionKey = agentsession.SessionKey
+			e.findSession = agentsession.SessionID
 			if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 				t.Skip("the process table can't be read here")
 			}
-			require.NoError(t, agentsession.RecordSessionStart(gaig.StateDir(), agentsession.HookInput{SessionID: tt.id}, time.Now()))
+			require.NoError(t, agentsession.RecordSessionStart(gaig.StateDir(), agentsession.HookInput{SessionID: tt.id}))
 
 			stdout, _ := e.run(t)
 			assert.Equal(t, headerLine(tt.id), stdout)
 		})
 	}
-}
-
-func TestAttributionHeaders_FallbackKeyPrintsNothing(t *testing.T) {
-	e := newEnv(t)
-	e.key = agentsession.Key{Value: "7d0c1b2a-0000-4000-8000-000000000001", Source: agentsession.SourceFallback, Reason: "no session file from the SessionStart hook"}
-
-	stdout, stderr := e.run(t)
-	assertEmpty(t, stdout, stderr, "the SessionStart hook recorded no session: no session file from the SessionStart hook")
-	assert.NotContains(t, stderr, e.key.Value)
 }
 
 func TestAttributionHeaders_FailuresPrintNothing(t *testing.T) {
@@ -142,14 +132,21 @@ func TestAttributionHeaders_FailuresPrintNothing(t *testing.T) {
 		reason string
 	}{
 		{
-			name:   "the session key cannot be found",
-			setup:  func(e *env) { e.keyErr = errors.New("could not find the Claude Code process") },
+			name:   "the Claude Code process cannot be found",
+			setup:  func(e *env) { e.idErr = errors.New("could not find the Claude Code process") },
 			reason: "could not find the Claude Code process",
+		},
+		{
+			name: "the SessionStart hook recorded no session",
+			setup: func(e *env) {
+				e.idErr = errors.New("the SessionStart hook recorded no session: no session file from the SessionStart hook")
+			},
+			reason: "the SessionStart hook recorded no session: no session file from the SessionStart hook",
 		},
 		{
 			name: "a panic finding the session",
 			setup: func(e *env) {
-				e.sessionKey = func(context.Context, agentsession.KeyOptions) (agentsession.Key, error) { panic("boom") }
+				e.findSession = func(context.Context, string) (string, error) { panic("boom") }
 			},
 			reason: "unexpected error: boom",
 		},
@@ -253,9 +250,9 @@ func (c blockingHosts) Hosts() ([]string, error) {
 func TestAttributionHeaders_BudgetPrintsNothing(t *testing.T) {
 	tests := map[string]func(e *env, release <-chan struct{}){
 		"finding the session": func(e *env, _ <-chan struct{}) {
-			e.sessionKey = func(ctx context.Context, _ agentsession.KeyOptions) (agentsession.Key, error) {
+			e.findSession = func(ctx context.Context, _ string) (string, error) {
 				<-ctx.Done()
-				return agentsession.Key{}, ctx.Err()
+				return "", ctx.Err()
 			}
 		},
 		"reading glab's hosts, which ignores the context": func(e *env, release <-chan struct{}) {

@@ -42,7 +42,6 @@ func TestStart_RecordsTheSession(t *testing.T) {
 	data, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"session_id":"sess-1"`, "stdin wins over CLAUDE_CODE_SESSION_ID")
-	assert.Contains(t, string(data), `"source":"startup"`)
 }
 
 func TestStart_BadInputStillSucceeds(t *testing.T) {

@@ -4,7 +4,6 @@ package start
 
 import (
 	"context"
-	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/spf13/cobra"
@@ -62,7 +61,7 @@ func (o *options) run(_ context.Context) error {
 		dbg.Debugf("could not read the SessionStart hook input: %v", err)
 		return nil
 	}
-	if err := agentsession.RecordSessionStart(o.stateDir, in, time.Now()); err != nil {
+	if err := agentsession.RecordSessionStart(o.stateDir, in); err != nil {
 		dbg.Debugf("could not record the session: %v", err)
 	}
 	return nil

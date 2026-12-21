@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +24,7 @@ func record(t *testing.T, sessionID string) string {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("the process table can't be read here")
 	}
-	require.NoError(t, agentsession.RecordSessionStart(gaig.StateDir(), agentsession.HookInput{SessionID: sessionID}, time.Now()))
+	require.NoError(t, agentsession.RecordSessionStart(gaig.StateDir(), agentsession.HookInput{SessionID: sessionID}))
 	files, err := filepath.Glob(filepath.Join(gaig.StateDir(), "claude-sessions", "*.json"))
 	require.NoError(t, err)
 	require.Len(t, files, 1)

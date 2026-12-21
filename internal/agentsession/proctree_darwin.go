@@ -20,12 +20,6 @@ func (osProcs) parent(pid int) (int, int64, string, error) {
 	return int(kp.Eproc.Ppid), start, unix.ByteSliceToString(kp.Proc.P_comm[:]), nil
 }
 
-// processBootID is empty on macOS. Start times there are wall-clock times,
-// so they already differ between boots.
-func processBootID() string {
-	return ""
-}
-
 // processBootSession returns the UUID that macOS gives each boot, which
 // also differs between hosts.
 func processBootSession() string {

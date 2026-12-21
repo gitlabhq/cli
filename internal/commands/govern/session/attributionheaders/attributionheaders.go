@@ -39,21 +39,21 @@ type options struct {
 	config   func() config.Config
 	budget   time.Duration
 	stateDir string
-	// sessionKey finds the key of the Claude Code session.
-	sessionKey func(context.Context, agentsession.KeyOptions) (agentsession.Key, error)
+	// findSession finds the ID of the Claude Code session.
+	findSession func(ctx context.Context, stateDir string) (string, error)
 }
 
 func NewCmd(f cmdutils.Factory) *cobra.Command {
-	return newCmd(f, agentsession.SessionKey, agentsession.DefaultBudget)
+	return newCmd(f, agentsession.SessionID, agentsession.DefaultBudget)
 }
 
-func newCmd(f cmdutils.Factory, sessionKey func(context.Context, agentsession.KeyOptions) (agentsession.Key, error), budget time.Duration) *cobra.Command {
+func newCmd(f cmdutils.Factory, findSession func(ctx context.Context, stateDir string) (string, error), budget time.Duration) *cobra.Command {
 	opts := &options{
-		io:         f.IO(),
-		config:     f.Config,
-		budget:     budget,
-		stateDir:   gaig.StateDir(),
-		sessionKey: sessionKey,
+		io:          f.IO(),
+		config:      f.Config,
+		budget:      budget,
+		stateDir:    gaig.StateDir(),
+		findSession: findSession,
 	}
 
 	cmd := &cobra.Command{
@@ -124,18 +124,7 @@ func (o *options) sessionValue(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	key, err := o.sessionKey(ctx, agentsession.KeyOptions{
-		StateDir: o.stateDir,
-		Wait:     true,
-	})
-	if err != nil {
-		return "", err
-	}
-	if key.Source != agentsession.SourceHook {
-		// No GitLab session has a fallback key, so GitLab would ignore it.
-		return "", fmt.Errorf("the SessionStart hook recorded no session: %s", key.Reason)
-	}
-	return key.SessionID, nil
+	return o.findSession(ctx, o.stateDir)
 }
 
 // checkServerURL refuses an MCP server URL that is not on a host glab is

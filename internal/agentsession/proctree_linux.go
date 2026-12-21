@@ -45,22 +45,15 @@ func (osProcs) parent(pid int) (int, int64, string, error) {
 	return ppid, start, strings.TrimSpace(string(comm)), nil
 }
 
-// processBootID returns the kernel's random ID for this boot. Start times
-// in /proc count from boot, so after a reboot the same PID and start time
-// can appear again. Without it the key still works, as the key is not a
-// secret: at worst a process after a reboot shares a GitLab session row.
-func processBootID() string {
+// processBootSession returns the kernel's random boot ID, which also
+// differs between hosts.
+func processBootSession() string {
 	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		dbg.Debugf("could not read the boot ID for the fallback session key: %v", err)
+		dbg.Debugf("could not read the boot ID: %v", err)
 		return ""
 	}
 	return strings.TrimSpace(string(data))
-}
-
-// processBootSession is the boot ID, which also differs between hosts.
-func processBootSession() string {
-	return processBootID()
 }
 
 // processPIDNamespace returns the PID namespace of this process, such as
@@ -69,7 +62,7 @@ func processBootSession() string {
 func processPIDNamespace() string {
 	ns, err := os.Readlink("/proc/self/ns/pid")
 	if err != nil {
-		dbg.Debugf("could not read the PID namespace for the fallback session key: %v", err)
+		dbg.Debugf("could not read the PID namespace: %v", err)
 		return ""
 	}
 	return ns
