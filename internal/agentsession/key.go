@@ -12,51 +12,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"gitlab.com/gitlab-org/cli/internal/config"
 	"gitlab.com/gitlab-org/cli/internal/dbg"
 )
 
-// Key sources.
-const (
-	// SourceHook is the Claude Code session ID that the SessionStart hook
-	// recorded for the Claude Code process, which audit sync also keys the
-	// session's GitLab session with.
-	SourceHook = "hook"
-	// SourceFallback is a key derived from the Claude Code process when
-	// there is no session file. No GitLab session that audit sync creates
-	// has it.
-	SourceFallback = "fallback"
-)
-
 const (
 	sessionFileVersion = 1
-	// keyNamespace prefixes every derived key, as audit sync does for its
-	// deterministic IDs.
-	keyNamespace = "gaig.gitlab.com/claude-code/"
 	// sessionLockWait bounds how long a hook waits for another that is
 	// writing or removing a session file.
 	sessionLockWait = time.Second
 )
 
-// Key is a session key and where it came from.
-type Key struct {
-	Value  string
-	Source string
-	// SessionID is the session ID that the SessionStart hook recorded, as
-	// Claude Code gave it, for SourceHook. Audit sync keys the GitLab
-	// session with this ID, where Value may be a UUID derived from it.
-	SessionID string
-	// Reason says why the key fell back to SourceFallback.
-	Reason string
-}
-
 // HookInput is what Claude Code sends a command hook on stdin.
 type HookInput struct {
-	SessionID      string `json:"session_id"`
-	Source         string `json:"source"`
-	TranscriptPath string `json:"transcript_path"`
+	SessionID string `json:"session_id"`
 }
 
 // maxHookInput bounds how much of a hook's input is read.
@@ -89,21 +58,10 @@ func ReadHookInput(r io.Reader) (HookInput, error) {
 // the boot and PID namespace as well as the PID, and a file that records
 // another PID namespace is not read or removed.
 type sessionFile struct {
-	V            int       `json:"v"`
-	SessionID    string    `json:"session_id"`
-	Source       string    `json:"source"`
-	WrittenAt    time.Time `json:"written_at"`
-	ParentStart  int64     `json:"parent_start"`
-	PIDNamespace string    `json:"pid_namespace,omitempty"`
-}
-
-// fallbackFile records that the helper for a Claude Code process waited
-// for its session file and then fell back, so later runs do not wait.
-type fallbackFile struct {
-	V            int       `json:"v"`
-	WrittenAt    time.Time `json:"written_at"`
-	ParentStart  int64     `json:"parent_start"`
-	PIDNamespace string    `json:"pid_namespace,omitempty"`
+	V            int    `json:"v"`
+	SessionID    string `json:"session_id"`
+	ParentStart  int64  `json:"parent_start"`
+	PIDNamespace string `json:"pid_namespace,omitempty"`
 }
 
 func sessionDir(stateDir string) string {
@@ -111,17 +69,13 @@ func sessionDir(stateDir string) string {
 }
 
 func (s *system) sessionPath(stateDir string, pid int) string {
-	return filepath.Join(sessionDir(stateDir), s.sessionFileName(pid, ".json"))
+	return filepath.Join(sessionDir(stateDir), s.sessionFileName(pid))
 }
 
-func (s *system) fallbackPath(stateDir string, pid int) string {
-	return filepath.Join(sessionDir(stateDir), s.sessionFileName(pid, ".fallback.json"))
-}
-
-// sessionFileName is <scope>.<pid><suffix>, or <pid><suffix> where neither
-// the boot nor the PID namespace is known.
-func (s *system) sessionFileName(pid int, suffix string) string {
-	name := strconv.Itoa(pid) + suffix
+// sessionFileName is <scope>.<pid>.json, or <pid>.json where neither the
+// boot nor the PID namespace is known.
+func (s *system) sessionFileName(pid int) string {
+	name := strconv.Itoa(pid) + ".json"
 	if scope := s.fileScope(); scope != "" {
 		name = scope + "." + name
 	}
@@ -162,11 +116,11 @@ func validSessionID(id string) error {
 // that ran the SessionStart hook, replacing the file of an earlier session
 // of that process (after /clear or a resume). It also removes the files of
 // processes that have exited. It makes no network request.
-func RecordSessionStart(stateDir string, in HookInput, now time.Time) error {
-	return osSystem().recordSessionStart(stateDir, in, now)
+func RecordSessionStart(stateDir string, in HookInput) error {
+	return osSystem().recordSessionStart(stateDir, in)
 }
 
-func (s *system) recordSessionStart(stateDir string, in HookInput, now time.Time) error {
+func (s *system) recordSessionStart(stateDir string, in HookInput) error {
 	if err := validSessionID(in.SessionID); err != nil {
 		return err
 	}
@@ -179,7 +133,7 @@ func (s *system) recordSessionStart(stateDir string, in HookInput, now time.Time
 		return err
 	}
 	// The file is written even without the lock, because a missing file
-	// costs the session its hook key, and is then read back to check it.
+	// costs the session its attribution, and is then read back to check it.
 	// Only the sweep needs the lock.
 	unlock, lockErr := config.LockFile(filepath.Join(dir, ".lock"), sessionLockWait)
 	switch {
@@ -193,8 +147,6 @@ func (s *system) recordSessionStart(stateDir string, in HookInput, now time.Time
 	data, err := json.Marshal(sessionFile{ //nolint:forbidigo // serializing to disk, not stdout
 		V:            sessionFileVersion,
 		SessionID:    in.SessionID,
-		Source:       in.Source,
-		WrittenAt:    now.UTC(),
 		ParentStart:  p.start,
 		PIDNamespace: ns,
 	})
@@ -262,7 +214,7 @@ func (s *system) recordSessionEnd(stateDir string, in HookInput) error {
 }
 
 // privateSessionDir creates the session directory, or tightens it, and
-// checks that it is private, so that no other user can choose the key.
+// checks that it is private, so that no other user can choose the session.
 func (s *system) privateSessionDir(stateDir string) (string, error) {
 	dir := sessionDir(stateDir)
 	if err := ensurePrivateDir(dir); err != nil {
@@ -287,13 +239,10 @@ func (s *system) sweepSessionFiles(stateDir string) {
 	}
 	for _, de := range entries {
 		name := de.Name()
-		rest, ok := strings.CutSuffix(name, ".fallback.json")
-		if !ok {
-			rest, ok = strings.CutSuffix(name, ".json")
-		}
+		rest, ok := strings.CutSuffix(name, ".json")
 		owner, pidStr := "", rest
-		if i := strings.LastIndexByte(rest, '.'); i >= 0 {
-			owner, pidStr = rest[:i], rest[i+1:]
+		if before, after, found := strings.CutLast(rest, "."); found {
+			owner, pidStr = before, after
 		}
 		pid, err := strconv.Atoi(pidStr)
 		if !ok || err != nil {
@@ -380,55 +329,36 @@ func (s *system) sessionFor(stateDir string, p agentProcess) (sessionFile, error
 	return f, nil
 }
 
-// KeyOptions configure SessionKey.
-type KeyOptions struct {
-	StateDir string
-	// Wait polls for a session file that the SessionStart hook has not
-	// written yet. A headers helper waits.
-	Wait bool
-}
-
-// SessionKey returns the key of the Claude Code session this process runs
-// in: the session ID from the file the SessionStart hook wrote for the same
-// Claude Code process, or else that process's fallback key. It returns by
-// ctx's deadline. It fails where the Claude Code process cannot be found,
-// such as on Windows.
+// SessionID returns the ID of the Claude Code session this process runs
+// in, from the file the SessionStart hook wrote. Claude Code can run a
+// headers helper before that hook, so it waits for the file, but not past
+// ctx's deadline.
 //
-// CLAUDE_CODE_SESSION_ID never changes the key: in a headers helper it is
+// CLAUDE_CODE_SESSION_ID never changes the ID: in a headers helper it is
 // unset, or inherited from the session that launched Claude Code.
-func SessionKey(ctx context.Context, o KeyOptions) (Key, error) {
-	return osSystem().sessionKey(ctx, o)
+func SessionID(ctx context.Context, stateDir string) (string, error) {
+	return osSystem().sessionID(ctx, stateDir)
 }
 
-// fallbackReason says why the session file gave no key.
-func fallbackReason(err error) string {
+func noSessionReason(err error) string {
 	if errors.Is(err, errNoSessionFile) || errors.Is(err, errSessionDirNotPrivate) {
 		return errNoSessionFile.Error()
 	}
 	return fmt.Sprintf("the session file was rejected: %v", err)
 }
 
-func (s *system) sessionKey(ctx context.Context, o KeyOptions) (Key, error) {
+func (s *system) sessionID(ctx context.Context, stateDir string) (string, error) {
 	p, err := s.agentParent()
 	if err != nil {
-		return Key{}, fmt.Errorf("could not find the Claude Code process: %w", err)
+		return "", fmt.Errorf("could not find the Claude Code process: %w", err)
 	}
-	f, err := s.sessionFor(o.StateDir, p)
+	f, err := s.sessionFor(stateDir, p)
 	if err == nil {
-		return hookKeyOf(f), nil
+		return recordedSessionID(f), nil
 	}
-
-	key := Key{Value: s.fallbackKey(p), Source: SourceFallback, Reason: fallbackReason(err)}
-	if _, err := s.privateSessionDir(o.StateDir); err != nil {
+	if _, dirErr := s.privateSessionDir(stateDir); dirErr != nil {
 		// No session file there can be trusted, so waiting would not help.
-		key.Reason += fmt.Sprintf("; %v", err)
-		return key, nil
-	}
-	// Claude Code can run the helper before the SessionStart hook, so the
-	// first helper run for a process waits for the session file. The marker
-	// stops later runs (reconnects, or retries after a 401 or 403) waiting.
-	if !o.Wait || s.hasFallback(o.StateDir, p) {
-		return key, nil
+		return "", fmt.Errorf("the SessionStart hook recorded no session: %s; %w", noSessionReason(err), dirErr)
 	}
 	deadline := time.Now().Add(s.pollTimeout)
 poll:
@@ -438,89 +368,16 @@ poll:
 			break poll
 		case <-time.After(s.pollInterval):
 		}
-		f, err := s.sessionFor(o.StateDir, p)
-		if err == nil {
-			return hookKeyOf(f), nil
+		if f, err = s.sessionFor(stateDir, p); err == nil {
+			return recordedSessionID(f), nil
 		}
-		key.Reason = fallbackReason(err)
 	}
-	// A run cut short by a signal or its deadline did not wait the full time.
-	if ctx.Err() == nil {
-		s.markFallback(o.StateDir, p)
-	}
-	return key, nil
+	return "", fmt.Errorf("the SessionStart hook recorded no session: %s", noSessionReason(err))
 }
 
-func hookKeyOf(f sessionFile) Key {
+func recordedSessionID(f sessionFile) string {
 	if env := os.Getenv("CLAUDE_CODE_SESSION_ID"); env != "" && env != f.SessionID {
 		dbg.Debugf("CLAUDE_CODE_SESSION_ID %s differs from the recorded session %s; using the recorded session", env, f.SessionID)
 	}
-	return Key{Value: hookKey(f.SessionID), Source: SourceHook, SessionID: f.SessionID}
-}
-
-// hasFallback reports whether a helper for p already waited for its
-// session file and fell back. Like a session file, the marker counts only
-// if no other user could have written it.
-func (s *system) hasFallback(stateDir string, p agentProcess) bool {
-	path := s.fallbackPath(stateDir, p.pid)
-	if !s.fileIsPrivate(path) {
-		return false
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var f fallbackFile
-	return json.Unmarshal(data, &f) == nil && f.V == sessionFileVersion && f.ParentStart == p.start && f.PIDNamespace == s.pidNamespace()
-}
-
-// markFallback records the fallback of p. It also deletes the files of
-// exited processes, which pile up when the SessionStart hook never runs,
-// but only while holding the session lock, so that it cannot delete the
-// file a SessionStart hook is writing for a reused PID. It does not wait
-// for a lock that another process holds: a later run can sweep.
-func (s *system) markFallback(stateDir string, p agentProcess) {
-	unlock, err := config.LockFile(filepath.Join(sessionDir(stateDir), ".lock"), 0)
-	switch {
-	case err == nil:
-		s.sweepSessionFiles(stateDir)
-		unlock()
-	case errors.Is(err, config.ErrLockTimeout):
-		dbg.Debugf("not sweeping session files while another process holds the session lock")
-	default:
-		s.sweepWithoutLock(stateDir, err)
-	}
-	data, err := json.Marshal(fallbackFile{ //nolint:forbidigo // serializing to disk, not stdout
-		V:            sessionFileVersion,
-		WrittenAt:    time.Now().UTC(),
-		ParentStart:  p.start,
-		PIDNamespace: s.pidNamespace(),
-	})
-	if err == nil {
-		err = writePrivateFile(s.fallbackPath(stateDir, p.pid), data)
-	}
-	if err != nil {
-		dbg.Debugf("could not record the fallback of process %d: %v", p.pid, err)
-	}
-}
-
-// fallbackKey derives the key of a Claude Code process without a session
-// file from its PID, its start time and, where start times count from boot,
-// the boot ID and the PID namespace. These stay fixed while the process
-// runs, so no file is needed.
-func (s *system) fallbackKey(p agentProcess) string {
-	boot := s.bootID()
-	if ns := s.pidNamespace(); ns != "" {
-		boot += "/" + ns
-	}
-	return uuid.NewSHA1(uuid.NameSpaceDNS, fmt.Appendf(nil, "%sfallback/%s/%d/%d", keyNamespace, boot, p.pid, p.start)).String()
-}
-
-// hookKey is the Claude Code session ID when it is a UUID, which GitLab
-// requires, and otherwise a UUID derived from it.
-func hookKey(sessionID string) string {
-	if id, err := uuid.Parse(sessionID); err == nil {
-		return id.String()
-	}
-	return uuid.NewSHA1(uuid.NameSpaceDNS, []byte(keyNamespace+sessionID)).String()
+	return f.SessionID
 }

@@ -8,10 +8,6 @@ func (osProcs) parent(int) (int, int64, string, error) {
 	return 0, 0, "", errUnsupported
 }
 
-func processBootID() string {
-	return ""
-}
-
 func processPIDNamespace() string {
 	return ""
 }

@@ -24,8 +24,6 @@ type procTable interface {
 type system struct {
 	procs   procTable
 	selfPID func() int
-	// bootID identifies the current boot, where start times count from boot.
-	bootID func() string
 	// pidNamespace identifies the PID namespace, where PIDs repeat between
 	// containers on one host.
 	pidNamespace func() string
@@ -44,7 +42,6 @@ func osSystem() *system {
 	return &system{
 		procs:         osProcs{},
 		selfPID:       os.Getpid,
-		bootID:        processBootID,
 		pidNamespace:  processPIDNamespace,
 		bootSession:   processBootSession,
 		dirIsPrivate:  isPrivateDir,
@@ -54,9 +51,8 @@ func osSystem() *system {
 	}
 }
 
-// errUnsupported is returned where the process table cannot be read.
-// There, a key derived from the parent PID alone would change on every run
-// and could be reused by another process, so the caller fails closed.
+// errUnsupported is returned where the process table cannot be read (such
+// as on Windows), so the Claude Code process is unknown. Callers fail closed.
 var errUnsupported = errors.New("finding the Claude Code process is not supported on this platform")
 
 // agentProcess is a process identified by its PID and start time, so that
