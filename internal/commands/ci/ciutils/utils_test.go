@@ -18,6 +18,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
+	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -823,4 +824,122 @@ func TestGetBranch_ErrorFallback(t *testing.T) {
 		result := GetBranch("", f.BranchStub, repo, client)
 		require.Equal(t, "main", result)
 	})
+}
+
+func TestGetMRHeadPipeline(t *testing.T) {
+	t.Parallel()
+
+	lastPageResponse := &gitlab.Response{Response: &http.Response{StatusCode: http.StatusOK}}
+	listOpenMR := func(tc *gitlabtesting.TestClient) any {
+		return tc.MockMergeRequests.EXPECT().
+			ListProjectMergeRequests("OWNER/REPO", gomock.Cond(func(o *gitlab.ListProjectMergeRequestsOptions) bool {
+				return *o.SourceBranch == "main" && *o.State == "opened"
+			}), gomock.Any()).
+			Return([]*gitlab.BasicMergeRequest{{IID: 3}}, lastPageResponse, nil)
+	}
+	getMR := func(tc *gitlabtesting.TestClient, headPipeline *gitlab.Pipeline) any {
+		return tc.MockMergeRequests.EXPECT().
+			GetMergeRequest("OWNER/REPO", int64(3), gomock.Any(), gomock.Any()).
+			Return(&gitlab.MergeRequest{BasicMergeRequest: gitlab.BasicMergeRequest{IID: 3}, HeadPipeline: headPipeline}, nil, nil)
+	}
+
+	tests := []struct {
+		name      string
+		setupMock func(tc *gitlabtesting.TestClient)
+		wantID    int64
+		wantErr   string
+	}{
+		{
+			name: "returns head pipeline",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(
+					listOpenMR(tc),
+					getMR(tc, &gitlab.Pipeline{ID: 9}),
+					tc.MockPipelines.EXPECT().
+						GetPipeline("OWNER/REPO", int64(9), gomock.Any()).
+						Return(&gitlab.Pipeline{ID: 9}, nil, nil),
+				)
+			},
+			wantID: 9,
+		},
+		{
+			name: "fork pipeline is fetched from its own project",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(
+					listOpenMR(tc),
+					getMR(tc, &gitlab.Pipeline{ID: 9, ProjectID: 77}),
+					tc.MockPipelines.EXPECT().
+						GetPipeline(int64(77), int64(9), gomock.Any()).
+						Return(&gitlab.Pipeline{ID: 9, ProjectID: 77}, nil, nil),
+				)
+			},
+			wantID: 9,
+		},
+		{
+			name: "no open merge request for branch",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				tc.MockMergeRequests.EXPECT().
+					ListProjectMergeRequests("OWNER/REPO", gomock.Any(), gomock.Any()).
+					Return([]*gitlab.BasicMergeRequest{}, lastPageResponse, nil)
+			},
+			wantErr: `no open merge request available for "main"`,
+		},
+		{
+			name: "several merge requests without a prompt",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				tc.MockMergeRequests.EXPECT().
+					ListProjectMergeRequests("OWNER/REPO", gomock.Any(), gomock.Any()).
+					Return([]*gitlab.BasicMergeRequest{
+						{IID: 3, Author: &gitlab.BasicUser{Username: "a"}},
+						{IID: 4, Author: &gitlab.BasicUser{Username: "b"}},
+					}, lastPageResponse, nil)
+			},
+			wantErr: "!4 (main) by @b",
+		},
+		{
+			name: "merge request without head pipeline",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(listOpenMR(tc), getMR(tc, nil))
+			},
+			wantErr: "no pipeline found for merge request !3",
+		},
+		{
+			name: "head pipeline without ID",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(listOpenMR(tc), getMR(tc, &gitlab.Pipeline{}))
+			},
+			wantErr: "no pipeline found for merge request !3",
+		},
+		{
+			name: "pipeline lookup fails",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(
+					listOpenMR(tc),
+					getMR(tc, &gitlab.Pipeline{ID: 9}),
+					tc.MockPipelines.EXPECT().
+						GetPipeline("OWNER/REPO", int64(9), gomock.Any()).
+						Return(nil, nil, assert.AnError),
+				)
+			},
+			wantErr: "failed to get pipeline 9 for merge request !3",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc := gitlabtesting.NewTestClient(t)
+			tt.setupMock(tc)
+			ios, _, _, _ := cmdtest.TestIOStreams()
+
+			got, err := GetMRHeadPipeline(t.Context(), tc.Client, glrepo.New("OWNER", "REPO", "gitlab.com"), "main", ios)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantID, got.ID)
+		})
+	}
 }

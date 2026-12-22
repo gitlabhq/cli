@@ -50,12 +50,19 @@ glab ci view -b main
 
 # View the latest pipeline on main for another project
 glab ci view -b main -R myusername/myproject
+
+# View the merge request pipeline for the current branch
+glab ci view --mr
+
+# Open the merge request pipeline for a branch in a browser
+glab ci view --mr -b my-feature --web
 ```
 
 ## Options
 
 ```plaintext
   -b, --branch string    Check pipeline status for a branch or tag. Defaults to the current branch.
+      --mr               Check the merge request pipeline for the branch instead of the branch pipeline.
   -p, --pipelineid int   Check pipeline status for a specific pipeline ID.
   -w, --web              Open pipeline in a browser. Uses the default browser, or the browser specified in the BROWSER environment variable.
 ```
