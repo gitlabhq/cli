@@ -37,13 +37,15 @@ var upstreamCAVars = []string{
 // merged bundle and can carry the traffic of the tools that read them, so it
 // trusts what they trusted before; a per-command run carries only one package
 // manager's traffic. It also trusts the truststores mvn's and gradle's JVMs
-// would load, which the job-level proxy replaces for them. dir is the project
-// directory, where .mvn/jvm.config and .mvn/maven.config are read, and a
+// would load and the CA the local Bundler config pins, which the job-level
+// proxy replaces for them. dir is the project directory, where
+// .mvn/jvm.config, .mvn/maven.config and the Gemfile are found, and a
 // truststore that can't be used is reported through logf. The job-level proxy
 // needs only the pool, so the PEM return is dropped here.
 func UpstreamRootCAs(env []string, dir, caCertPath string, jobCAFiles []string, logf func(string, ...any)) (*x509.CertPool, error) {
 	anchors, err := jobJVMTrustAnchors(env, dir)
 	logWarnings(logf, err)
+	anchors = append(anchors, bundleLocalCAs(env, dir)...)
 	pool, _, err := upstreamRootCAs(env, caCertPath, anchors, jobCAFiles...)
 	return pool, err
 }

@@ -93,10 +93,7 @@ func gradlePropertiesFiles(environ []string, dir string, args []string, cliProps
 	return append(files, filepath.Join(filepath.Dir(filepath.Dir(resolved)), "gradle.properties"))
 }
 
-// gradleUserHome returns the Gradle user home of a gradle run from dir: -g in
-// args, else -Dgradle.user.home in args, then in the client JVM's options,
-// else GRADLE_USER_HOME, else .gradle in user.home (verified against Gradle
-// 9.9.1).
+// gradleUserHome follows Gradle 9.9.1's precedence.
 func gradleUserHome(environ []string, dir string, args []string, cliProps map[string]configSetting) string {
 	if userHome := gradleUserHomeArg(args); userHome != "" {
 		return userHome

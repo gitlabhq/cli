@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,6 +43,7 @@ func TestBundleConfigCACert(t *testing.T) {
 type bundleProject struct {
 	root     string
 	config   string
+	user     testAuthority
 	userPEM  []byte
 	caPath   string
 	proxyPEM []byte
@@ -51,7 +53,8 @@ func newBundleProject(t *testing.T, extraConfig string) bundleProject {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	p := bundleProject{root: root, userPEM: newTestAuthority(t).pem(), proxyPEM: newTestAuthority(t).pem()}
+	p := bundleProject{root: root, user: newTestAuthority(t), proxyPEM: newTestAuthority(t).pem()}
+	p.userPEM = p.user.pem()
 	userCA := filepath.Join(root, "corp-ca.pem")
 	require.NoError(t, os.WriteFile(userCA, p.userPEM, 0o600))
 	p.caPath = filepath.Join(root, "glab-ca.pem")
@@ -260,9 +263,10 @@ func TestCopyEntryRefusesAnExistingTarget(t *testing.T) {
 
 func TestBundleSetupFindsLocalConfig(t *testing.T) {
 	cases := []struct {
-		name   string
-		parent func(p bundleProject) []string
-		moveTo string
+		name      string
+		parent    func(p bundleProject) []string
+		moveTo    string
+		noGemfile bool
 	}{
 		{name: "from a subdirectory"},
 		{
@@ -273,6 +277,12 @@ func TestBundleSetupFindsLocalConfig(t *testing.T) {
 			name:   "absolute BUNDLE_APP_CONFIG",
 			parent: func(p bundleProject) []string { return []string{"BUNDLE_APP_CONFIG=" + filepath.Join(p.root, "conf")} },
 			moveTo: "conf",
+		},
+		{
+			name:      "absolute BUNDLE_APP_CONFIG with no Gemfile above the working directory",
+			parent:    func(p bundleProject) []string { return []string{"BUNDLE_APP_CONFIG=" + filepath.Join(p.root, "conf")} },
+			moveTo:    "conf",
+			noGemfile: true,
 		},
 		{
 			name:   "relative BUNDLE_APP_CONFIG",
@@ -289,6 +299,9 @@ func TestBundleSetupFindsLocalConfig(t *testing.T) {
 			}
 			if c.moveTo != "" {
 				require.NoError(t, os.Rename(filepath.Join(p.root, ".bundle"), filepath.Join(p.root, c.moveTo)))
+			}
+			if c.noGemfile {
+				require.NoError(t, os.Remove(filepath.Join(p.root, "Gemfile")))
 			}
 			res, _ := bundleSetup(t, p.caPath, parent...)
 			t.Cleanup(res.stop)
@@ -350,6 +363,109 @@ func TestBundleSetupWarnsWhenLocalCACertIsUnreadable(t *testing.T) {
 	caPEM, err := os.ReadFile(generatedCACert(t, lookupEnv(res.env, "BUNDLE_APP_CONFIG")))
 	require.NoError(t, err)
 	assert.Equal(t, p.proxyPEM, caPEM, "the proxy must still be trusted")
+}
+
+func TestBundleSetupKeepsTheCertificatesOfALocalCADirectory(t *testing.T) {
+	p := newBundleProject(t, "")
+	certs := filepath.Join(p.root, "corp-certs")
+	require.NoError(t, os.Mkdir(certs, 0o700))
+	otherPEM := newTestAuthority(t).pem()
+	require.NoError(t, os.WriteFile(filepath.Join(certs, "corp.pem"), p.userPEM, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(certs, "9d66eef0.0"), p.userPEM, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(certs, "other.crt"), otherPEM, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(certs, "README"), []byte("not a certificate\n"), 0o600))
+	require.NoError(t, os.WriteFile(p.config, []byte("---\nBUNDLE_SSL_CA_CERT: \""+certs+"\"\n"), 0o600))
+
+	res, errOut := bundleSetup(t, p.caPath)
+	t.Cleanup(res.stop)
+
+	assert.Empty(t, errOut.String())
+	caPEM, err := os.ReadFile(generatedCACert(t, lookupEnv(res.env, "BUNDLE_APP_CONFIG")))
+	require.NoError(t, err)
+	assert.Equal(t, slices.Concat(p.userPEM, otherPEM, p.proxyPEM), caPEM, "Bundler accepts a directory of CA files, so each of its certificates must stay trusted")
+}
+
+func TestBundleJobAppConfigRemovesTheCopiesOfEarlierJobs(t *testing.T) {
+	p := newBundleProject(t, "")
+	stateDir := t.TempDir()
+	daemonLog := filepath.Join(stateDir, "daemon.log")
+	require.NoError(t, os.WriteFile(daemonLog, nil, 0o600))
+
+	first, err := BundleJobAppConfig(stateDir, p.root, p.caPath, nil, t.Errorf)
+	require.NoError(t, err)
+	second, err := BundleJobAppConfig(stateDir, p.root, p.caPath, nil, t.Errorf)
+	require.NoError(t, err)
+
+	assert.NoDirExists(t, filepath.Dir(first), "a pinned state dir must not keep earlier copies, which can hold gem server credentials")
+	assert.DirExists(t, second)
+
+	require.NoError(t, os.WriteFile(p.config, []byte("---\nBUNDLE_PATH: \"vendor/bundle\"\n"), 0o600))
+	none, err := BundleJobAppConfig(stateDir, p.root, p.caPath, nil, t.Errorf)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+	assert.NoDirExists(t, filepath.Dir(second), "a job without a local CA must still remove an earlier job's copy")
+	assert.FileExists(t, daemonLog, "only Bundler config copies are removed")
+}
+
+func TestBundleJobAppConfigKeepsTheCopyAStartedShellUses(t *testing.T) {
+	p := newBundleProject(t, "")
+	stateDir := t.TempDir()
+	appDir, err := BundleJobAppConfig(stateDir, p.root, p.caPath, nil, t.Errorf)
+	require.NoError(t, err)
+	config := filepath.Join(appDir, "config")
+	raw, err := os.ReadFile(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(config, append(raw, "BUNDLE_JOBS: \"4\"\n"...), 0o600))
+
+	for start := 2; start <= 3; start++ {
+		proxyPEM := newTestAuthority(t).pem()
+		require.NoError(t, os.WriteFile(p.caPath, proxyPEM, 0o600))
+		appDir, err = BundleJobAppConfig(stateDir, p.root, p.caPath, []string{"BUNDLE_APP_CONFIG=" + appDir}, t.Errorf)
+		require.NoError(t, err)
+
+		raw, err := os.ReadFile(filepath.Join(appDir, "config"))
+		require.NoErrorf(t, err, "start %d must leave BUNDLE_APP_CONFIG naming a config", start)
+		assert.Containsf(t, string(raw), "BUNDLE_JOBS: \"4\"\n", "start %d must keep the job's changes to the copy", start)
+		caPEM, err := os.ReadFile(generatedCACert(t, appDir))
+		require.NoError(t, err)
+		assert.Equalf(t, slices.Concat(p.userPEM, proxyPEM), caPEM, "start %d must trust the user's CA and the running proxy's CA only", start)
+		_, err = os.Stat(filepath.Join(appDir, "plugin"))
+		require.NoErrorf(t, err, "start %d must keep local plugins reachable", start)
+		copies, err := filepath.Glob(filepath.Join(stateDir, bundleCopyPrefix+"*"))
+		require.NoError(t, err)
+		assert.Lenf(t, copies, 1, "start %d must not leave another copy, which can hold gem server credentials", start)
+	}
+}
+
+func TestBundleJobAppConfigReportsAMissingCopyTheShellUses(t *testing.T) {
+	stateDir := t.TempDir()
+	gone := filepath.Join(stateDir, bundleCopyPrefix+"1", "bundle")
+
+	_, err := BundleJobAppConfig(stateDir, t.TempDir(), filepath.Join(t.TempDir(), "ca.pem"), []string{"BUNDLE_APP_CONFIG=" + gone}, t.Errorf)
+
+	assert.ErrorIs(t, err, fs.ErrNotExist, "Bundler would silently lose the local config, so start must report it")
+}
+
+func TestRegistryConnectionsTrustTheLocalBundlerCA(t *testing.T) {
+	p := newBundleProject(t, "")
+	appDir, err := BundleJobAppConfig(t.TempDir(), p.root, p.caPath, nil, t.Errorf)
+	require.NoError(t, err)
+	gemServer := p.user.leaf(t, "gems.corp.test")
+
+	for name, env := range map[string][]string{
+		"the local config":               nil,
+		"a shell job-proxy start ran in": {"BUNDLE_APP_CONFIG=" + appDir},
+	} {
+		anchors, err := bundleManager{}.upstreamTrustAnchors(env, p.root, nil)
+		require.NoError(t, err)
+		require.Lenf(t, anchors, 1, "%s: only the pinned CA, not the proxy's", name)
+		assert.Equalf(t, p.user.cert.Raw, anchors[0].Raw, "%s: a per-command run must trust the pinned CA", name)
+
+		pool, err := UpstreamRootCAs(env, p.root, "", nil, func(string, ...any) {})
+		require.NoError(t, err)
+		require.NotNilf(t, pool, "%s: the job-level proxy must trust the pinned CA", name)
+		assertVerifies(t, pool, gemServer)
+	}
 }
 
 func TestRunTrustsProxyDespiteLocalBundleConfig(t *testing.T) {

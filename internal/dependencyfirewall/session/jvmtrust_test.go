@@ -46,7 +46,6 @@ func TestJVMTrustEnvRoutesMavenAndGradle(t *testing.T) {
 	assert.NotContains(t, m, "JAVA_TOOL_OPTIONS")
 	assert.NotContains(t, m, "JDK_JAVA_OPTIONS")
 
-	// gradle.properties outranks GRADLE_OPTS, so an init script pins routing.
 	scripts, err := filepath.Glob(filepath.Join(gradleHome, "init.d", "*.gradle"))
 	require.NoError(t, err)
 	require.Len(t, scripts, 1)
@@ -81,7 +80,6 @@ func TestJVMTrustEnvPointsMavenAtItsListener(t *testing.T) {
 	assert.Contains(t, m["GRADLE_OPTS"], "-Dhttps.proxyPort=9999", "Gradle stays on the default listener")
 }
 
-// Not parallel: it sets GRADLE_USER_HOME.
 func TestRemoveGradleInitScriptKeepsTheUsersInitScripts(t *testing.T) {
 	gradleHome := t.TempDir()
 	t.Setenv("GRADLE_USER_HOME", gradleHome)
@@ -97,9 +95,6 @@ func TestRemoveGradleInitScriptKeepsTheUsersInitScripts(t *testing.T) {
 	assert.Equal(t, []string{userScript}, scripts)
 }
 
-// Not parallel: it sets GRADLE_USER_HOME. A cached user home would gain a
-// script per job, but a running job's script must stay, whether or not its
-// state dir is visible, and only glab's names go.
 func TestWriteGradleInitScriptRemovesOnlyStaleScripts(t *testing.T) {
 	gradleHome := t.TempDir()
 	t.Setenv("GRADLE_USER_HOME", gradleHome)
@@ -127,9 +122,6 @@ func TestWriteGradleInitScriptRemovesOnlyStaleScripts(t *testing.T) {
 	assert.FileExists(t, notGlab)
 }
 
-// Not parallel: it sets GRADLE_USER_HOME. Two jobs that pin state dirs with
-// the same base name must not share a script, which either could overwrite
-// or remove.
 func TestWriteGradleInitScriptNamesEachStateDirApart(t *testing.T) {
 	gradleHome := t.TempDir()
 	t.Setenv("GRADLE_USER_HOME", gradleHome)
@@ -150,8 +142,6 @@ func TestWriteGradleInitScriptNamesEachStateDirApart(t *testing.T) {
 	assert.Contains(t, string(script), "== '"+b+"'", "stopping one job leaves the other's script")
 }
 
-// Not parallel: it sets GRADLE_USER_HOME. The daemon's refresh keeps a long
-// job's script from looking stale to another run's start.
 func TestRefreshGradleInitScriptKeepsItFromLookingStale(t *testing.T) {
 	gradleHome := t.TempDir()
 	t.Setenv("GRADLE_USER_HOME", gradleHome)
@@ -171,10 +161,6 @@ func TestRefreshGradleInitScriptKeepsItFromLookingStale(t *testing.T) {
 	refreshGradleInitScript(t.TempDir(), now, time.Time{}, logf) // a run without a script logs nothing
 }
 
-// Not parallel: it sets GRADLE_USER_HOME. A running job's daemon keeps its
-// script fresh until the job's timeout. On a shell executor the daemon
-// outlives its job, so after the timeout it stops refreshing and its script
-// goes stale.
 func TestRefreshGradleInitScriptStopsAtTheJobTimeout(t *testing.T) {
 	for _, c := range []struct {
 		jobTimeout string
@@ -224,7 +210,6 @@ func TestGradleInitScriptRefreshDeadline(t *testing.T) {
 	}
 }
 
-// Not parallel: it sets GRADLE_USER_HOME.
 func TestJVMTrustEnvReportsAnEcosystemItCannotCover(t *testing.T) {
 	t.Setenv("GRADLE_USER_HOME", t.TempDir())
 	dir := t.TempDir()
@@ -240,7 +225,6 @@ func TestJVMTrustEnvReportsAnEcosystemItCannotCover(t *testing.T) {
 	assert.NotEmpty(t, m["GRADLE_OPTS"], "gradle is still covered")
 }
 
-// Not parallel: it sets GRADLE_USER_HOME.
 func TestJVMTrustEnvReportsAGradleInitScriptItCannotWrite(t *testing.T) {
 	gradleHome := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(gradleHome, nil, 0o644))

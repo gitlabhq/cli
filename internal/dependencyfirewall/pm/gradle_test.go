@@ -94,8 +94,6 @@ func TestGradlePinsProxyOnCommandLine(t *testing.T) {
 	}, pinner.pinnedArgs("http://127.0.0.1:52999"))
 }
 
-// The job init script pins what pinnedArgs pins, and only for the job whose
-// variable matches, quoted so a path can't break out of the Groovy string.
 func TestGradleJobInitScriptPinsProxyForItsJob(t *testing.T) {
 	t.Parallel()
 	script, ok := GradleJobInitScript("http://127.0.0.1:52999", "STATE", `C:\it's`)
@@ -114,8 +112,7 @@ if (System.getenv('STATE') == 'C:\\it\'s') {
 	assert.False(t, ok, "a proxy URL without a port must not yield a script")
 }
 
-// job-proxy start can't see gradle's command line, but the client JVM's
-// options choose the user home too. Each row is what Gradle 9.9.1 does.
+// Each row is what Gradle 9.9.1 does.
 func TestGradleInitDirFollowsTheClientJVMOptions(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

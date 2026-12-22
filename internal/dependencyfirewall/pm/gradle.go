@@ -68,18 +68,14 @@ func (m *gradleManager) pinnedArgs(proxyURL string) []string {
 }
 
 // GradleInitDir returns the init.d directory of the Gradle user home that a
-// gradle run from dir with environ uses. Gradle runs every init script there
-// in each build.
+// gradle run from dir uses.
 func GradleInitDir(environ []string, dir string) string {
 	return filepath.Join(gradleUserHome(environ, dir, nil, nil), "init.d")
 }
 
-// GradleJobInitScript returns a Gradle init script that sets the properties
-// pinnedArgs sets, for a job whose gradle command lines glab can't change.
-// Gradle runs init scripts after it applies systemProp.* from gradle.properties
-// and -D from the command line, so the script outranks both. It applies only
-// while the environment variable key is value. It returns false if proxyURL
-// has no host and port.
+// GradleJobInitScript returns an init script that sets pinnedArgs while the
+// variable key is value. Init scripts run after gradle.properties and -D are
+// applied, so it outranks both.
 func GradleJobInitScript(proxyURL, key, value string) ([]byte, bool) {
 	args := new(gradleManager).pinnedArgs(proxyURL)
 	if args == nil {
@@ -98,8 +94,7 @@ func GradleJobInitScript(proxyURL, key, value string) ([]byte, bool) {
 
 var groovyEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`)
 
-// groovyString quotes s as a Groovy single-quoted string, which does not
-// interpolate.
+// groovyString uses single quotes, which Groovy doesn't interpolate.
 func groovyString(s string) string {
 	return "'" + groovyEscaper.Replace(s) + "'"
 }
@@ -230,11 +225,8 @@ func gradleTrustProps(env []string) map[string]string {
 	return jvmTrustProps(nil, gradleJVMOptions(env)...)
 }
 
-// gradleJVMOptions returns the variables whose options the gradle client JVM
-// starts with, in the order it applies them. The JVM reads JAVA_TOOL_OPTIONS
-// first, the java launcher puts JDK_JAVA_OPTIONS before the command line, the
-// gradle launcher passes JAVA_OPTS before GRADLE_OPTS, and _JAVA_OPTIONS
-// comes last.
+// gradleJVMOptions returns the gradle client JVM's option variables, in the
+// order it applies them.
 func gradleJVMOptions(env []string) []string {
 	return []string{
 		lookupEnv(env, "JAVA_TOOL_OPTIONS"), lookupEnv(env, "JDK_JAVA_OPTIONS"), lookupEnv(env, "JAVA_OPTS"),

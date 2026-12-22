@@ -60,9 +60,8 @@ func (o *options) complete() error {
 }
 
 func (o *options) run(_ context.Context) error {
-	// Remove the per-run proxy CA from the host trust store and the Gradle init
-	// script on the way out, even when the daemon is already gone, so a shell
-	// executor is not left polluted. Best-effort.
+	// Even when the daemon is already gone, so a shell executor isn't left
+	// polluted.
 	defer session.RemoveSystemTrust(o.stateDir, o.io.LogErrorf)
 	defer session.RemoveGradleInitScript(o.stateDir, o.io.LogErrorf)
 

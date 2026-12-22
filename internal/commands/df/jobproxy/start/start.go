@@ -255,6 +255,7 @@ func (o *options) start(ctx context.Context) error {
 		o.io.LogErrorf("dependency firewall: Java (Maven/Gradle) not fully routed through the proxy: %v\n", jvmErr)
 	}
 	env = append(env, jvm...)
+	env = append(env, o.bundleEnv(stateDir, baseDir, caPath)...)
 	env = append(env, session.StateDirEnv+"="+stateDir)
 	pm.WarnJobTrustStoreOverrides(os.Environ(), baseDir, o.io.LogErrorf)
 	env = append(env, cilog.DirEnv+"="+baseDir)
@@ -303,6 +304,17 @@ func routingEnv(stateDir, proxyURL, mergedBundlePath, noProxy string, caVars []s
 		return nil, nil, err
 	}
 	return session.BuildJobEnv(proxyURL, groupURLs, mergedBundlePath, noProxy, caVars), groupURLs, nil
+}
+
+func (o *options) bundleEnv(stateDir, projectDir, caPath string) []string {
+	env, err := session.BundleAppConfigEnv(stateDir, projectDir, caPath, os.Environ(), o.io.LogErrorf)
+	switch {
+	case err != nil:
+		o.io.LogErrorf("dependency firewall: Bundler's local BUNDLE_SSL_CA_CERT does not trust the proxy: %v\n", err)
+	case len(env) > 0:
+		o.io.LogErrorf("dependency firewall: every bundle command in this job now reads a copy of this project's local Bundler config, so it trusts the proxy; `bundle config --local` changes made in this job go to the copy, and other projects' own .bundle/config isn't read\n")
+	}
+	return env
 }
 
 // waitForFile polls path until it exists and is non-empty, returning its
