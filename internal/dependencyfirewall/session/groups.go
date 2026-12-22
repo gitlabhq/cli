@@ -18,8 +18,9 @@ const (
 	// a JSON object keyed by group name. The daemon writes it before AddrFile.
 	ListenersFile = "listeners.json"
 	// NoticesFile holds the lines saying which outbound proxy each group's
-	// traffic uses, one per line, for `job-proxy start` to print in the job
-	// log. The daemon writes it before AddrFile.
+	// traffic uses, and the warnings the daemon raised while starting, one
+	// per line, for `job-proxy start` to print in the job log. The daemon
+	// writes it before AddrFile.
 	NoticesFile = "notices.txt"
 )
 

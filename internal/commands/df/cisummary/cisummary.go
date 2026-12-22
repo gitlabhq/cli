@@ -42,6 +42,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			activity is reported. The job-level proxy sets %[1]sGLAB_DF_CI_LOG_DIR%[1]s, so jobs
 			that use it can run this command from any directory.
 
+			The command also prints the warnings the job-level proxy raised while the job ran, such as a registry it could not reach. These warnings never change the exit code.
+
 			To fail a CI/CD job when any package was blocked, run this command as the
 			last command in %[1]sscript%[1]s. This catches a block even when a package
 			manager continues after a refused download. In %[1]safter_script%[1]s, the
@@ -118,14 +120,20 @@ func (o *options) run() error {
 		for _, p := range l.Pauses {
 			log.AppendPause(p)
 		}
+		for _, w := range l.Warnings {
+			log.AppendWarning(w)
+		}
 	}
 	// The job-level proxy records nothing for an allowed package, so a job that
-	// only paused has pauses and no entries, and isn't without activity.
-	if len(log.Entries) > 0 || len(log.Pauses) == 0 {
+	// only paused or warned has no entries, and isn't without activity.
+	if len(log.Entries) > 0 || len(log.Pauses) == 0 && len(log.Warnings) == 0 {
 		summary.Render(o.io, log.Entries)
 	}
 	if len(log.Pauses) > 0 {
 		o.io.LogErrorf("%s\n", pausesNotice(log.Pauses))
+	}
+	for _, w := range log.Warnings {
+		o.io.LogError(text.SanitizeInline(w))
 	}
 
 	for _, e := range log.Entries {

@@ -94,3 +94,19 @@ func TestPath(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, filepath.Join("base", ".gitlab", "df", "ci-log.json"), Path("base"))
 }
+
+func TestAppendWarningKeepsOneCopyAcrossASaveAndLoad(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const warning = "warning: dependency firewall request to registry registry.npmjs.org:443 failed"
+	l := New("dependency-firewall job-proxy")
+	l.AppendWarning(warning)
+	require.NoError(t, Save(dir, l))
+
+	reloaded, err := Load(dir)
+	require.NoError(t, err)
+	reloaded.AppendWarning(warning)
+	reloaded.AppendWarning("warning: another registry")
+
+	assert.Equal(t, []string{warning, "warning: another registry"}, reloaded.Warnings, "a restarted proxy that raises the same warning must not record it again")
+}

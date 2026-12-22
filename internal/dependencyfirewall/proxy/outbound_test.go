@@ -180,7 +180,7 @@ func TestProxyDoesNotFallBackToDirectWhenOutboundProxyRefuses(t *testing.T) {
 	corporate := startCorporateProxy(t, "corp", "secret")
 
 	p := startProxyThrough(t, upstream, corporate.URL(t, "corp", "wrong"))
-	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -222,7 +222,7 @@ func TestProxyFailsWhenTLSOutboundProxyIsUntrusted(t *testing.T) {
 	corporate, _ := startTLSCorporateProxy(t, "corp", "secret", nil)
 
 	p := startProxyThrough(t, upstream, corporate.URL(t, "corp", "secret"))
-	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -279,16 +279,18 @@ func startWarningProxy(t *testing.T, outbound *url.URL, warn policy.Logf, upstre
 	return p
 }
 
-func getExpectingBadGateway(t *testing.T, client *http.Client, rawURL string) {
+func getUpstreamFailure(t *testing.T, client *http.Client, rawURL string) (string, string) {
 	t.Helper()
 	resp, err := client.Get(rawURL)
+	require.NoError(t, err, "a failed upstream request must be answered, not dropped")
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	resp.Body.Close()
-	assert.Equal(t, http.StatusBadGateway, resp.StatusCode, rawURL)
-	assert.Contains(t, resp.Status, "Dependency Firewall", "the 502 must not read as the registry's own answer")
+	require.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, "pip retries a 502 and then hides the reason")
+	return resp.Status, string(body)
 }
 
-func TestProxyAnswersBadGatewayWhenRegistryCutsItsResponse(t *testing.T) {
+func TestProxyAnswersTheReasonWhenRegistryCutsItsResponse(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -301,9 +303,51 @@ func TestProxyAnswersBadGatewayWhenRegistryCutsItsResponse(t *testing.T) {
 	warnings := &warningRecorder{}
 
 	p := startWarningProxy(t, nil, warnings.Logf, upstream)
-	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad")
+	status, _ := getUpstreamFailure(t, newClient(t, p), upstream.URL+"/left-pad")
 
+	assert.Contains(t, status, "GitLab Dependency Firewall could not get a response from registry "+upstream.Listener.Addr().String())
 	assert.Len(t, warnings.Lines(), 1)
+}
+
+func TestProxyAnswersFailedUpstreamRequestWithTheReason(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "TARBALL")
+	}))
+	defer upstream.Close()
+	corporate := startCorporateProxy(t, "corp-user", "right-password")
+	warnings := &warningRecorder{}
+
+	p := startWarningProxy(t, corporate.URL(t, "corp-user", "wrong-password"), warnings.Logf, upstream)
+	client := newClient(t, p)
+	for _, path := range []string{"/left-pad/-/left-pad-1.3.0.tgz", "/is-odd/-/is-odd-3.0.1.tgz"} {
+		status, body := getUpstreamFailure(t, client, upstream.URL+path)
+
+		for _, got := range []string{status, body} {
+			assert.Contains(t, got, "GitLab Dependency Firewall could not get a response from registry "+upstream.Listener.Addr().String())
+			assert.Contains(t, got, "Proxy Authentication Required")
+			assert.NotContains(t, got, "corp-user")
+			assert.NotContains(t, got, "password")
+		}
+	}
+	assert.Len(t, warnings.Lines(), 1, "answering every request must not repeat the warning")
+}
+
+func TestProxyAnswersFailedPlainHTTPRequestWithTheReason(t *testing.T) {
+	t.Parallel()
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	unreachable := closed.Addr().String()
+	require.NoError(t, closed.Close())
+	outbound := &url.URL{Scheme: "http", User: url.UserPassword("corp-user", "s3cret-password"), Host: unreachable}
+
+	p := startWarningProxy(t, outbound, (&warningRecorder{}).Logf)
+	_, body := getUpstreamFailure(t, newClient(t, p), "http://registry.example/left-pad/-/left-pad-1.3.0.tgz")
+
+	assert.Contains(t, body, "GitLab Dependency Firewall could not get a response from registry registry.example")
+	assert.Contains(t, body, unreachable)
+	assert.NotContains(t, body, "corp-user")
+	assert.NotContains(t, body, "password")
 }
 
 func TestProxyWarnsOncePerRegistryWhenUpstreamFails(t *testing.T) {
@@ -317,8 +361,8 @@ func TestProxyWarnsOncePerRegistryWhenUpstreamFails(t *testing.T) {
 
 	p := startWarningProxy(t, corporate.URL(t, "corp-user", "wrong-password"), warnings.Logf, upstream)
 	client := newClient(t, p)
-	getExpectingBadGateway(t, client, upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingBadGateway(t, client, upstream.URL+"/is-odd/-/is-odd-3.0.1.tgz")
+	getUpstreamFailure(t, client, upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, client, upstream.URL+"/is-odd/-/is-odd-3.0.1.tgz")
 
 	lines := warnings.Lines()
 	require.Len(t, lines, 1, "repeated failures to one registry must warn once")
@@ -342,9 +386,9 @@ func TestProxyWarnsForEachFailingRegistry(t *testing.T) {
 
 	p := startWarningProxy(t, corporate.URL(t, "corp-user", "wrong-password"), warnings.Logf, first, second)
 	client := newClient(t, p)
-	getExpectingBadGateway(t, client, first.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingBadGateway(t, client, second.URL+"/left-pad/-/left-pad-1.3.0.tgz")
-	getExpectingBadGateway(t, client, first.URL+"/is-odd/-/is-odd-3.0.1.tgz")
+	getUpstreamFailure(t, client, first.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, client, second.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, client, first.URL+"/is-odd/-/is-odd-3.0.1.tgz")
 
 	lines := warnings.Lines()
 	require.Len(t, lines, 2, "each failing registry must warn once")

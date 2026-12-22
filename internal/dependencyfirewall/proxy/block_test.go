@@ -4,11 +4,11 @@ package proxy
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,11 +53,21 @@ func TestBlockResponseStatusLineIsCapped(t *testing.T) {
 	long := strings.Repeat("é", 500)
 	resp := parseBlock(t, blockResponse("gem", long, false))
 	defer resp.Body.Close()
-	assert.LessOrEqual(t, len(resp.Status), len("403 ")+512)
-	assert.True(t, utf8.ValidString(resp.Status), "the cap must not split a rune")
+	assert.Len(t, resp.Status, len("403 ")+512)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	assert.Equal(t, long, string(body), "the body keeps the full reason")
+}
+
+func TestUpstreamFailureStatusLineIsASCII(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("tls: failed to verify certificate: x509: “pypi.internal” certificate is not trusted (‘é’)")
+	resp := parseBlock(t, upstreamFailureResponse("pypi.internal:443", cause))
+	defer resp.Body.Close()
+	assert.Equal(t, `504 GitLab Dependency Firewall could not get a response from registry pypi.internal:443: tls: failed to verify certificate: x509: "pypi.internal" certificate is not trusted ('?')`, resp.Status)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "x509: “pypi.internal” certificate is not trusted (‘é’)", "the body keeps the full reason")
 }
 
 func parseBlock(t *testing.T, raw string) *http.Response {

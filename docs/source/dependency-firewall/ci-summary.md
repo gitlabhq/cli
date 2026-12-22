@@ -25,6 +25,8 @@ as the `glab dependency-firewall` run that wrote the log, otherwise no
 activity is reported. The job-level proxy sets `GLAB_DF_CI_LOG_DIR`, so jobs
 that use it can run this command from any directory.
 
+The command also prints the warnings the job-level proxy raised while the job ran, such as a registry it could not reach. These warnings never change the exit code.
+
 To fail a CI/CD job when any package was blocked, run this command as the
 last command in `script`. This catches a block even when a package
 manager continues after a refused download. In `after_script`, the

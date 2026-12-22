@@ -22,6 +22,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/dependencyfirewall/session"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
+	"gitlab.com/gitlab-org/cli/internal/text"
 )
 
 // readyTimeout bounds how long start waits for the daemon to listen. The daemon
@@ -74,6 +75,8 @@ func NewCmd(f cmdutils.Factory) *cobra.Command {
 			Node.js code that sends requests with axios still goes through the proxy in the default scope, because axios reads the %[1]snpm_config_proxy%[1]s and %[1]snpm_config_https_proxy%[1]s variables that npm keeps.
 
 			If the shell already evaluated the output of an earlier %[1]sjob-proxy start%[1]s and that proxy is still running, the command prints that proxy's exports again and starts no second proxy. It fails instead when %[1]s--scope%[1]s or %[1]sGLAB_DF_JOB_PROXY_SCOPE%[1]s asks for a different scope than that proxy has, because it can't change that proxy's scope. If that proxy has stopped, the command fails. Run it in a new shell instead.
+
+			Warnings the proxy raises while it starts, such as settings it cannot read, are printed to standard error. Warnings it raises later, such as a registry it cannot reach, are printed by %[1]sglab dependency-firewall ci-summary%[1]s.
 		`, "`"),
 		Example: heredoc.Doc(`
 			# In before_script: route the job's package managers through the proxy
@@ -206,14 +209,8 @@ func (o *options) start(ctx context.Context) error {
 		return fmt.Errorf("the Dependency Firewall proxy did not become ready: %w\n--- daemon log ---\n%s", err, tail(logPath))
 	}
 	proxyURL := "http://" + strings.TrimSpace(addr)
-	// The daemon's own log only reaches the job log when start fails, so
-	// print which outbound proxy each manager's traffic uses here.
-	notices, err := session.ReadNotices(stateDir)
-	if err != nil {
+	if err := printNotices(o.io, stateDir); err != nil {
 		return err
-	}
-	for _, n := range notices {
-		o.io.LogErrorf("%s\n", n)
 	}
 	caPath := filepath.Join(stateDir, session.CACertFile)
 
@@ -315,6 +312,20 @@ func (o *options) bundleEnv(stateDir, projectDir, caPath string) []string {
 		o.io.LogErrorf("dependency firewall: every bundle command in this job now reads a copy of this project's local Bundler config, so it trusts the proxy; `bundle config --local` changes made in this job go to the copy, and other projects' own .bundle/config isn't read\n")
 	}
 	return env
+}
+
+// printNotices prints the notices the daemon in stateDir wrote: which outbound
+// proxy each manager's traffic uses and the warnings it raised while starting.
+// The daemon's own log reaches the job log only when start fails.
+func printNotices(ios *iostreams.IOStreams, stateDir string) error {
+	notices, err := session.ReadNotices(stateDir)
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		ios.LogErrorf("%s\n", text.SanitizeInline(n))
+	}
+	return nil
 }
 
 // waitForFile polls path until it exists and is non-empty, returning its

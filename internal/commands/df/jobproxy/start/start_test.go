@@ -296,3 +296,17 @@ func TestBundleEnvWarnsWhenTheCopyFails(t *testing.T) {
 	assert.Empty(t, env)
 	assert.Contains(t, stderr, "Bundler's local BUNDLE_SSL_CA_CERT does not trust the proxy")
 }
+
+func TestPrintNoticesPutsTheDaemonsNoticesInTheJobLog(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	notices := "dependency firewall: npm traffic leaves through proxy.corp:3128\n" +
+		"dependency firewall: could not read \x1b[31m.npmrc\x1b[0m:\tpermission denied\r\n"
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, session.NoticesFile), []byte(notices), 0o600))
+	ios, _, _, stderr := cmdtest.TestIOStreams()
+
+	require.NoError(t, printNotices(ios, stateDir))
+
+	assert.Equal(t, "dependency firewall: npm traffic leaves through proxy.corp:3128\n"+
+		"dependency firewall: could not read .npmrc: permission denied\n", stderr.String())
+}

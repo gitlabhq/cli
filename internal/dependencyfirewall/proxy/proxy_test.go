@@ -366,7 +366,7 @@ func TestProxyRejectsUntrustedUpstreamByDefault(t *testing.T) {
 	require.NoError(t, p.Start())
 	t.Cleanup(p.Stop)
 
-	getExpectingBadGateway(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
+	getUpstreamFailure(t, newClient(t, p), upstream.URL+"/left-pad/-/left-pad-1.3.0.tgz")
 }
 
 // blockMatcher simulates a matcher that recognized an in-scope upload it

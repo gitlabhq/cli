@@ -36,6 +36,8 @@ Node.js code that sends requests with axios still goes through the proxy in the 
 
 If the shell already evaluated the output of an earlier `job-proxy start` and that proxy is still running, the command prints that proxy's exports again and starts no second proxy. It fails instead when `--scope` or `GLAB_DF_JOB_PROXY_SCOPE` asks for a different scope than that proxy has, because it can't change that proxy's scope. If that proxy has stopped, the command fails. Run it in a new shell instead.
 
+Warnings the proxy raises while it starts, such as settings it cannot read, are printed to standard error. Warnings it raises later, such as a registry it cannot reach, are printed by `glab dependency-firewall ci-summary`.
+
 ```plaintext
 glab dependency-firewall job-proxy start [flags]
 ```

@@ -547,7 +547,11 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request, upstream *ht
 			if req.Context().Err() == nil {
 				p.warnUpstreamFailureOnce(authority, err)
 			}
-			w.WriteHeader(http.StatusBadGateway)
+			body := upstreamFailureReason(authority, err) + "\n"
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(upstreamFailureStatus)
+			_, _ = io.WriteString(w, body)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -635,12 +639,6 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request, upstream *
 	p.serveTunnel(p.ctx, tlsConn, "https", authority, upstream)
 }
 
-// badGatewayResponse answers a tunnelled request whose registry round trip
-// failed, as handlePlain's 502 does. twine, pip, Maven and Gradle print the
-// reason phrase, so it names the firewall: a bare Bad Gateway reads as the
-// registry's own answer.
-const badGatewayResponse = "HTTP/1.1 502 GitLab Dependency Firewall could not get a response from the registry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-
 func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authority string, upstream *http.Transport) {
 	br := bufio.NewReader(conn)
 	for {
@@ -683,7 +681,7 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authorit
 			}
 			// On a dropped connection twine retries with an upload body it has
 			// already spent, and the check then waits for bytes that never come.
-			_, _ = io.WriteString(conn, badGatewayResponse)
+			_, _ = io.WriteString(conn, upstreamFailureResponse(authority, err))
 			return
 		}
 
@@ -711,7 +709,7 @@ func (p *Proxy) serveTunnel(ctx context.Context, conn net.Conn, scheme, authorit
 		if err != nil {
 			dbg.Debugf("dependency firewall proxy: reading the response from %s failed: %v", authority, err)
 			p.warnUpstreamFailureOnce(authority, err)
-			_, _ = io.WriteString(conn, badGatewayResponse)
+			_, _ = io.WriteString(conn, upstreamFailureResponse(authority, err))
 			return
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))

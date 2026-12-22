@@ -451,7 +451,7 @@ func TestProxyPlainHTTP(t *testing.T) {
 		resp, err := http.ReadResponse(br, nil)
 		require.NoError(t, err)
 		resp.Body.Close()
-		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode)
 
 		_, err = io.WriteString(conn, "GET /after-switch HTTP/1.1\r\nHost: probe\r\n\r\n")
 		require.NoError(t, err)
@@ -498,7 +498,7 @@ func TestProxyPlainHTTP(t *testing.T) {
 		resp, err := client.Get("http://" + ln.Addr().String() + plainJarPath)
 		require.NoError(t, err)
 		resp.Body.Close()
-		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode)
 
 		select {
 		case err := <-closed:
@@ -547,7 +547,7 @@ func TestProxyPlainHTTP(t *testing.T) {
 			resp, err := client.Get(dead + plainJarPath)
 			require.NoError(t, err)
 			resp.Body.Close()
-			assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+			assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode)
 		}
 
 		mu.Lock()
