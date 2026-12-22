@@ -1849,6 +1849,27 @@ func TestCIView(t *testing.T) {
 			},
 			expectedOutput: "Opening gitlab.com/OWNER/REPO/-/pipelines/5 in your browser.\n",
 		},
+		{
+			name: "view merge request pipeline on web for a given branch",
+			cli:  "--web --mr --branch foo",
+			setupMock: func(tc *gitlabtesting.TestClient) {
+				gomock.InOrder(
+					tc.MockMergeRequests.EXPECT().
+						ListProjectMergeRequests("OWNER/REPO", gomock.Any(), gomock.Any()).
+						Return([]*gitlab.BasicMergeRequest{{IID: 3}}, &gitlab.Response{}, nil),
+					tc.MockMergeRequests.EXPECT().
+						GetMergeRequest("OWNER/REPO", int64(3), gomock.Any(), gomock.Any()).
+						Return(&gitlab.MergeRequest{HeadPipeline: &gitlab.Pipeline{ID: 9}}, nil, nil),
+					tc.MockPipelines.EXPECT().
+						GetPipeline("OWNER/REPO", int64(9), gomock.Any()).
+						Return(&gitlab.Pipeline{
+							ID:     9,
+							WebURL: "https://gitlab.com/OWNER/REPO/-/pipelines/9",
+						}, nil, nil),
+				)
+			},
+			expectedOutput: "Opening gitlab.com/OWNER/REPO/-/pipelines/9 in your browser.\n",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1872,6 +1893,16 @@ func TestCIView(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCIViewMRRejectsPipelineID(t *testing.T) {
+	exec := cmdtest.SetupCmdForTest(t, NewCmdView, true,
+		cmdtest.WithGitLabClient(gitlabtesting.NewTestClient(t).Client),
+	)
+
+	_, err := exec("--mr --pipelineid 5")
+
+	require.ErrorContains(t, err, "[mr pipelineid] were all set")
 }
 
 func Test_jobsView_bracketedJobNames(t *testing.T) {

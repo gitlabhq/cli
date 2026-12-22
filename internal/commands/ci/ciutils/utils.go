@@ -14,6 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/commands/mr/mrutils"
 	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
@@ -71,6 +72,39 @@ func GetPipelineWithFallback(ctx context.Context, client *gitlab.Client, repoNam
 	}
 
 	return mrPipeline, nil
+}
+
+// GetMRHeadPipeline returns the head pipeline of the open merge request whose
+// source branch is branch, prompting when several merge requests match.
+func GetMRHeadPipeline(ctx context.Context, client *gitlab.Client, repo glrepo.Interface, branch string, ios *iostreams.IOStreams) (*gitlab.Pipeline, error) {
+	basicMR, err := mrutils.GetMRForBranch(ctx, ios, client, mrutils.MrOptions{
+		BaseRepo: repo, Branch: branch, State: "opened", PromptEnabled: ios.PromptEnabled(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	mr, _, err := client.MergeRequests.GetMergeRequest(repo.FullName(), basicMR.IID, nil, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("failed to get merge request !%d: %w", basicMR.IID, err)
+	}
+
+	if mr.HeadPipeline == nil || mr.HeadPipeline.ID == 0 {
+		return nil, fmt.Errorf("no pipeline found for merge request !%d", mr.IID)
+	}
+
+	// Fork merge request pipelines usually belong to the source project.
+	var pipelineProject any = repo.FullName()
+	if mr.HeadPipeline.ProjectID != 0 {
+		pipelineProject = mr.HeadPipeline.ProjectID
+	}
+
+	pipeline, _, err := client.Pipelines.GetPipeline(pipelineProject, mr.HeadPipeline.ID, gitlab.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("failed to get pipeline %d for merge request !%d: %w", mr.HeadPipeline.ID, mr.IID, err)
+	}
+
+	return pipeline, nil
 }
 
 // getMRForBranch finds a merge request for the given branch

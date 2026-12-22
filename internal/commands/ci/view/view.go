@@ -47,6 +47,7 @@ type options struct {
 	refName       string
 	openInBrowser bool
 	pipelineID    int64
+	mr            bool
 }
 
 type ViewJobKind int64
@@ -148,7 +149,13 @@ func NewCmdView(f cmdutils.Factory) *cobra.Command {
 			glab ci view -b main
 
 			# View the latest pipeline on main for another project
-			glab ci view -b main -R myusername/myproject`),
+			glab ci view -b main -R myusername/myproject
+
+			# View the merge request pipeline for the current branch
+			glab ci view --mr
+
+			# Open the merge request pipeline for a branch in a browser
+			glab ci view --mr -b my-feature --web`),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := opts.complete(args); err != nil {
@@ -163,7 +170,9 @@ func NewCmdView(f cmdutils.Factory) *cobra.Command {
 		StringVarP(&opts.refName, "branch", "b", "", "Check pipeline status for a branch or tag. Defaults to the current branch.")
 	pipelineCIView.Flags().BoolVarP(&opts.openInBrowser, "web", "w", false, "Open pipeline in a browser. Uses the default browser, or the browser specified in the BROWSER environment variable.")
 	pipelineCIView.Flags().Int64VarP(&opts.pipelineID, "pipelineid", "p", 0, "Check pipeline status for a specific pipeline ID.")
+	pipelineCIView.Flags().BoolVar(&opts.mr, "mr", false, "Check the merge request pipeline for the branch instead of the branch pipeline.")
 	pipelineCIView.MarkFlagsMutuallyExclusive("branch", "pipelineid")
+	pipelineCIView.MarkFlagsMutuallyExclusive("mr", "pipelineid")
 
 	return pipelineCIView
 }
@@ -203,12 +212,18 @@ func (o *options) run(ctx context.Context) error {
 	projectID := repo.FullName()
 
 	var pipeline *gitlab.Pipeline
-	if o.pipelineID != 0 {
+	switch {
+	case o.pipelineID != 0:
 		pipeline, _, err = client.Pipelines.GetPipeline(projectID, o.pipelineID)
 		if err != nil {
 			return fmt.Errorf("can't get pipeline #%d info: %w", o.pipelineID, err)
 		}
-	} else {
+	case o.mr:
+		pipeline, err = ciutils.GetMRHeadPipeline(ctx, client, repo, o.refName, o.io)
+		if err != nil {
+			return err
+		}
+	default:
 		// The commit's newest pipeline may belong to another branch.
 		pipeline, err = ciutils.GetPipelineWithFallback(ctx, client, projectID, o.refName, o.io)
 		if err != nil {
