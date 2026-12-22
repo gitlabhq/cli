@@ -48,6 +48,8 @@ func NewCmdAdd(f cmdutils.Factory) *cobra.Command {
 		Requires the '--title' flag.
 
 		GitLab rejects a key whose fingerprint is already registered on your account, even when that key has expired. Use '--replace' to delete the existing key with the same SHA256 fingerprint and add it again with the new title, usage type, and expiration date.
+
+		Post-quantum keys (ML-DSA-44 with Ed25519) require GitLab 19.7 or later. To generate one, use OpenSSH 10.6 or later with the key type 'mldsa44-ed25519'. GitLab rejects the experimental key type that OpenSSH 10.5 generates. The public key is about 1,800 characters long.
 		`),
 		Example: heredoc.Doc(`
 			# Read ssh key from stdin and upload.
@@ -55,6 +57,9 @@ func NewCmdAdd(f cmdutils.Factory) *cobra.Command {
 
 			# Read ssh key from specified key file, upload and set the ssh key type to "authentication".
 			glab ssh-key add ~/.ssh/id_ed25519.pub -t "my title" --usage-type "auth"
+
+			# Add a post-quantum key (requires OpenSSH 10.6 or later to generate).
+			glab ssh-key add ~/.ssh/id_mldsa44_ed25519.pub -t "my title"
 
 			# Re-register an expired key with a new expiration date.
 			glab ssh-key add ~/.ssh/id_ed25519.pub -t "my title" --expires-at 2027-01-01 --replace`),
