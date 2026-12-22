@@ -4,8 +4,10 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,4 +53,22 @@ func TestPeekUploadBodyOverLimitFailsClosed(t *testing.T) {
 
 	got := peekUploadBody(io.NopCloser(bytes.NewReader(payload)), peekLimits{inMemory: 16, max: 64})
 	assert.True(t, got.overLimit, "a body over the hard limit must set overLimit")
+}
+
+func TestPeekUploadBodyOverLimitBelowInMemoryFailsClosed(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("x"), 9) // over max (8), inside the in-memory window (126)
+
+	got := peekUploadBody(io.NopCloser(bytes.NewReader(payload)), peekLimits{inMemory: 126, max: 8})
+	assert.True(t, got.overLimit, "a body over the hard limit must set overLimit even when it fits the in-memory window")
+	assert.Equal(t, payload, readAllAndClose(t, got.body), "restored body must equal the original")
+}
+
+func TestPeekUploadBodyOverLimitBelowInMemoryOnReadErrorFailsClosed(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("x"), 9) // over max (8), inside the in-memory window (126)
+	body := io.NopCloser(io.MultiReader(bytes.NewReader(payload), iotest.ErrReader(errors.New("boom"))))
+
+	got := peekUploadBody(body, peekLimits{inMemory: 126, max: 8})
+	assert.True(t, got.overLimit, "a body over the hard limit must set overLimit even when the read errors")
 }

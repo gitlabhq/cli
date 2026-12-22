@@ -65,7 +65,7 @@ type peekResult struct {
 func peekUploadBody(original io.ReadCloser, limits peekLimits) peekResult {
 	mem, err := io.ReadAll(io.LimitReader(original, limits.inMemory))
 	if err != nil {
-		return peekResult{data: mem, body: bodyWithPrefix(mem, original)}
+		return peekResult{data: mem, body: bodyWithPrefix(mem, original), overLimit: int64(len(mem)) > limits.max}
 	}
 
 	// Probe one more byte: if the body ends at or below the in-memory limit
@@ -73,7 +73,10 @@ func peekUploadBody(original io.ReadCloser, limits peekLimits) peekResult {
 	var probe [1]byte
 	n, _ := io.ReadFull(original, probe[:])
 	if n == 0 {
-		return peekResult{data: mem, body: bodyWithPrefix(mem, original)}
+		// The whole body fit in the in-memory window. It can still be larger
+		// than limits.max when that limit is below the window, and an
+		// over-limit body must be reported as such so the caller fails closed.
+		return peekResult{data: mem, body: bodyWithPrefix(mem, original), overLimit: int64(len(mem)) > limits.max}
 	}
 
 	// The body is larger than the in-memory window; spill the whole payload
