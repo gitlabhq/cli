@@ -517,6 +517,25 @@ func newCmd(f cmdutils.Factory, goos string, dnf dnfHost, apt aptHost) *cobra.Co
 
 			If the job's user belongs to more than one Artifact Central organization, the exchange fails with a conflict. CI/CD jobs don't support that yet, and the command doesn't fall back.
 
+			Tokens left on a shared runner:
+
+			Every login except %[1]s--docker%[1]s writes the Artifact Central token to a file, whichever credential it started from, and never removes it. %[1]s--docker%[1]s writes one only when it presents the job's ID token, even if the exchange then falls back to %[1]sCI_JOB_TOKEN%[1]s, to the cache described above. The token acts as the user who ran the job. It stays valid after the job ends, until it expires, and it can't be revoked.
+
+			In a job with an ID token, a token exchanged for the ID token, or for %[1]sCI_JOB_TOKEN%[1]s when that exchange fails, lasts until the job's timeout, at most 12 hours. %[1]s--duration%[1]s can only shorten it. Without an ID token, a token lasts for %[1]s--duration%[1]s, 15 minutes by default, and never past the job's timeout when it came from %[1]sCI_JOB_TOKEN%[1]s. %[1]sARTIFACT_CENTRAL_TOKEN%[1]s keeps its own expiry. %[1]s--dnf%[1]s ignores %[1]s--duration%[1]s: a token from the job's credentials lasts until the job's timeout, and one from root's stored glab login lasts 12 hours, which the refresh timer keeps renewing after the job ends.
+
+			The token is at risk only when a job that is not yours can read the file:
+
+			- The runner runs every job as the same operating system user and keeps that user's home directory between jobs, as the shell executor does. A later job, from any project the runner serves, can read the token and use it. Executors that start each job in a new container, such as Docker and Kubernetes, discard the home directory with the container, unless a volume keeps it.
+			- %[1]sHOME%[1]s, or a variable that moves one of the files, such as %[1]sGRADLE_USER_HOME%[1]s, %[1]snpm_config_userconfig%[1]s, %[1]sNETRC%[1]s, or %[1]sSBT_CONFIG_HOME%[1]s, points into the project directory, or %[1]s--config-file%[1]s with %[1]s--maven%[1]s or %[1]s--sbt%[1]s does. On any executor, the job's cache or artifacts can then upload the file. Pipelines often set %[1]sGRADLE_USER_HOME%[1]s there to cache dependencies.
+
+			%[1]s--apt%[1]s and %[1]s--dnf%[1]s write files only root can read, so they are at risk only when jobs can run commands as root.
+
+			On a shell executor, removing the files does not protect the token from a job that runs at the same time as yours. That job runs as the same user, so it can read the files and your job's environment while your job runs. To keep the token from outliving your job:
+
+			- In %[1]safter_script%[1]s, remove only what the job wrote. These files can hold other credentials, so don't delete them. Remove the token's entry from each file: the %[1]s:_authToken%[1]s line for the registry in %[1]s.npmrc%[1]s, its %[1]snpmRegistries%[1]s entry in %[1]s.yarnrc.yml%[1]s, its %[1]s<server>%[1]s block in %[1]ssettings.xml%[1]s, the %[1]s{alias}Password%[1]s line in %[1]sgradle.properties%[1]s, its %[1]smachine%[1]s line in %[1]s.netrc%[1]s, and its %[1]scredentials +=%[1]s line in each %[1]scredentials.sbt%[1]s. For %[1]s--docker%[1]s, remove the cache files that name your job, and keep the others, which belong to other jobs: %[1]sgrep -l "\"job_id\":\"$CI_JOB_ID\"" ~/.cache/glab-cli/artifact-registry-tokens/*.json | xargs rm -f%[1]s. %[1]safter_script%[1]s runs when the job fails or is canceled, but not when the runner stops or its machine restarts during the job.
+			- Prefer logins that write no token. In a job that extends %[1]s.artifact_central_login%[1]s from the GitLab Artifact Central CI/CD template, %[1]s--docker%[1]s writes nothing, because the credential helper reads %[1]sARTIFACT_CENTRAL_TOKEN%[1]s. For Go, set %[1]sGOAUTH%[1]s to %[1]sglab artifact-central go-auth --registry <url>%[1]s instead of passing %[1]s--go%[1]s. %[1]sgo-auth%[1]s does not read the template's variables, so it needs its own glab credential. For example, set %[1]sGLAB_ENABLE_CI_AUTOLOGIN: "true"%[1]s in the job.
+			- In a job that extends %[1]s.artifact_central_login%[1]s, reference the variable instead of running this command for npm, Yarn, or Maven. Each one reads %[1]sARTIFACT_CENTRAL_TOKEN%[1]s from the environment when it runs: %[1]s//{host}{path}/:_authToken=${ARTIFACT_CENTRAL_TOKEN}%[1]s in %[1]s.npmrc%[1]s, %[1]snpmRegistries: {"//{host}{path}": {npmAlwaysAuth: true, npmAuthToken: "${ARTIFACT_CENTRAL_TOKEN}"}}%[1]s in %[1]s.yarnrc.yml%[1]s, or %[1]s<username>__token__</username>%[1]s and %[1]s<password>${env.ARTIFACT_CENTRAL_TOKEN}</password>%[1]s in the %[1]s<server>%[1]s block of %[1]ssettings.xml%[1]s.
+
 			Credential resolution:
 
 			- Docker runs the credential helper as its own subprocess, which
