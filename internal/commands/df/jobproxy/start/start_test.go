@@ -248,3 +248,51 @@ func TestRoutingEnvPointsGroupsAtTheDaemonsListeners(t *testing.T) {
 		}
 	}
 }
+
+func bundleEnvIn(t *testing.T, config, stateDir string) ([]string, string) {
+	t.Helper()
+	project := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(project, "Gemfile"), []byte("source 'https://rubygems.org'\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "company-ca.pem"), []byte("-----BEGIN CERTIFICATE-----\ncompany\n-----END CERTIFICATE-----\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".bundle"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".bundle", "config"), []byte(config), 0o644))
+	proxyCA := filepath.Join(t.TempDir(), "proxy-ca.pem")
+	require.NoError(t, os.WriteFile(proxyCA, []byte("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n"), 0o644))
+	t.Setenv("BUNDLE_GEMFILE", "")
+	t.Setenv("BUNDLE_APP_CONFIG", "")
+	t.Chdir(t.TempDir())
+	ios, _, _, errOut := cmdtest.TestIOStreams()
+	env := (&options{io: ios}).bundleEnv(stateDir, project, proxyCA)
+	return env, errOut.String()
+}
+
+const pinnedCAConfig = "---\nBUNDLE_SSL_CA_CERT: \"company-ca.pem\"\n"
+
+func TestBundleEnvCopiesTheBundlerConfigOfTheProjectDir(t *testing.T) {
+	stateDir := t.TempDir()
+
+	env, stderr := bundleEnvIn(t, pinnedCAConfig, stateDir)
+
+	require.Len(t, env, 1)
+	appDir, ok := strings.CutPrefix(env[0], "BUNDLE_APP_CONFIG=")
+	require.True(t, ok, "start must read the Bundler config of the project dir, not of the directory it runs in")
+	assert.True(t, strings.HasPrefix(appDir, stateDir), "the copy lives in the state dir")
+	assert.Contains(t, stderr, "every bundle command in this job now reads a copy")
+}
+
+func TestBundleEnvLeavesAConfigWithoutALocalCAAlone(t *testing.T) {
+	env, stderr := bundleEnvIn(t, "---\nBUNDLE_PATH: \"vendor/bundle\"\n", t.TempDir())
+
+	assert.Empty(t, env)
+	assert.Empty(t, stderr)
+}
+
+func TestBundleEnvWarnsWhenTheCopyFails(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
+
+	env, stderr := bundleEnvIn(t, pinnedCAConfig, notADir)
+
+	assert.Empty(t, env)
+	assert.Contains(t, stderr, "Bundler's local BUNDLE_SSL_CA_CERT does not trust the proxy")
+}

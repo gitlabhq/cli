@@ -3,6 +3,8 @@ package pm
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -79,22 +81,128 @@ func (bundleManager) Setup(_ context.Context, in setupInput) (setupResult, error
 	if err != nil {
 		return setupResult{}, fmt.Errorf("failed to get the working directory: %w", err)
 	}
-	dir := bundleAppConfigDir(in.parent, cwd)
-	if dir == "" {
-		return noop, nil
-	}
-	user, ok, err := readBundleLocalConfig(dir)
+	cp, user, ok, err := copyBundleLocalConfig(in.parent, cwd, "", in.caPath, in.io.LogErrorf)
 	if err != nil {
 		return setupResult{}, err
 	}
 	if !ok {
 		return noop, nil
 	}
-	cp, err := writeBundleConfigCopy(user, bundleUserCA(in.io, cwd, user), in.caPath)
-	if err != nil {
-		return setupResult{}, fmt.Errorf("failed to copy the local Bundler config: %w", err)
-	}
 	return setupResult{env: []string{"BUNDLE_APP_CONFIG=" + cp.appDir}, stop: func() { cp.save(in.io, user) }}, nil
+}
+
+var _ upstreamTrustManager = bundleManager{}
+
+// upstreamTrustAnchors returns the certificates the local Bundler config pins
+// with BUNDLE_SSL_CA_CERT. Bundler checks the gem server against them, but
+// glab's copy of the config makes Bundler check the proxy instead, so the
+// proxy has to check the gem server against them. Setup and job-proxy start
+// report a config or pinned CA they can't read, so here they are only logged
+// under GLAB_DEBUG.
+func (bundleManager) upstreamTrustAnchors(env []string, dir string, _ []string) ([]*x509.Certificate, error) {
+	return bundleLocalCAs(env, dir), nil
+}
+
+func bundleLocalCAs(env []string, dir string) []*x509.Certificate {
+	appDir := bundleAppConfigDir(env, dir)
+	if tmp, ok := bundleCopyDir(appDir); ok {
+		// The shell already uses glab's copy, whose CA file also holds the
+		// proxy CA of an earlier job-proxy start.
+		raw, err := os.ReadFile(filepath.Join(tmp, bundleUserCAFile))
+		if err != nil {
+			dbg.Debugf("dependency firewall: no local Bundler CA for registry connections: %v", err)
+		}
+		return parseCertsPEM(raw)
+	}
+	if appDir == "" {
+		return nil
+	}
+	c, ok, err := readBundleLocalConfig(appDir)
+	if err != nil {
+		dbg.Debugf("dependency firewall: no local Bundler CA for registry connections: %v", err)
+	}
+	if !ok {
+		return nil
+	}
+	return parseCertsPEM(bundleUserCA(dbg.Debugf, dir, c))
+}
+
+func BundleJobAppConfig(stateDir, projectDir, proxyCAPath string, env []string, warnf func(string, ...any)) (string, error) {
+	inUse := bundleCopyInUse(stateDir, lookupEnv(env, "BUNDLE_APP_CONFIG"))
+	removeEarlierBundleCopies(stateDir, inUse, warnf)
+	if inUse != "" {
+		if err := refreshBundleCA(inUse, proxyCAPath); err != nil {
+			return "", fmt.Errorf("failed to update the copy of the local Bundler config: %w", err)
+		}
+		return filepath.Join(inUse, "bundle"), nil
+	}
+	cp, user, ok, err := copyBundleLocalConfig(env, projectDir, stateDir, proxyCAPath, warnf)
+	if err != nil || !ok {
+		return "", err
+	}
+	if err := cp.shareLike(user); err != nil {
+		return "", errors.Join(fmt.Errorf("failed to share the copy of the local Bundler config: %w", err), os.RemoveAll(cp.tmp))
+	}
+	return cp.appDir, nil
+}
+
+func bundleCopyInUse(stateDir, appConfig string) string {
+	if tmp, ok := bundleCopyDir(appConfig); ok && filepath.Dir(tmp) == filepath.Clean(stateDir) {
+		return tmp
+	}
+	return ""
+}
+
+// bundleCopyDir returns the directory of glab's copy of the local config when
+// appConfig is in one.
+func bundleCopyDir(appConfig string) (string, bool) {
+	tmp := filepath.Dir(appConfig)
+	return tmp, filepath.Base(appConfig) == "bundle" && strings.HasPrefix(filepath.Base(tmp), bundleCopyPrefix)
+}
+
+func refreshBundleCA(tmp, glabCAPath string) error {
+	userCA, err := os.ReadFile(filepath.Join(tmp, bundleUserCAFile))
+	if err != nil {
+		return err
+	}
+	glabCA, err := os.ReadFile(glabCAPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(tmp, bundleCAFile), append(userCA, glabCA...), 0o600)
+}
+
+func removeEarlierBundleCopies(stateDir, keep string, warnf func(string, ...any)) {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		// Writing the new copy into stateDir fails next and reports it.
+		return
+	}
+	for _, e := range entries {
+		path := filepath.Join(stateDir, e.Name())
+		if !strings.HasPrefix(e.Name(), bundleCopyPrefix) || path == keep {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			warnf("warning: could not remove an earlier copy of the local Bundler config: %v\n", err)
+		}
+	}
+}
+
+func copyBundleLocalConfig(env []string, projectDir, copyRoot, caPath string, warnf func(string, ...any)) (bundleConfigCopy, bundleLocalConfig, bool, error) {
+	dir := bundleAppConfigDir(env, projectDir)
+	if dir == "" {
+		return bundleConfigCopy{}, bundleLocalConfig{}, false, nil
+	}
+	user, ok, err := readBundleLocalConfig(dir)
+	if err != nil || !ok {
+		return bundleConfigCopy{}, user, false, err
+	}
+	cp, err := writeBundleConfigCopy(copyRoot, user, bundleUserCA(warnf, projectDir, user), caPath)
+	if err != nil {
+		return bundleConfigCopy{}, user, false, fmt.Errorf("failed to copy the local Bundler config: %w", err)
+	}
+	return cp, user, true, nil
 }
 
 type bundleLocalConfig struct {
@@ -121,17 +229,17 @@ func readBundleLocalConfig(dir string) (bundleLocalConfig, bool, error) {
 	return c, c.caLine != "", nil
 }
 
-func bundleUserCA(ios *iostreams.IOStreams, cwd string, c bundleLocalConfig) []byte {
+func bundleUserCA(warnf func(string, ...any), projectDir string, c bundleLocalConfig) []byte {
 	if c.userCA == "" {
 		return nil
 	}
 	path := c.userCA
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+		path = filepath.Join(projectDir, path)
 	}
-	caPEM, err := os.ReadFile(path)
+	caPEM, err := readBundleCA(path)
 	if err != nil {
-		ios.LogErrorf("warning: could not read BUNDLE_SSL_CA_CERT %q from %s: %v\n", c.userCA, c.path, err)
+		warnf("warning: could not read BUNDLE_SSL_CA_CERT %q from %s: %v\n", c.userCA, c.path, err)
 	}
 	if len(caPEM) > 0 && caPEM[len(caPEM)-1] != '\n' {
 		caPEM = append(caPEM, '\n')
@@ -139,17 +247,57 @@ func bundleUserCA(ios *iostreams.IOStreams, cwd string, c bundleLocalConfig) []b
 	return caPEM
 }
 
+func readBundleCA(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return os.ReadFile(path)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	var certs []byte
+	seen := map[string]struct{}{}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(path, e.Name()))
+		if err != nil {
+			dbg.Debugf("dependency firewall: skipping %s in the BUNDLE_SSL_CA_CERT directory %s: %v", e.Name(), path, err)
+			continue
+		}
+		for block, rest := pem.Decode(raw); block != nil; block, rest = pem.Decode(rest) {
+			encoded := pem.EncodeToMemory(block)
+			if _, dup := seen[string(encoded)]; block.Type == "CERTIFICATE" && !dup {
+				seen[string(encoded)] = struct{}{}
+				certs = append(certs, encoded...)
+			}
+		}
+	}
+	return certs, nil
+}
+
 type bundleConfigCopy struct {
 	tmp, appDir, caFile string
 	generated           []byte
 }
 
-func writeBundleConfigCopy(c bundleLocalConfig, userCA []byte, glabCAPath string) (bundleConfigCopy, error) {
-	tmp, err := os.MkdirTemp("", "glab-df-bundle-*")
+const (
+	bundleCopyPrefix = "glab-df-bundle-"
+	bundleCAFile     = "ca.pem"
+	bundleUserCAFile = "user-ca.pem"
+)
+
+func writeBundleConfigCopy(copyRoot string, c bundleLocalConfig, userCA []byte, glabCAPath string) (bundleConfigCopy, error) {
+	tmp, err := os.MkdirTemp(copyRoot, bundleCopyPrefix+"*")
 	if err != nil {
 		return bundleConfigCopy{}, err
 	}
-	cp := bundleConfigCopy{tmp: tmp, appDir: filepath.Join(tmp, "bundle"), caFile: filepath.Join(tmp, "ca.pem")}
+	cp := bundleConfigCopy{tmp: tmp, appDir: filepath.Join(tmp, "bundle"), caFile: filepath.Join(tmp, bundleCAFile)}
 	if err := cp.fill(c, userCA, glabCAPath); err != nil {
 		return bundleConfigCopy{}, errors.Join(err, os.RemoveAll(tmp))
 	}
@@ -159,6 +307,9 @@ func writeBundleConfigCopy(c bundleLocalConfig, userCA []byte, glabCAPath string
 func (cp *bundleConfigCopy) fill(c bundleLocalConfig, userCA []byte, glabCAPath string) error {
 	glabCA, err := os.ReadFile(glabCAPath)
 	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(cp.tmp, bundleUserCAFile), userCA, 0o600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(cp.caFile, append(userCA, glabCA...), 0o600); err != nil {
@@ -186,6 +337,30 @@ func (cp *bundleConfigCopy) fill(c bundleLocalConfig, userCA []byte, glabCAPath 
 			continue
 		}
 		if err := os.Symlink(filepath.Join(c.dir, e.Name()), filepath.Join(cp.appDir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shareLike lets a command the job runs as another user, such as with su, read
+// the copy where it can read the original.
+func (cp bundleConfigCopy) shareLike(c bundleLocalConfig) error {
+	dir, err := os.Stat(c.dir)
+	if err != nil {
+		return err
+	}
+	config, err := os.Stat(c.path)
+	if err != nil {
+		return err
+	}
+	for path, mode := range map[string]fs.FileMode{
+		cp.tmp:                             0o711,
+		cp.caFile:                          0o644,
+		cp.appDir:                          0o700 | dir.Mode().Perm()&0o055,
+		filepath.Join(cp.appDir, "config"): 0o600 | config.Mode().Perm()&0o044,
+	} {
+		if err := os.Chmod(path, mode); err != nil {
 			return err
 		}
 	}
@@ -283,16 +458,16 @@ func copyEntry(src, dst string) error {
 }
 
 func bundleAppConfigDir(env []string, cwd string) string {
-	root := bundleRoot(env, cwd)
-	if root == "" {
-		return ""
-	}
 	v := lookupEnv(env, "BUNDLE_APP_CONFIG")
+	if filepath.IsAbs(v) {
+		return v
+	}
+	root := bundleRoot(env, cwd)
 	switch {
+	case root == "":
+		return ""
 	case v == "":
 		return filepath.Join(root, ".bundle")
-	case filepath.IsAbs(v):
-		return v
 	}
 	return filepath.Join(root, v)
 }
