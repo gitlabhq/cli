@@ -4,12 +4,16 @@ package add
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"golang.org/x/crypto/ssh"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v3"
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
@@ -300,4 +304,39 @@ func Test_AddSSHKey_Replace(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_AddSSHKey_Replace_PostQuantumKey(t *testing.T) {
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	require.NoError(t, err)
+	pub, err := ssh.NewPublicKey(priv.Public())
+	require.NoError(t, err)
+
+	keyLine := string(ssh.MarshalAuthorizedKey(pub))
+	keyFile := filepath.Join(t.TempDir(), "id_mldsa44_ed25519.pub")
+	require.NoError(t, os.WriteFile(keyFile, []byte(keyLine), 0o600))
+
+	existing := []*gitlab.SSHKey{{ID: 21, Title: "pq", Key: strings.TrimSuffix(keyLine, "\n") + " old-comment"}}
+
+	testClient := gitlabtesting.NewTestClient(t)
+	gomock.InOrder(
+		testClient.MockUsers.EXPECT().ListSSHKeys(gomock.Any(), gomock.Any()).Return(existing, &gitlab.Response{}, nil),
+		testClient.MockUsers.EXPECT().DeleteSSHKey(int64(21), gomock.Any()).Return(nil, nil),
+		testClient.MockUsers.EXPECT().AddSSHKey(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(opt *gitlab.AddSSHKeyOptions, _ ...gitlab.RequestOptionFunc) (*gitlab.SSHKey, *gitlab.Response, error) {
+				assert.Equal(t, keyLine, *opt.Key)
+				return &gitlab.SSHKey{ID: 22}, nil, nil
+			}),
+	)
+
+	exec := cmdtest.SetupCmdForTest(
+		t,
+		NewCmdAdd,
+		false,
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(testClient.Client))),
+	)
+
+	out, err := exec(keyFile + " --title pq --replace")
+	require.NoError(t, err)
+	assert.Contains(t, out.OutBuf.String(), `Deleted existing SSH key "pq" (ID 21)`)
 }
