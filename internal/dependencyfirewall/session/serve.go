@@ -72,6 +72,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	if err != nil {
 		return err
 	}
+	warn := newWarningLog(cfg.BaseDir, cfg.IO.LogErrorf)
 
 	// Write each verdict to the CI log the instant it is recorded, before the
 	// blocked response reaches the client, so a `ci-summary` that runs right
@@ -79,12 +80,13 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	// retries a failed hook write and bounds the loss on an abrupt kill.
 	opts := []proxy.Option{
 		proxy.WithVerdictHook(func(e verdict.Entry) {
-			writeVerdicts(cfg.BaseDir, []verdict.Entry{e}, cfg.IO.LogErrorf)
+			writeVerdicts(cfg.BaseDir, []verdict.Entry{e}, warn.Logf)
 		}),
-		proxy.WithUpstreamFailureWarning(cfg.IO.LogErrorf),
+		proxy.WithUpstreamFailureWarning(warn.Logf),
 	}
+	// job-proxy start reads the same settings and prints these warnings itself.
 	trust := ReadCallerTrust(os.Environ(), cfg.BaseDir, cfg.IO.LogErrorf)
-	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, trust.BundlePaths, cfg.IO.LogErrorf)
+	roots, err := pm.UpstreamRootCAs(os.Environ(), cfg.BaseDir, cfg.CACertPath, trust.BundlePaths, warn.Logf)
 	if err != nil {
 		return fmt.Errorf("failed to load registry CA certificates: %w", err)
 	}
@@ -96,7 +98,9 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		return err
 	}
 	opts = append(opts, certOpts...)
-	policySummary := policy.LoadSummary(ctx, base, cfg.ProjectID, cfg.BaseDir, cfg.IO.LogErrorf)
+	policySummary := policy.LoadSummary(ctx, base, cfg.ProjectID, cfg.BaseDir, warn.Logf)
+	// The checker logs a line per package, so a GitLab outage would add one
+	// ci-summary line for each. Its lines stay in daemon.log.
 	checker := policy.NewCachingChecker(base, cfg.IO.LogErrorf, policy.WithUnreachableFallback(policySummary))
 	p, err := proxy.New(proxy.DefaultMatchers(), checker, cfg.ProjectID, opts...)
 	if err != nil {
@@ -125,7 +129,13 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	if err := writeListeners(cfg.StateDir, listeners); err != nil {
 		return err
 	}
-	if err := writeNotices(cfg.StateDir, notices); err != nil {
+	refreshUntil, err := gradleInitScriptRefreshDeadline(os.Getenv("CI_JOB_TIMEOUT"), time.Now())
+	if err != nil {
+		warn.Logf("dependency firewall: %v\n", err)
+	}
+	// start prints the notices, so the warnings raised while starting reach
+	// the job log with them. Later ones go to the CI log for ci-summary.
+	if err := writeNotices(cfg.StateDir, append(warn.markReady(), notices...)); err != nil {
 		return err
 	}
 	// Written last: `job-proxy start` waits for this file, so the proxy is listening
@@ -135,7 +145,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	}
 	cfg.IO.LogErrorf("dependency firewall: job-level proxy ready at %s\n", p.Addr())
 
-	flush := func() { writeVerdicts(cfg.BaseDir, p.Verdicts(), cfg.IO.LogErrorf) }
+	flush := func() { writeVerdicts(cfg.BaseDir, p.Verdicts(), warn.Logf) }
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
@@ -144,10 +154,6 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	defer tick.Stop()
 	heartbeat := time.NewTicker(gradleInitScriptHeartbeat)
 	defer heartbeat.Stop()
-	refreshUntil, err := gradleInitScriptRefreshDeadline(os.Getenv("CI_JOB_TIMEOUT"), time.Now())
-	if err != nil {
-		cfg.IO.LogErrorf("dependency firewall: %v\n", err)
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -159,7 +165,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		case <-tick.C:
 			flush()
 		case now := <-heartbeat.C:
-			refreshGradleInitScript(cfg.StateDir, now, refreshUntil, cfg.IO.LogErrorf)
+			refreshGradleInitScript(cfg.StateDir, now, refreshUntil, warn.Logf)
 		}
 	}
 }

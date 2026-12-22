@@ -20,9 +20,14 @@ type Log struct {
 	Session       Session         `json:"session"`
 	Entries       []verdict.Entry `json:"entries"`
 	Pauses        []Pause         `json:"rateLimitPauses,omitempty"`
+	// Warnings are the job-level proxy's warnings raised after it became
+	// ready. Its own output never reaches the job log, so ci-summary prints
+	// them.
+	Warnings []string `json:"proxyWarnings,omitempty"`
 
-	seen       map[string]struct{}
-	seenPauses map[Pause]struct{}
+	seen         map[string]struct{}
+	seenPauses   map[Pause]struct{}
+	seenWarnings map[string]struct{}
 }
 
 // Pause is one pause of the Dependency Firewall checks while GitLab rate
@@ -88,6 +93,10 @@ func Load(baseDir string) (*Log, error) {
 	for _, p := range l.Pauses {
 		l.seenPauses[p] = struct{}{}
 	}
+	l.seenWarnings = map[string]struct{}{}
+	for _, w := range l.Warnings {
+		l.seenWarnings[w] = struct{}{}
+	}
 	return l, nil
 }
 
@@ -116,6 +125,18 @@ func (l *Log) AppendPause(p Pause) {
 	}
 	l.seenPauses[p] = struct{}{}
 	l.Pauses = append(l.Pauses, p)
+}
+
+// AppendWarning records w unless the log already holds it.
+func (l *Log) AppendWarning(w string) {
+	if l.seenWarnings == nil {
+		l.seenWarnings = map[string]struct{}{}
+	}
+	if _, ok := l.seenWarnings[w]; ok {
+		return
+	}
+	l.seenWarnings[w] = struct{}{}
+	l.Warnings = append(l.Warnings, w)
 }
 
 // Save writes the CI log atomically with owner-only (0o600) permissions.

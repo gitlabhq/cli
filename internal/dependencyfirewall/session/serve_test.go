@@ -43,7 +43,7 @@ func TestServeAppliesUnreachableFallbackWhenGitLabReturns502(t *testing.T) {
 	t.Setenv("GITLAB_CI", "")
 	expiresAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 
-	status, _ := serveAndDownload(t, func(w http.ResponseWriter, r *http.Request) {
+	status, baseDir := serveAndDownload(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/dependency_firewall/enablement") {
 			_, _ = fmt.Fprintf(w, `{"unreachable_fallback":"warn","expires_at":%q}`, expiresAt)
 			return
@@ -52,6 +52,11 @@ func TestServeAppliesUnreachableFallbackWhenGitLabReturns502(t *testing.T) {
 	})
 
 	assert.Equal(t, http.StatusOK, status, "a warn fallback lets the package through")
+	log, err := cilog.Load(baseDir)
+	require.NoError(t, err)
+	require.Len(t, log.Entries, 1)
+	assert.Contains(t, log.Entries[0].Reason, "unreachable fallback applied")
+	assert.Empty(t, log.Warnings, "the package's entry carries the fallback, so ci-summary gets no per-package warning line")
 }
 
 // Not parallel: it clears GITLAB_CI.
@@ -191,14 +196,7 @@ func TestServeTrustsTheJVMTrustStoreMavenAndGradleWouldLoad(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			for _, v := range []string{
-				"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
-				"JAVA_HOME", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_ARGS", "MAVEN_BASEDIR",
-				"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "GRADLE_OPTS", "JAVA_OPTS",
-			} {
-				t.Setenv(v, "")
-			}
-			t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+			isolateServeEnv(t)
 			for k, v := range c.env {
 				t.Setenv(k, v)
 			}
@@ -216,7 +214,7 @@ func TestServeTrustsTheJVMTrustStoreMavenAndGradleWouldLoad(t *testing.T) {
 			if c.wantOK {
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 			} else {
-				assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
+				assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, "an untrusted registry must not be fetched")
 				assert.Contains(t, log, "x509: certificate signed by unknown authority")
 			}
 			if c.wantLog != "" {
@@ -371,7 +369,7 @@ func TestServeTrustsTheCAFilesTheJobsToolsAreGiven(t *testing.T) {
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 				return
 			}
-			assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
+			assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, "an untrusted registry must not be fetched")
 			assert.Contains(t, log, "x509: certificate signed by unknown authority")
 		})
 	}
@@ -424,11 +422,25 @@ func TestServeTrustsTheCAFilesNpmAndYarnAreConfiguredWith(t *testing.T) {
 			if c.wantOK {
 				assert.Equal(t, http.StatusOK, resp.StatusCode, log)
 			} else {
-				assert.Equal(t, http.StatusBadGateway, resp.StatusCode, "an untrusted registry must not be fetched")
+				assert.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, "an untrusted registry must not be fetched")
 				assert.Contains(t, log, "x509: certificate signed by unknown authority")
 			}
 		})
 	}
+}
+
+// isolateServeEnv clears the proxy and JVM settings Serve reads from the
+// process environment and allows every package.
+func isolateServeEnv(t *testing.T) {
+	t.Helper()
+	for _, v := range []string{
+		"GITLAB_CI", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+		"JAVA_HOME", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_ARGS", "MAVEN_BASEDIR",
+		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "GRADLE_OPTS", "JAVA_OPTS",
+	} {
+		t.Setenv(v, "")
+	}
+	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
 }
 
 type servedProxy struct {

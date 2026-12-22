@@ -5,6 +5,7 @@ package cisummary
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ func TestCISummaryNoLogPrintsNoActivity(t *testing.T) {
 	out, err := exec("")
 	require.NoError(t, err)
 	assert.Contains(t, out.OutBuf.String(), "no Dependency Firewall activity recorded")
+	assert.Empty(t, out.ErrBuf.String())
 }
 
 func TestCISummaryRendersBlockedAndExitsNonZero(t *testing.T) {
@@ -161,4 +163,47 @@ func TestPausesNotice(t *testing.T) {
 			assert.Equal(t, tt.want, pausesNotice(tt.pauses))
 		})
 	}
+}
+
+// Not parallel: it changes directory and sets the CI log directory variable.
+func TestCISummaryPrintsTheJobProxyWarningsOnce(t *testing.T) {
+	const log = `{"schemaVersion":1,"session":{"command":"dependency-firewall job-proxy"},"proxyWarnings":[` +
+		`"warning: dependency firewall request to registry registry.npmjs.org:443 failed: Proxy Authentication Required"]}`
+	project, sub := t.TempDir(), t.TempDir()
+	for _, dir := range []string{project, sub} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".gitlab", "df"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitlab", "df", "ci-log.json"), []byte(log), 0o644))
+	}
+	t.Chdir(sub)
+	t.Setenv(cilog.DirEnv, project)
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	out, err := exec("")
+
+	require.NoError(t, err, "a warning must not fail the job")
+	all := out.OutBuf.String() + out.ErrBuf.String()
+	assert.Equal(t, 1, strings.Count(all, "registry.npmjs.org:443 failed: Proxy Authentication Required"), "a warning both CI logs hold is printed once")
+	assert.NotContains(t, all, "no Dependency Firewall activity recorded")
+}
+
+// Not parallel: it changes directory and sets the CI log directory variable.
+func TestCISummaryKeepsTheBlockedExitCodeWithProxyWarnings(t *testing.T) {
+	project := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".gitlab", "df"), 0o755))
+	log := `{"schemaVersion":1,"session":{"command":"dependency-firewall job-proxy"},"entries":[` +
+		`{"package":"left-pad","version":"1.3.0","verdict":"blocked","reason":"malicious","status":403}],` +
+		`"proxyWarnings":["warning: could not reach registry.npmjs.org:443"]}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".gitlab", "df", "ci-log.json"), []byte(log), 0o644))
+	sub := filepath.Join(project, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	t.Chdir(sub)
+	t.Setenv(cilog.DirEnv, project)
+
+	exec := cmdtest.SetupCmdForTest(t, NewCmd, false)
+	out, err := exec("")
+
+	var withCode *cmdutils.ExitError
+	require.ErrorAs(t, err, &withCode)
+	assert.Equal(t, verdict.BlockedExitCode, withCode.Code)
+	assert.Contains(t, out.ErrBuf.String(), "could not reach registry.npmjs.org:443")
 }
