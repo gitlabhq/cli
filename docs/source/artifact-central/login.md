@@ -184,6 +184,25 @@ When build attribution is required, the command skips an `ARTIFACT_CENTRAL_TOKEN
 
 If the job's user belongs to more than one Artifact Central organization, the exchange fails with a conflict. CI/CD jobs don't support that yet, and the command doesn't fall back.
 
+Tokens left on a shared runner:
+
+Every login except `--docker` writes the Artifact Central token to a file, whichever credential it started from, and never removes it. `--docker` writes one only when it presents the job's ID token, even if the exchange then falls back to `CI_JOB_TOKEN`, to the cache described above. The token acts as the user who ran the job. It stays valid after the job ends, until it expires, and it can't be revoked.
+
+In a job with an ID token, a token exchanged for the ID token, or for `CI_JOB_TOKEN` when that exchange fails, lasts until the job's timeout, at most 12 hours. `--duration` can only shorten it. Without an ID token, a token lasts for `--duration`, 15 minutes by default, and never past the job's timeout when it came from `CI_JOB_TOKEN`. `ARTIFACT_CENTRAL_TOKEN` keeps its own expiry. `--dnf` ignores `--duration`: a token from the job's credentials lasts until the job's timeout, and one from root's stored glab login lasts 12 hours, which the refresh timer keeps renewing after the job ends.
+
+The token is at risk only when a job that is not yours can read the file:
+
+- The runner runs every job as the same operating system user and keeps that user's home directory between jobs, as the shell executor does. A later job, from any project the runner serves, can read the token and use it. Executors that start each job in a new container, such as Docker and Kubernetes, discard the home directory with the container, unless a volume keeps it.
+- `HOME`, or a variable that moves one of the files, such as `GRADLE_USER_HOME`, `npm_config_userconfig`, `NETRC`, or `SBT_CONFIG_HOME`, points into the project directory, or `--config-file` with `--maven` or `--sbt` does. On any executor, the job's cache or artifacts can then upload the file. Pipelines often set `GRADLE_USER_HOME` there to cache dependencies.
+
+`--apt` and `--dnf` write files only root can read, so they are at risk only when jobs can run commands as root.
+
+On a shell executor, removing the files does not protect the token from a job that runs at the same time as yours. That job runs as the same user, so it can read the files and your job's environment while your job runs. To keep the token from outliving your job:
+
+- In `after_script`, remove only what the job wrote. These files can hold other credentials, so don't delete them. Remove the token's entry from each file: the `:_authToken` line for the registry in `.npmrc`, its `npmRegistries` entry in `.yarnrc.yml`, its `<server>` block in `settings.xml`, the `{alias}Password` line in `gradle.properties`, its `machine` line in `.netrc`, and its `credentials +=` line in each `credentials.sbt`. For `--docker`, remove the cache files that name your job, and keep the others, which belong to other jobs: `grep -l "\"job_id\":\"$CI_JOB_ID\"" ~/.cache/glab-cli/artifact-registry-tokens/*.json | xargs rm -f`. `after_script` runs when the job fails or is canceled, but not when the runner stops or its machine restarts during the job.
+- Prefer logins that write no token. In a job that extends `.artifact_central_login` from the GitLab Artifact Central CI/CD template, `--docker` writes nothing, because the credential helper reads `ARTIFACT_CENTRAL_TOKEN`. For Go, set `GOAUTH` to `glab artifact-central go-auth --registry <url>` instead of passing `--go`. `go-auth` does not read the template's variables, so it needs its own glab credential. For example, set `GLAB_ENABLE_CI_AUTOLOGIN: "true"` in the job.
+- In a job that extends `.artifact_central_login`, reference the variable instead of running this command for npm, Yarn, or Maven. Each one reads `ARTIFACT_CENTRAL_TOKEN` from the environment when it runs: `//{host}{path}/:_authToken=${ARTIFACT_CENTRAL_TOKEN}` in `.npmrc`, `npmRegistries: {"//{host}{path}": {npmAlwaysAuth: true, npmAuthToken: "${ARTIFACT_CENTRAL_TOKEN}"}}` in `.yarnrc.yml`, or `<username>__token__</username>` and `<password>${env.ARTIFACT_CENTRAL_TOKEN}</password>` in the `<server>` block of `settings.xml`.
+
 Credential resolution:
 
 - Docker runs the credential helper as its own subprocess, which
