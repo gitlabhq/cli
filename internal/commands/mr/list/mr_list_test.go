@@ -4,6 +4,7 @@ package list
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/config"
+	git_testing "gitlab.com/gitlab-org/cli/internal/git/testing"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
@@ -185,7 +187,7 @@ func TestMergeRequestList_tty_withFlags(t *testing.T) {
 
 		testClient.MockMergeRequests.EXPECT().
 			ListGroupMergeRequests("GROUP", gomock.Any()).
-			Return([]*gitlab.BasicMergeRequest{}, nil, nil)
+			Return([]*gitlab.BasicMergeRequest{}, &gitlab.Response{}, nil)
 
 		apiClient, err := api.NewClient(
 			func(*http.Client) (gitlab.AuthSource, error) {
@@ -1281,4 +1283,237 @@ func TestMergeRequestList_NilReferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Showing 1 open merge request on OWNER/REPO. (Page 1)\n\n!76\t\ttest mr with nil references\t(main) ← (feature-branch)\n\n", output.String())
 	assert.Empty(t, output.Stderr())
+}
+
+func TestMergeRequestList_Commit(t *testing.T) {
+	t.Parallel()
+
+	const sha = "44eb489568f7cb1a5a730fce6b247cd3797172ca"
+
+	commitMRs := []*gitlab.BasicMergeRequest{
+		{
+			IID:          6,
+			State:        "merged",
+			Title:        "Fix the regression",
+			TargetBranch: "main",
+			SourceBranch: "fix",
+			References:   &gitlab.IssueReferences{Full: "OWNER/REPO!6"},
+		},
+		{
+			IID:          7,
+			State:        "opened",
+			Title:        "Backport the fix",
+			TargetBranch: "stable",
+			SourceBranch: "backport",
+			References:   &gitlab.IssueReferences{Full: "OWNER/REPO!7"},
+		},
+	}
+
+	setup := func(t *testing.T, testClient *gitlabtesting.TestClient, gitRunner *git_testing.MockGitRunner) cmdtest.CmdExecFunc {
+		t.Helper()
+		apiClient, err := api.NewClient(
+			func(*http.Client) (gitlab.AuthSource, error) {
+				return gitlab.AccessTokenAuthSource{Token: "test-token"}, nil
+			},
+			api.WithGitLabClient(testClient.Client),
+		)
+		require.NoError(t, err)
+
+		return cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+			return NewCmdList(f, nil)
+		}, false,
+			cmdtest.WithApiClient(apiClient),
+			cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+			cmdtest.WithGitRunner(gitRunner),
+		)
+	}
+
+	t.Run("resolves a local ref and lists merge requests in any state", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "HEAD^{commit}").Return(sha+"\n", nil)
+		testClient.MockCommits.EXPECT().
+			ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+			Return(commitMRs, &gitlab.Response{}, nil)
+
+		output, err := setup(t, testClient, gitRunner)("--commit HEAD")
+
+		require.NoError(t, err)
+		assert.Equal(t, "Showing 2 merge requests in OWNER/REPO that match your search. \n\n"+
+			"!6\tOWNER/REPO!6\tFix the regression\t(main) ← (fix)\n"+
+			"!7\tOWNER/REPO!7\tBackport the fix\t(stable) ← (backport)\n\n", output.String())
+		assert.Empty(t, output.Stderr())
+	})
+
+	t.Run("prints JSON", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "HEAD^{commit}").Return(sha+"\n", nil)
+		testClient.MockCommits.EXPECT().
+			ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+			Return(commitMRs, &gitlab.Response{}, nil)
+
+		output, err := setup(t, testClient, gitRunner)("--commit HEAD -F json")
+
+		require.NoError(t, err)
+		var got []*gitlab.BasicMergeRequest
+		require.NoError(t, json.Unmarshal([]byte(output.String()), &got))
+		require.Len(t, got, 2)
+		assert.Equal(t, int64(6), got[0].IID)
+		assert.Equal(t, "merged", got[0].State)
+		assert.Equal(t, int64(7), got[1].IID)
+		assert.Equal(t, "opened", got[1].State)
+	})
+
+	t.Run("no merge requests", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "HEAD^{commit}").Return(sha+"\n", nil)
+		testClient.MockCommits.EXPECT().
+			ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+			Return([]*gitlab.BasicMergeRequest{}, &gitlab.Response{}, nil)
+
+		output, err := setup(t, testClient, gitRunner)("--commit HEAD")
+
+		require.NoError(t, err)
+		assert.Equal(t, "No merge requests match your search in OWNER/REPO.\n\n\n", output.String())
+	})
+
+	t.Run("ref that does not resolve", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "nope^{commit}").Return("", errors.New("exit status 128"))
+
+		_, err := setup(t, testClient, gitRunner)("--commit nope")
+
+		require.EqualError(t, err, `could not resolve commit "nope": exit status 128`)
+	})
+
+	t.Run("with --repo the commit is sent as given", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		testClient.MockCommits.EXPECT().
+			ListMergeRequestsByCommit("OTHER/REPO", sha, gomock.Any()).
+			Return(commitMRs[:1], &gitlab.Response{}, nil)
+
+		output, err := setup(t, testClient, gitRunner)("--commit " + sha + " -R OTHER/REPO")
+
+		require.NoError(t, err)
+		assert.Contains(t, output.String(), "Showing 1 merge request in OTHER/REPO that match your search.")
+	})
+
+	t.Run("API error", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "HEAD^{commit}").Return(sha+"\n", nil)
+		testClient.MockCommits.EXPECT().
+			ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+			Return(nil, nil, errors.New("404 Commit Not Found"))
+
+		_, err := setup(t, testClient, gitRunner)("--commit HEAD")
+
+		require.EqualError(t, err, "404 Commit Not Found")
+	})
+
+	t.Run("fetches every page", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+		gitRunner.EXPECT().Git("rev-parse", "--verify", "HEAD^{commit}").Return(sha+"\n", nil)
+		gomock.InOrder(
+			testClient.MockCommits.EXPECT().
+				ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+				Return(commitMRs[:1], &gitlab.Response{NextPage: 2}, nil),
+			testClient.MockCommits.EXPECT().
+				ListMergeRequestsByCommit("OWNER/REPO", sha, gomock.Any()).
+				Return(commitMRs[1:], &gitlab.Response{}, nil),
+		)
+
+		output, err := setup(t, testClient, gitRunner)("--commit HEAD -F json")
+
+		require.NoError(t, err)
+		var got []*gitlab.BasicMergeRequest
+		require.NoError(t, json.Unmarshal([]byte(output.String()), &got))
+		require.Len(t, got, 2)
+		assert.Equal(t, int64(6), got[0].IID)
+		assert.Equal(t, int64(7), got[1].IID)
+	})
+
+	t.Run("empty value", func(t *testing.T) {
+		t.Parallel()
+
+		testClient := gitlabtesting.NewTestClient(t)
+		gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+
+		_, err := setup(t, testClient, gitRunner)(`--commit ""`)
+
+		require.EqualError(t, err, "--commit cannot be empty")
+	})
+
+	for _, flag := range []string{
+		"--group GROUP", "--author someone", "--assignee someone", "--reviewer someone",
+		"--all", "--closed", "--merged", "--opened",
+		"--mine", "--label bug", "--not-label bug", "--milestone v1", "--source-branch feature", "--target-branch main",
+		"--search text", "--draft", "--not-draft",
+		"--created-after 2024-01-01", "--created-before 2024-01-01", "--deployed-after 2024-01-01",
+		"--deployed-before 2024-01-01", "--environment production",
+		"--order created_at", "--sort asc", "--page 2", "--per-page 10",
+	} {
+		t.Run("cannot be combined with "+flag, func(t *testing.T) {
+			t.Parallel()
+
+			testClient := gitlabtesting.NewTestClient(t)
+			gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+
+			_, err := setup(t, testClient, gitRunner)("--commit HEAD " + flag)
+
+			require.ErrorContains(t, err, "none of the others can be")
+		})
+	}
+}
+
+func TestMergeRequestList_CommitWithRepoEnv(t *testing.T) {
+	t.Setenv("GITLAB_REPO", "OTHER/REPO")
+
+	const sha = "44eb489568f7cb1a5a730fce6b247cd3797172ca"
+
+	testClient := gitlabtesting.NewTestClient(t)
+	gitRunner := git_testing.NewMockGitRunner(gomock.NewController(t))
+	testClient.MockCommits.EXPECT().
+		ListMergeRequestsByCommit("OTHER/REPO", sha, gomock.Any()).
+		Return([]*gitlab.BasicMergeRequest{}, &gitlab.Response{}, nil)
+
+	apiClient, err := api.NewClient(
+		func(*http.Client) (gitlab.AuthSource, error) {
+			return gitlab.AccessTokenAuthSource{Token: "test-token"}, nil
+		},
+		api.WithGitLabClient(testClient.Client),
+	)
+	require.NoError(t, err)
+
+	exec := cmdtest.SetupCmdForTest(t, func(f cmdutils.Factory) *cobra.Command {
+		return NewCmdList(f, nil)
+	}, false,
+		cmdtest.WithApiClient(apiClient),
+		cmdtest.WithBaseRepo("OWNER", "REPO", ""),
+		cmdtest.WithGitRunner(gitRunner),
+	)
+
+	output, err := exec("--commit " + sha)
+
+	require.NoError(t, err)
+	assert.Equal(t, "No merge requests match your search in OTHER/REPO.\n\n\n", output.String())
 }
