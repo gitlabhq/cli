@@ -1337,6 +1337,42 @@ func Test_tokenLogin_updatesDefaultHost(t *testing.T) {
 	})
 }
 
+func TestShowTokenPrompt(t *testing.T) {
+	t.Run("re-prompts after an empty token", func(t *testing.T) {
+		console := ugh.New(t)
+		console.Expect(ugh.Input("Paste your authentication token:")).Do(ugh.Type(""))
+		console.Expect(ugh.Text("required")).Do(ugh.Type("test-token"))
+		streams, cleanup := cmdtest.TestIOStreamsWithConsole(t, console)
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		token, err := showTokenPrompt(ctx, streams, "gitlab.example.com")
+
+		require.NoError(t, err)
+		assert.Equal(t, "test-token", token)
+	})
+
+	t.Run("returns a cancellation without a token", func(t *testing.T) {
+		console := ugh.New(t)
+		console.Expect(ugh.Input("Paste your authentication token:")).Do(func(r *ugh.Response) {
+			r.Send(ugh.CtrlC)
+		})
+		streams, cleanup := cmdtest.TestIOStreamsWithConsole(t, console)
+		defer cleanup()
+		var stderr bytes.Buffer
+		streams.StdErr = &stderr
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		token, err := showTokenPrompt(ctx, streams, "gitlab.example.com")
+
+		require.ErrorIs(t, err, iostreams.ErrUserCancelled)
+		assert.Empty(t, token)
+		assert.Contains(t, stderr.String(), "https://gitlab.example.com/-/user_settings/personal_access_tokens/legacy/new?scopes=api,write_repository")
+	})
+}
+
 func Test_updateDefaultHost_prompt(t *testing.T) {
 	clearDefaultHostEnv(t)
 	t.Setenv("GLAB_CONFIG_DIR", t.TempDir())

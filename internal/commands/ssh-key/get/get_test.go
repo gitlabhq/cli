@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"git.sr.ht/~timofurrer/ugh"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,7 @@ import (
 	gitlabtesting "gitlab.com/gitlab-org/api/client-go/v3/testing"
 
 	"gitlab.com/gitlab-org/cli/internal/api"
+	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/testing/cmdtest"
 )
 
@@ -79,6 +81,63 @@ func Test_GetSSHKey(t *testing.T) {
 			require.NoError(t, err)
 			for _, msg := range tc.ExpectedMsg {
 				assert.Contains(t, out.OutBuf.String(), msg)
+			}
+		})
+	}
+}
+
+func TestSSHKeyGetSelectsKeyFromRequestedPage(t *testing.T) {
+	console := ugh.New(t)
+	console.Expect(ugh.Select("Select key - Showing 2/6 keys - page 2/3")).
+		Do(ugh.SelectOption("second key"))
+
+	client := gitlabtesting.NewTestClient(t)
+	first := &gitlab.SSHKey{ID: 10, Title: "first key", Key: "ssh-ed25519 first"}
+	second := &gitlab.SSHKey{ID: 20, Title: "second key", Key: "ssh-ed25519 second"}
+	gomock.InOrder(
+		client.MockUsers.EXPECT().ListSSHKeys(&gitlab.ListSSHKeysOptions{
+			ListOptions: gitlab.ListOptions{PerPage: 2, Page: 2},
+		}).Return([]*gitlab.SSHKey{first, second}, &gitlab.Response{TotalItems: 6, TotalPages: 3}, nil),
+		client.MockUsers.EXPECT().GetSSHKey(second.ID).Return(second, nil, nil),
+	)
+	exec := cmdtest.SetupCmdForTest(t, NewCmdGet, true,
+		cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(client.Client))),
+		cmdtest.WithConsole(t, console))
+
+	out, err := exec("--per-page 2 --page 2")
+	require.NoError(t, err)
+	assert.Contains(t, out.OutBuf.String(), "ssh-ed25519 second")
+}
+
+func TestSSHKeyGetPromptListErrors(t *testing.T) {
+	t.Parallel()
+
+	apiErr := errors.New("API unavailable")
+	for _, tc := range []struct {
+		name    string
+		listErr error
+		want    string
+	}{
+		{name: "empty list", want: "no keys were found"},
+		{name: "list API failure", listErr: apiErr, want: "API unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := gitlabtesting.NewTestClient(t)
+			client.MockUsers.EXPECT().ListSSHKeys(gomock.Any()).
+				Return(nil, &gitlab.Response{}, tc.listErr)
+			exec := cmdtest.SetupCmdForTest(t, NewCmdGet, true,
+				cmdtest.WithApiClient(cmdtest.NewTestApiClient(t, nil, "", "", api.WithGitLabClient(client.Client))),
+			)
+
+			_, err := exec("")
+			require.ErrorContains(t, err, tc.want)
+			if tc.listErr != nil {
+				require.ErrorIs(t, err, tc.listErr)
+				var exitErr *cmdutils.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, "Retrieving list of SSH keys to prompt with.", exitErr.Details)
 			}
 		})
 	}
