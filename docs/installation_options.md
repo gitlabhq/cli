@@ -140,6 +140,12 @@ Fedora users can find `glab` as `glab` in the official repositories.
 
 Install it with the command `dnf install glab`.
 
+### openSUSE
+
+`glab` is available in the openSUSE repositories as `glab`, for [Tumbleweed and Leap](https://software.opensuse.org/package/glab). Versions might lag behind the latest release.
+
+Install it with the command `zypper install glab`.
+
 ### Nix/NixOS
 
 Nix (NixOS) users can install from [nixpkgs](https://search.nixos.org/packages?channel=unstable&show=glab&from=0&size=30&sort=relevance&query=glab) with the command `nix-env -iA nixos.glab`.
