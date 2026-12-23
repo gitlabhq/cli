@@ -55,6 +55,12 @@ glab mr list --not-draft
 # List merge requests created in the last month, but not in the last week. Both forms work with a leading minus sign.
 glab mr list --created-after=-1m --created-before=-1w
 glab mr list --created-after -1m --created-before -1w
+
+# List the merge requests associated with a commit
+glab mr list --commit 1a2b3c4d
+
+# List the merge requests associated with the checked-out commit, for example during a git bisect
+glab mr list --commit HEAD
 ```
 
 ## Options
@@ -64,6 +70,7 @@ glab mr list --created-after -1m --created-before -1w
   -a, --assignee strings       Get only merge requests assigned to users. Multiple users can be comma-separated or specified by repeating the flag.
       --author string          Filter merge request by author <username>.
   -c, --closed                 Get only closed merge requests.
+      --commit string          List merge requests associated with commit <ref>, in any state. Can only be combined with --repo, --output, and --jq. Accepts a SHA or a local ref, such as HEAD. With --repo or GITLAB_REPO, GitLab resolves <ref> against the remote repository instead.
       --created-after date     Filter merge requests created after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
       --created-before date    Filter merge requests created before a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.
       --deployed-after date    Filter merge requests deployed after a certain date. Use YYYY-MM-DD, an RFC 3339 timestamp (2026-10-01T08:00:00Z), or a relative date such as -7d, 2w, -1m, or 1y.

@@ -1,6 +1,10 @@
 package list
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -11,6 +15,7 @@ import (
 	"gitlab.com/gitlab-org/cli/internal/api"
 	"gitlab.com/gitlab-org/cli/internal/cmdutils"
 	"gitlab.com/gitlab-org/cli/internal/commands/mr/mrutils"
+	"gitlab.com/gitlab-org/cli/internal/git"
 	"gitlab.com/gitlab-org/cli/internal/glrepo"
 	"gitlab.com/gitlab-org/cli/internal/iostreams"
 	"gitlab.com/gitlab-org/cli/internal/mcpannotations"
@@ -34,6 +39,7 @@ type options struct {
 	// metadata
 	assignee       []string
 	author         string
+	commit         string
 	createdAfter   time.Time
 	createdBefore  time.Time
 	deployedAfter  time.Time
@@ -73,6 +79,7 @@ type options struct {
 	io        *iostreams.IOStreams
 	baseRepo  func() (glrepo.Interface, error)
 	apiClient func(repoHost string) (*api.Client, error)
+	gitRunner git.GitRunner
 }
 
 func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Command {
@@ -80,6 +87,7 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 		io:        f.IO(),
 		baseRepo:  f.BaseRepo,
 		apiClient: f.ApiClient,
+		gitRunner: f.GitRunner(),
 	}
 
 	mrListCmd := &cobra.Command{
@@ -112,7 +120,13 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 
 			# List merge requests created in the last month, but not in the last week. Both forms work with a leading minus sign.
 			glab mr list --created-after=-1m --created-before=-1w
-			glab mr list --created-after -1m --created-before -1w`),
+			glab mr list --created-after -1m --created-before -1w
+
+			# List the merge requests associated with a commit
+			glab mr list --commit 1a2b3c4d
+
+			# List the merge requests associated with the checked-out commit, for example during a git bisect
+			glab mr list --commit HEAD`),
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -124,7 +138,7 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 				return runE(opts)
 			}
 
-			return opts.run()
+			return opts.run(cmd.Context())
 		},
 	}
 
@@ -153,6 +167,7 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.deployedBefore), "deployed-before", "Filter merge requests deployed before a certain date. "+cmdutils.DateFlagUsage)
 	mrListCmd.Flags().Var(cmdutils.NewDateValue(&opts.deployedAfter), "deployed-after", "Filter merge requests deployed after a certain date. "+cmdutils.DateFlagUsage)
 	mrListCmd.Flags().StringVar(&opts.environment, "environment", "", "Filter merge requests deployed to the given environment <name>.")
+	mrListCmd.Flags().StringVar(&opts.commit, "commit", "", "List merge requests associated with commit <ref>, in any state. Can only be combined with --repo, --output, and --jq. Accepts a SHA or a local ref, such as HEAD. With --repo or GITLAB_REPO, GitLab resolves <ref> against the remote repository instead.")
 
 	mrListCmd.Flags().BoolP("opened", "O", false, "Get only open merge requests.")
 	_ = mrListCmd.Flags().MarkHidden("opened")
@@ -165,6 +180,15 @@ func NewCmdList(f cmdutils.Factory, runE func(opts *options) error) *cobra.Comma
 	mrListCmd.MarkFlagsMutuallyExclusive("draft", "not-draft")
 	mrListCmd.MarkFlagsMutuallyExclusive("label", "not-label")
 	mrListCmd.MarkFlagsMutuallyExclusive("closed", "merged")
+	for _, name := range []string{
+		"group", "author", "assignee", "reviewer",
+		"all", "closed", "merged", "opened",
+		"mine", "label", "not-label", "milestone", "source-branch", "target-branch", "search", "draft", "not-draft",
+		"created-after", "created-before", "deployed-after", "deployed-before", "environment",
+		"order", "sort", "page", "per-page",
+	} {
+		mrListCmd.MarkFlagsMutuallyExclusive("commit", name)
+	}
 
 	return mrListCmd
 }
@@ -190,6 +214,20 @@ func (o *options) complete(cmd *cobra.Command) error {
 	}
 	o.group = group
 
+	if cmd.Flags().Changed("commit") && o.commit == "" {
+		return &cmdutils.FlagError{Err: errors.New("--commit cannot be empty")}
+	}
+	if o.commit != "" {
+		o.titleQualifier = ""
+		if cmdutils.RepoOverrideValue(cmd) == "" {
+			sha, err := o.gitRunner.Git("rev-parse", "--verify", o.commit+"^{commit}")
+			if err != nil {
+				return fmt.Errorf("could not resolve commit %q: %w", o.commit, err)
+			}
+			o.commit = strings.TrimSpace(sha)
+		}
+	}
+
 	// Apply sensible default sort direction if user didn't explicitly set --sort
 	sortFlagChanged := cmd.Flags().Changed("sort")
 	if !sortFlagChanged && o.orderBy != "" {
@@ -201,7 +239,7 @@ func (o *options) complete(cmd *cobra.Command) error {
 	return nil
 }
 
-func (o *options) run() error {
+func (o *options) run(ctx context.Context) error {
 	var mergeRequests []*gitlab.BasicMergeRequest
 
 	// NOTE: this command can not only be used for projects,
@@ -342,10 +380,24 @@ func (o *options) run() error {
 		l.Environment = new(o.environment)
 	}
 
-	if o.group != "" {
+	switch {
+	case o.commit != "":
+		var repo glrepo.Interface
+		repo, err = o.baseRepo()
+		if err != nil {
+			return err
+		}
+
+		title.RepoName = repo.FullName()
+		o.listType = "search"
+		l.Page = 0
+		mergeRequests, err = gitlab.ScanAndCollect(func(p gitlab.PaginationOptionFunc) ([]*gitlab.BasicMergeRequest, *gitlab.Response, error) {
+			return client.Commits.ListMergeRequestsByCommit(repo.FullName(), o.commit, p, gitlab.WithContext(ctx))
+		})
+	case o.group != "":
 		mergeRequests, err = api.ListGroupMRs(client, o.group, projectListMROptionsToGroup(l), api.WithMRAssignees(assigneeIds), api.WithMRReviewers(reviewerIds))
 		title.RepoName = o.group
-	} else {
+	default:
 		var repo glrepo.Interface
 		repo, err = o.baseRepo()
 		if err != nil {
