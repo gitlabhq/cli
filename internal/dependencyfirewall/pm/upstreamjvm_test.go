@@ -438,7 +438,7 @@ func TestJVMConfigPathsThatResolveInsideTheProjectAreNotRead(t *testing.T) {
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
 
-			got, gotOK, err := resolver.resolveUpstreamProxy(tt.env, dir, tt.args)
+			got, gotOK, err := resolver.resolveUpstreamProxy(t.Context(), nil, tt.env, dir, tt.args)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOK, gotOK)
 			assert.Equal(t, tt.want, got)
@@ -472,7 +472,7 @@ func TestEmptyJVMUserHomeIsNotTheAccountHome(t *testing.T) {
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
 
-			got, gotOK, err := resolver.resolveUpstreamProxy(tt.env, t.TempDir(), tt.args)
+			got, gotOK, err := resolver.resolveUpstreamProxy(t.Context(), nil, tt.env, t.TempDir(), tt.args)
 			require.NoError(t, err)
 			assert.False(t, gotOK)
 			assert.Equal(t, upstreamProxy{}, got)
@@ -516,7 +516,7 @@ func TestJVMConfigErrorsNameTheFileWithoutQuotingIt(t *testing.T) {
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
 
-			_, _, err = resolver.resolveUpstreamProxy([]string{strings.ReplaceAll(tt.env, "$ROOT", root)}, dir, nil)
+			_, _, err = resolver.resolveUpstreamProxy(t.Context(), nil, []string{strings.ReplaceAll(tt.env, "$ROOT", root)}, dir, nil)
 			require.EqualError(t, err, strings.ReplaceAll(tt.want, "$ROOT", root))
 		})
 	}

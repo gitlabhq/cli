@@ -229,7 +229,7 @@ func yarnMajor(dir string) (int, error) {
 // yarnVersion returns yarnMajor's version and, when no packageManager pin
 // names one, the nearest yarnPath.
 func yarnVersion(dir string) (int, string, error) {
-	major, err := yarnPackageManagerMajor(dir)
+	major, err := packageManagerMajor(dir, "yarn")
 	if err != nil || major != 0 {
 		return major, "", err
 	}
@@ -269,11 +269,11 @@ func nearestYarnPath(dir string) (string, error) {
 	return "", nil
 }
 
-// yarnPackageManagerMajor returns the yarn major version pinned by the
-// "packageManager" field of the nearest package.json that has one, from dir
-// up, skipping node_modules as Corepack does. It returns 0 when none pins
-// yarn.
-func yarnPackageManagerMajor(dir string) (int, error) {
+// packageManagerMajor returns the major version of the package manager name
+// pinned by the "packageManager" field of the nearest package.json that has
+// one, from dir up, skipping node_modules as Corepack does. It returns 0 when
+// none pins name.
+func packageManagerMajor(dir, name string) (int, error) {
 	for p := range ancestors(dir) {
 		if filepath.Base(p) == "node_modules" {
 			continue
@@ -295,8 +295,8 @@ func yarnPackageManagerMajor(dir string) (int, error) {
 		if manifest.PackageManager == "" {
 			continue
 		}
-		version, isYarn := strings.CutPrefix(manifest.PackageManager, "yarn@")
-		if !isYarn {
+		version, pinned := strings.CutPrefix(manifest.PackageManager, name+"@")
+		if !pinned {
 			return 0, nil
 		}
 		return leadingInt(version), nil

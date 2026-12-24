@@ -342,12 +342,12 @@ func TestMvnwUpstreamProxyReadsWrapperGlobalSettings(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(install, "conf", "settings.xml"), []byte(mavenSettingsXML(proxy)), 0o600))
 
 	environ := []string{"HOME=" + t.TempDir(), "MAVEN_USER_HOME=" + userHome, "PATH="}
-	got, ok, err := asUpstream(t, Mvnw()).resolveUpstreamProxy(environ, dir, nil)
+	got, ok, err := asUpstream(t, Mvnw()).resolveUpstreamProxy(t.Context(), nil, environ, dir, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, "http://corp:3128", got.URL)
 
-	_, ok, err = asUpstream(t, Maven()).resolveUpstreamProxy(environ, dir, nil)
+	_, ok, err = asUpstream(t, Maven()).resolveUpstreamProxy(t.Context(), nil, environ, dir, nil)
 	require.NoError(t, err)
 	assert.False(t, ok, "plain maven must not read the wrapper's distribution")
 }
@@ -400,7 +400,7 @@ func TestMvnwReadsSettingsFromItsLauncher(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, mavenSettingsXML(proxy), string(global))
 
-			upstream, ok, err := asUpstream(t, m).resolveUpstreamProxy(os.Environ(), dir, args)
+			upstream, ok, err := asUpstream(t, m).resolveUpstreamProxy(t.Context(), nil, os.Environ(), dir, args)
 			require.NoError(t, err)
 			require.True(t, ok)
 			assert.Equal(t, "http://corp:3128", upstream.URL)

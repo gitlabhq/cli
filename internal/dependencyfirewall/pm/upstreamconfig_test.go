@@ -41,6 +41,7 @@ type configCase struct {
 	env     []string
 	dir     string
 	args    []string
+	exec    Executor
 	plain   bool
 	want    upstreamProxy
 	wantOK  bool
@@ -99,7 +100,7 @@ func runConfigCases(t *testing.T, manager PackageManager, cases []configCase) {
 				require.True(t, ok)
 				got, gotOK, err = plain.resolvePlainHTTPProxy(env, dir)
 			} else {
-				got, gotOK, err = resolver.resolveUpstreamProxy(env, dir, args)
+				got, gotOK, err = resolver.resolveUpstreamProxy(t.Context(), tt.exec, env, dir, args)
 			}
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
@@ -293,23 +294,6 @@ func TestNpmUpstreamProxyFromConfigFiles(t *testing.T) {
 			dir:    "proj/sub",
 			env:    []string{"NPM_CONFIG_USERCONFIG=$ROOT/proj/ci/npmrc"},
 			want:   upstreamProxy{Source: "$ROOT/proj/ci/npmrc (https-proxy)", URL: "http://ci:1"},
-			wantOK: true,
-		},
-	})
-}
-
-func TestPnpmReadsOnlyNpmConfigEnvironment(t *testing.T) {
-	t.Parallel()
-	runConfigCases(t, Pnpm(), []configCase{
-		{
-			name:  "npm config files are ignored",
-			files: map[string]string{"proj/.npmrc": "https-proxy=http://project:1\n", "home/.npmrc": "proxy=http://user:2\n"},
-		},
-		{
-			name:   "npm_config_https_proxy still applies",
-			files:  map[string]string{"home/.npmrc": "https-proxy=http://user:1\n"},
-			env:    []string{"npm_config_https_proxy=http://env:2"},
-			want:   upstreamProxy{Source: "npm_config_https_proxy", URL: "http://env:2"},
 			wantOK: true,
 		},
 	})
@@ -774,7 +758,7 @@ func TestPipIgnoresVirtualenvInsideTheProjectThroughSymlink(t *testing.T) {
 	resolver, ok := Pip().(upstreamProxyResolver)
 	require.True(t, ok)
 
-	got, gotOK, err := resolver.resolveUpstreamProxy([]string{"PATH=" + filepath.Join(link, "bin")}, filepath.Join(root, "proj"), []string{"install"})
+	got, gotOK, err := resolver.resolveUpstreamProxy(t.Context(), nil, []string{"PATH=" + filepath.Join(link, "bin")}, filepath.Join(root, "proj"), []string{"install"})
 	require.NoError(t, err)
 	assert.False(t, gotOK, "the virtualenv is inside the project, whatever path reaches it")
 	assert.Equal(t, upstreamProxy{}, got)
@@ -899,7 +883,7 @@ func TestConfigPathsThatResolveInsideTheProjectAreNotRead(t *testing.T) {
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
 
-			got, gotOK, err := resolver.resolveUpstreamProxy(tt.env, dir, []string{"install"})
+			got, gotOK, err := resolver.resolveUpstreamProxy(t.Context(), nil, tt.env, dir, []string{"install"})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOK, gotOK)
 			assert.Equal(t, tt.want, got)
@@ -1095,7 +1079,7 @@ func TestConfigErrorsNameTheFileWithoutQuotingIt(t *testing.T) {
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
 
-			_, _, err = resolver.resolveUpstreamProxy([]string{"HOME=" + filepath.Join(root, "home")}, dir, []string{"install"})
+			_, _, err = resolver.resolveUpstreamProxy(t.Context(), nil, []string{"HOME=" + filepath.Join(root, "home")}, dir, []string{"install"})
 			require.EqualError(t, err, strings.ReplaceAll(tt.want, "$ROOT", root))
 		})
 	}
@@ -1107,7 +1091,7 @@ func TestInvalidProxyFromAFileIsNotQuoted(t *testing.T) {
 	writeConfigFiles(t, root, map[string]string{"home/.npmrc": "https-proxy=s3cret://alice:pw@corp:1\n"}, func(s string) string { return s })
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "proj"), 0o755))
 
-	_, err := upstreamProxyOptions(NPM(), []string{"HOME=" + filepath.Join(root, "home")}, filepath.Join(root, "proj"), nil)
+	_, err := upstreamProxyOptions(t.Context(), nil, NPM(), []string{"HOME=" + filepath.Join(root, "home")}, filepath.Join(root, "proj"), nil)
 	require.ErrorContains(t, err, "invalid outbound proxy in "+filepath.Join(root, "home", ".npmrc")+" (https-proxy)")
 	assert.NotContains(t, err.Error(), "s3cret")
 	assert.NotContains(t, err.Error(), "alice")

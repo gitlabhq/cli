@@ -54,7 +54,7 @@ func TestUpstreamProxyResolvers(t *testing.T) {
 		},
 		{
 			name:    "npm config keys match case-insensitively",
-			manager: Pnpm(),
+			manager: NPM(),
 			env:     []string{"NPM_CONFIG_HTTPS_PROXY=http://https-proxy:3"},
 			want:    upstreamProxy{Source: "NPM_CONFIG_HTTPS_PROXY", URL: "http://https-proxy:3"},
 			wantOK:  true,
@@ -197,7 +197,7 @@ func TestUpstreamProxyResolvers(t *testing.T) {
 			t.Parallel()
 			resolver, ok := tt.manager.(upstreamProxyResolver)
 			require.True(t, ok)
-			got, gotOK, err := resolver.resolveUpstreamProxy(tt.env, t.TempDir(), nil)
+			got, gotOK, err := resolver.resolveUpstreamProxy(t.Context(), nil, tt.env, t.TempDir(), nil)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOK, gotOK)
 			assert.Equal(t, tt.want, got)
@@ -608,7 +608,7 @@ func TestOwnProxyVariablesAreRead(t *testing.T) {
 		for _, v := range vars {
 			// No HOME or PATH, so no config file can supply the proxy instead.
 			env := []string{v + "=http://own:1"}
-			https, _, err := resolver.resolveUpstreamProxy(env, t.TempDir(), nil)
+			https, _, err := resolver.resolveUpstreamProxy(t.Context(), nil, env, t.TempDir(), nil)
 			require.NoError(t, err)
 			plain := https
 			if r, ok := m.(plainHTTPProxyResolver); ok {
@@ -797,7 +797,7 @@ func clearProxyEnv(t *testing.T) {
 	for _, k := range []string{
 		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
 		"npm_config_https_proxy", "npm_config_proxy", "YARN_HTTPS_PROXY", "YARN_HTTP_PROXY", "YARN_PROXY",
-		"PIP_PROXY", "CARGO_HTTP_PROXY",
+		"PIP_PROXY", "CARGO_HTTP_PROXY", "PNPM_CONFIG_HTTPS_PROXY", "PNPM_CONFIG_PROXY",
 	} {
 		t.Setenv(k, "")
 	}

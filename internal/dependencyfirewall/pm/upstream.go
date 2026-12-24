@@ -1,6 +1,7 @@
 package pm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,8 +44,9 @@ type upstreamProxyResolver interface {
 	// resolveUpstreamProxy reports the proxy the manager would use for HTTPS
 	// requests when run in dir with environ and args, or false when it has
 	// none beyond HTTPS_PROXY. It fails when a config file it reads is
-	// unreadable or malformed.
-	resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error)
+	// unreadable or malformed. A resolver that runs the manager's binary
+	// runs it with exec under ctx.
+	resolveUpstreamProxy(ctx context.Context, exec Executor, environ []string, dir string, args []string) (upstreamProxy, bool, error)
 	// proxyVariables lists the manager's own proxy variables that its
 	// resolvers read, for help text.
 	proxyVariables() []string
@@ -104,8 +106,8 @@ func PlainHTTPUsesHTTPSProxy(manager PackageManager) bool {
 // upstreamProxyOptions returns the proxy options that send the inspection
 // proxy's registry traffic through the outbound proxy the manager would have
 // used for each scheme, read from environ before Run overrides it.
-func upstreamProxyOptions(manager PackageManager, environ []string, dir string, args []string) ([]proxy.Option, error) {
-	routes, err := resolveUpstreamRoutes(manager, environ, dir, args)
+func upstreamProxyOptions(ctx context.Context, exec Executor, manager PackageManager, environ []string, dir string, args []string) ([]proxy.Option, error) {
+	routes, err := resolveUpstreamRoutes(ctx, exec, manager, environ, dir, args)
 	if err != nil {
 		return nil, err
 	}
@@ -120,12 +122,13 @@ func upstreamProxyOptions(manager PackageManager, environ []string, dir string, 
 // traffic around the job-level proxy, and otherwise the settings the options
 // came from, fallbacks a request can reach included, for diagnostics.
 // Settings scoped to a command, such as pip's [install] section, are read as
-// for an install.
+// for an install. No job-level proxy group's resolver runs the manager's
+// binary, so none gets an Executor.
 func JobUpstreamProxyOptions(manager PackageManager, environ []string, dir string) ([]proxy.Option, []string, error) {
 	if b, ok := manager.(jobProxyBypasser); ok && b.bypassesJobProxy(environ, dir) {
 		return nil, nil, nil
 	}
-	routes, err := resolveUpstreamRoutes(manager, environ, dir, []string{"install"})
+	routes, err := resolveUpstreamRoutes(context.Background(), nil, manager, environ, dir, []string{"install"})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,12 +183,12 @@ type upstreamRoute struct {
 
 // resolveUpstreamRoutes returns the manager's own outbound proxy for each
 // scheme it has one for.
-func resolveUpstreamRoutes(manager PackageManager, environ []string, dir string, args []string) ([]upstreamRoute, error) {
+func resolveUpstreamRoutes(ctx context.Context, exec Executor, manager PackageManager, environ []string, dir string, args []string) ([]upstreamRoute, error) {
 	resolver, ok := manager.(upstreamProxyResolver)
 	if !ok {
 		return nil, nil
 	}
-	httpsProxy, httpsOK, err := resolver.resolveUpstreamProxy(environ, dir, args)
+	httpsProxy, httpsOK, err := resolver.resolveUpstreamProxy(ctx, exec, environ, dir, args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the %s proxy settings: %w", manager.Name(), err)
 	}
@@ -397,25 +400,18 @@ func (npmManager) proxyVariables() []string {
 	return []string{"npm_config_https_proxy", "npm_config_proxy"}
 }
 
-func (m npmManager) proxyConfigFiles() []string {
-	if !m.npm {
-		return nil
-	}
+func (npmManager) proxyConfigFiles() []string {
 	return []string{"~/.npmrc", "$PREFIX/etc/npmrc"}
 }
 
-// resolveUpstreamProxy for npm and pnpm. For HTTPS requests both use
-// https-proxy, then proxy, then HTTPS_PROXY, and skip the proxy for a host in
-// either noproxy or NO_PROXY (verified against npm 10.9 and pnpm 10.12). npm
-// also reads these settings from its user and global npmrc files. pnpm's
-// config files are not read yet, so for pnpm only npm_config_* variables are.
-func (m npmManager) resolveUpstreamProxy(environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
-	config := configLayers{npmEnvLayer(environ)}
-	if m.npm {
-		var err error
-		if config, err = readNpmConfig(environ, dir); err != nil {
-			return upstreamProxy{}, false, err
-		}
+// resolveUpstreamProxy for npm. For HTTPS requests it uses https-proxy, then
+// proxy, then HTTPS_PROXY, and skips the proxy for a host in either noproxy or
+// NO_PROXY (verified against npm 10.9). It reads these settings from the
+// npm_config_* variables and the user and global npmrc files.
+func (npmManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
+	config, err := readNpmConfig(environ, dir)
+	if err != nil {
+		return upstreamProxy{}, false, err
 	}
 	upstream, ok := npmUpstreamProxy(config, environ)
 	return upstream, ok, nil
@@ -439,7 +435,7 @@ func (yarnManager) proxyHelpNote() string {
 // .yarnrc files, then from npm_config_* variables and the user and global
 // .npmrc files. Neither applies NO_PROXY to these settings (verified against
 // Yarn 4.9 and 1.22).
-func (yarnManager) resolveUpstreamProxy(environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
+func (yarnManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
 	berry, err := yarnIsBerry(dir)
 	if err != nil {
 		return upstreamProxy{}, false, err
@@ -499,7 +495,7 @@ func (m pyPIManager) proxyHelpNote() string {
 // --proxy clears the other two and leaves pip on HTTPS_PROXY. pip 26.2 and
 // later read an empty --proxy as a direct connection
 // (https://pip.pypa.io/en/stable/news/#v26-2); glab keeps HTTPS_PROXY.
-func (m pyPIManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+func (m pyPIManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, args []string) (upstreamProxy, bool, error) {
 	command, venvBinary := "", ""
 	if m.pip {
 		venvBinary = m.binary
@@ -524,7 +520,7 @@ func (cargoManager) proxyConfigFiles() []string {
 // resolveUpstreamProxy for cargo. CARGO_HTTP_PROXY outranks HTTPS_PROXY, and
 // libcurl still skips it for a host in NO_PROXY or no_proxy (verified against
 // cargo 1.99).
-func (cargoManager) resolveUpstreamProxy(environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
+func (cargoManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, _ []string) (upstreamProxy, bool, error) {
 	return cargoUpstreamProxy(environ, dir)
 }
 
@@ -540,7 +536,7 @@ func (*mavenManager) proxyHelpNote() string {
 
 // resolveUpstreamProxy for Maven: the active <proxy> in the user and global
 // settings files.
-func (m *mavenManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+func (m *mavenManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, args []string) (upstreamProxy, bool, error) {
 	return mavenUpstreamProxyFor(environ, dir, args, m.wrapper)
 }
 
@@ -556,6 +552,6 @@ func (*gradleManager) proxyHelpNote() string {
 
 // resolveUpstreamProxy for Gradle: the https.proxyHost system properties from
 // the command line and the user and installation gradle.properties.
-func (m *gradleManager) resolveUpstreamProxy(environ []string, dir string, args []string) (upstreamProxy, bool, error) {
+func (m *gradleManager) resolveUpstreamProxy(_ context.Context, _ Executor, environ []string, dir string, args []string) (upstreamProxy, bool, error) {
 	return gradleUpstreamProxyFor(environ, dir, args, m.wrapper)
 }
