@@ -5,15 +5,13 @@ import "gitlab.com/gitlab-org/cli/internal/dependencyfirewall/proxy"
 type npmManager struct {
 	name   string
 	binary string
-	// npm is set for npm and npx, whose npmrc files glab reads; it doesn't read pnpm's yet.
-	npm bool
 }
 
 // NPM returns the npm package manager.
-func NPM() PackageManager { return npmManager{name: "npm", binary: "npm", npm: true} }
+func NPM() PackageManager { return npmManager{name: "npm", binary: "npm"} }
 
 // Npx returns npm run as npx, which is npm exec.
-func Npx() PackageManager { return npmManager{name: "npm", binary: "npx", npm: true} }
+func Npx() PackageManager { return npmManager{name: "npm", binary: "npx"} }
 
 func (m npmManager) Name() string   { return m.name }
 func (m npmManager) Binary() string { return m.binary }

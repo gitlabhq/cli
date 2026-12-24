@@ -404,6 +404,7 @@ func TestPnpmSetupFailsClosed(t *testing.T) {
 func TestRunPnpmRoutesPnpm11ThroughTheProxy(t *testing.T) {
 	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	t.Setenv("PATH", "") // keep a pnpm on the test machine from answering the proxy lookup
 	t.Setenv("pnpm_config_https_proxy", "http://elsewhere:8080")
 	dir := t.TempDir()
 	writeWorkspaceManifest(t, dir, "httpsProxy: http://elsewhere:8080\n")
@@ -425,6 +426,7 @@ func TestRunPnpmRoutesPnpm11ThroughTheProxy(t *testing.T) {
 func TestRunPnpmRefusesPnpm10WorkspaceProxy(t *testing.T) {
 	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	t.Setenv("PATH", "") // keep a pnpm on the test machine from answering the proxy lookup
 	dir := t.TempDir()
 	file := writeWorkspaceManifest(t, dir, "httpsProxy: http://elsewhere:8080\n")
 	ios, _, _, _ := cmdtest.TestIOStreams()
@@ -439,6 +441,7 @@ func TestRunPnpmRefusesPnpm10WorkspaceProxy(t *testing.T) {
 func TestRunPnpxAsksThePnpmBesideItForTheVersion(t *testing.T) {
 	t.Setenv("GITLAB_CI", "") // honor fake mode even when the suite runs in CI
 	t.Setenv("GLAB_DF_FAKE_DEFAULT", "allow")
+	t.Setenv("PATH", "") // keep a pnpm on the test machine from answering the proxy lookup
 	dir := t.TempDir()
 	file := writeWorkspaceManifest(t, dir, "httpsProxy: http://elsewhere:8080\n")
 	ios, _, _, _ := cmdtest.TestIOStreams()

@@ -18,6 +18,7 @@ import (
 )
 
 func TestEntrypointsRunTheBinaryTheUserNamed(t *testing.T) {
+	t.Setenv("PATH", "") // keep a pnpm on the test machine from answering the proxy lookup
 	for cli, want := range map[string][]string{
 		"pip install six":            {"/usr/bin/pip", "install", "six"},
 		"pip3 install six":           {"/usr/bin/pip3", "install", "six"},

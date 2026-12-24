@@ -143,7 +143,7 @@ func TestEnvironmentHelp(t *testing.T) {
 		spec := testSpec()
 		spec.Manager, spec.Use = pm.Pnpm, "pnpm <pnpm args>"
 		cmd := NewProxyCmd(cmdtest.NewTestFactory(nil), spec)
-		assert.Contains(t, cmd.Annotations["help:environment"], "npm_config_https_proxy, npm_config_proxy: proxy settings for pnpm. glab reads them first, so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY.\n")
+		assert.Contains(t, cmd.Annotations["help:environment"], "PNPM_CONFIG_HTTPS_PROXY, PNPM_CONFIG_PROXY: proxy settings for pnpm. glab reads them first, so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. For pnpm 10, glab reads npm_config_https_proxy and npm_config_proxy instead.")
 	})
 	t.Run("when the manager reads config files but no proxy variable of its own", func(t *testing.T) {
 		t.Parallel()

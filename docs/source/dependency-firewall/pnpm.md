@@ -56,7 +56,7 @@ glab dependency-firewall pnpm add left-pad
 HTTPS_PROXY: outbound proxy glab uses to reach package registries, plain-HTTP registries included. Credentials in the URL are sent to the proxy.
 HTTP_PROXY: outbound proxy for plain-HTTP registries when HTTPS_PROXY is unset.
 NO_PROXY: hosts glab reaches directly instead of through an outbound proxy.
-npm_config_https_proxy, npm_config_proxy: proxy settings for pnpm. glab reads them first, so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY.
+PNPM_CONFIG_HTTPS_PROXY, PNPM_CONFIG_PROXY: proxy settings for pnpm. glab reads them first, so the outbound proxy can differ from HTTPS_PROXY and HTTP_PROXY. For pnpm 10, glab reads npm_config_https_proxy and npm_config_proxy instead. glab picks the pnpm version from the packageManager field in package.json, else from pnpm --version.
 ```
 
 ## Options inherited from parent commands

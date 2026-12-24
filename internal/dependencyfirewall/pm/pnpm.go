@@ -79,14 +79,9 @@ func (m pnpmManager) Setup(ctx context.Context, in setupInput) (setupResult, err
 	var version string
 	oldest := 0
 	for i, dir := range pnpmVersionDirs(in.dir, dirs, sure) {
-		v, err := pnpmVersion(ctx, in.exec, in.childEnv(), bin, dir)
+		v, major, err := pnpmVersion(ctx, in.exec, in.childEnv(), bin, dir)
 		if err != nil {
 			return setupResult{}, err
-		}
-		majorText, _, _ := strings.Cut(v, ".")
-		major, err := strconv.Atoi(majorText)
-		if err != nil {
-			return setupResult{}, fmt.Errorf("failed to parse the pnpm version %q: %w", v, err)
 		}
 		if i == 0 || major < oldest {
 			version, oldest = v, major
@@ -246,23 +241,35 @@ func pnpmWorkspaceRouting(dir string, dirs, parent []string) (string, []string, 
 }
 
 // pnpmVersion returns the version pnpm --version prints in dir, or in the
-// working directory when dir is "". It passes only --dir, never the user's
-// own options: pnpm runs a word after an option it doesn't take a value for
-// as a script or command, even with --version.
-func pnpmVersion(ctx context.Context, exec Executor, env []string, bin, dir string) (string, error) {
+// working directory when dir is "", and its major number. It passes only
+// --dir, never the user's own options: pnpm runs a word after an option it
+// doesn't take a value for as a script or command, even with --version.
+func pnpmVersion(ctx context.Context, exec Executor, env []string, bin, dir string) (string, int, error) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"--version"}
 	if dir != "" {
 		args = []string{"--dir", dir, "--version"}
 	}
 	if err := exec.ExecWithIO(ctx, bin, args, env, nil, &stdout, &stderr); err != nil {
-		return "", fmt.Errorf("failed to read the pnpm version: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return "", 0, fmt.Errorf("failed to read the pnpm version: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	fields := strings.Fields(stdout.String())
+	return parsePnpmVersion(stdout.String())
+}
+
+// parsePnpmVersion returns the version that pnpm --version printed as out, the
+// last word, after any notice a Corepack shim prints, and its major number.
+func parsePnpmVersion(out string) (string, int, error) {
+	fields := strings.Fields(out)
 	if len(fields) == 0 {
-		return "", errors.New("failed to read the pnpm version: pnpm --version printed nothing")
+		return "", 0, errors.New("failed to read the pnpm version: pnpm --version printed nothing")
 	}
-	return fields[len(fields)-1], nil
+	version := fields[len(fields)-1]
+	majorText, _, _ := strings.Cut(version, ".")
+	major, err := strconv.Atoi(majorText)
+	if err != nil || major <= 0 {
+		return "", 0, fmt.Errorf("failed to parse the pnpm version %q", version)
+	}
+	return version, major, nil
 }
 
 func absUnder(base, path string) string {
